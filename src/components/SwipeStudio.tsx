@@ -20,6 +20,14 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
+  Cloud,
+  CloudOff,
+  HardDrive,
+  Loader2,
+  Minus,
+  Pencil,
+  Plus,
+  Share2,
   Star,
   RotateCcw,
   ZoomIn,
@@ -106,12 +114,21 @@ import {
 } from '../lib/burstGrouping';
 import {
   CustomVisualCalibration,
+  DEFAULT_SIMILARITY_THRESHOLD_PCT,
   SimilaritySensitivity,
   VisualCalibrationExample,
   VisualFingerprint,
+  buildManualCalibrationProfile,
   computeVisualSimilarity,
 } from '../lib/visualSimilarity';
-import { GlobalCalibrationState } from '../lib/appSettings';
+import {
+  CalibrationMode,
+  GlobalCalibrationState,
+  PreferredPhotoEditor,
+  readPreferredPhotoEditor,
+  writePreferredPhotoEditor,
+} from '../lib/appSettings';
+import type { NativePhotoExifHints } from '../lib/localMedia';
 import {
   DeleteModeState,
   FolderResumeTarget,
@@ -142,6 +159,7 @@ import {
 } from '../lib/haptics';
 import { Filmstrip } from './Filmstrip';
 import { GalleryGridView } from './GalleryGridView';
+import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
 import { SeriesCalibrationModal } from './SeriesCalibrationModal';
 import { SeriesScrubStrip } from './SeriesScrubStrip';
 
@@ -235,6 +253,8 @@ interface SwipeStudioProps {
   globalCalibrationState: GlobalCalibrationState;
   onUpdateGlobalCalibration: (patch: {
     baseSensitivity?: SimilaritySensitivity;
+    calibrationMode?: CalibrationMode;
+    manualThresholdPct?: number;
     calibration?: CustomVisualCalibration | null;
     examples?: VisualCalibrationExample[];
   }) => void;
@@ -242,6 +262,7 @@ interface SwipeStudioProps {
     newExamples: VisualCalibrationExample[],
     baseSensitivityOverride?: SimilaritySensitivity
   ) => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 export const SwipeStudio: React.FC<SwipeStudioProps> = ({
@@ -275,6 +296,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   globalCalibrationState,
   onUpdateGlobalCalibration,
   onAppendCalibrationFeedback,
+  onRegisterBackHandler,
 }) => {
   const { lang, t, formatNumber, plural } = useI18n();
   const partialResetOptions = useMemo(
@@ -421,12 +443,72 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       }
     });
   const similaritySensitivity = globalCalibrationState.baseSensitivity;
+  const calibrationMode = globalCalibrationState.calibrationMode;
+  const manualThresholdPct = globalCalibrationState.manualThresholdPct;
   const customCalibration = globalCalibrationState.calibration;
   const calibrationExamples = globalCalibrationState.examples;
+  const autoRecommendedThresholdPct = customCalibration
+    ? Math.max(45, Math.min(95, Math.round(customCalibration.minScore * 100)))
+    : DEFAULT_SIMILARITY_THRESHOLD_PCT;
+  const effectiveCalibration = useMemo(
+    () =>
+      calibrationMode === 'manual'
+        ? buildManualCalibrationProfile(manualThresholdPct)
+        : customCalibration,
+    [calibrationMode, manualThresholdPct, customCalibration]
+  );
   const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [pickedVisibleLimit, setPickedVisibleLimit] = useState(40);
+
+  // Share & Default Photo Editor state
+  const [shareChooserShot, setShareChooserShot] = useState<PhotoShotItem | null>(
+    null
+  );
+  const [preferredEditor, setPreferredEditor] =
+    useState<PreferredPhotoEditor | null>(() => readPreferredPhotoEditor());
+  const [isEditorPickerOpen, setIsEditorPickerOpen] = useState(false);
+  const [pendingEditFile, setPendingEditFile] = useState<DrivePhotoFile | null>(
+    null
+  );
+  const [photoActionBusy, setPhotoActionBusy] = useState<
+    'share' | 'edit' | null
+  >(null);
+  const [photoActionNotice, setPhotoActionNotice] = useState<{
+    tone: 'info' | 'error';
+    text: string;
+  } | null>(null);
+  const photoActionNoticeTimerRef = useRef<number | null>(null);
+  const pencilLongPressTimerRef = useRef<number | null>(null);
+  const pencilLongPressTriggeredRef = useRef(false);
+
+  const showPhotoActionNotice = useCallback(
+    (text: string, tone: 'info' | 'error' = 'info', durationMs = 3200) => {
+      if (photoActionNoticeTimerRef.current !== null) {
+        window.clearTimeout(photoActionNoticeTimerRef.current);
+      }
+      setPhotoActionNotice({ tone, text });
+      if (durationMs > 0) {
+        photoActionNoticeTimerRef.current = window.setTimeout(() => {
+          setPhotoActionNotice(null);
+          photoActionNoticeTimerRef.current = null;
+        }, durationMs);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (photoActionNoticeTimerRef.current !== null) {
+        window.clearTimeout(photoActionNoticeTimerRef.current);
+      }
+      if (pencilLongPressTimerRef.current !== null) {
+        window.clearTimeout(pencilLongPressTimerRef.current);
+      }
+    };
+  }, []);
 
   // Perceptual visual fingerprints cache keyed by primary file ID
   const [fingerprintsMap, setFingerprintsMap] = useState<
@@ -1420,7 +1502,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       visualEnabled: visualSimilarityEnabled,
       fingerprints: fingerprintsMap,
       sensitivity: similaritySensitivity,
-      calibration: customCalibration,
+      calibration: effectiveCalibration,
     });
     if (rememberedAutoSeries.length === 0) return liveGroups;
 
@@ -1457,7 +1539,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     visualSimilarityEnabled,
     fingerprintsMap,
     similaritySensitivity,
-    customCalibration,
+    effectiveCalibration,
     rememberedAutoSeries,
   ]);
 
@@ -6179,6 +6261,299 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     );
   };
 
+  const buildExifHintsForFile = useCallback(
+    (file: DrivePhotoFile): NativePhotoExifHints | null => {
+      const resolved = sharpMediaMap[file.id];
+      const exif = resolved?.exif;
+      const hints: NativePhotoExifHints = {};
+      const make = exif?.make || file.cameraMake;
+      const model = exif?.model || file.cameraModel;
+      if (make) hints.cameraMake = make;
+      if (model) hints.cameraModel = model;
+      if (exif?.lens) hints.lensModel = exif.lens;
+      if (exif?.dateTaken && /^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}/.test(exif.dateTaken)) {
+        hints.dateTimeOriginal = exif.dateTaken.slice(0, 19);
+      } else if (typeof file.takenAtMs === 'number' && Number.isFinite(file.takenAtMs)) {
+        const d = new Date(file.takenAtMs);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        hints.dateTimeOriginal = `${d.getFullYear()}:${pad(d.getMonth() + 1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      }
+      const iso =
+        typeof exif?.iso === 'number' && exif.iso > 0
+          ? exif.iso
+          : file.isoSpeed;
+      if (typeof iso === 'number' && iso > 0) {
+        hints.iso = Math.round(iso);
+      }
+      const aperture =
+        typeof exif?.aperture === 'number' && exif.aperture > 0
+          ? exif.aperture
+          : file.aperture;
+      if (typeof aperture === 'number' && aperture > 0) {
+        hints.fNumber = aperture;
+      }
+      const exposure =
+        typeof exif?.exposureTime === 'number' && exif.exposureTime > 0
+          ? exif.exposureTime
+          : file.exposureTime;
+      if (typeof exposure === 'number' && exposure > 0) {
+        hints.exposureTime = exposure;
+      }
+      const focal =
+        typeof exif?.focalLength === 'number' && exif.focalLength > 0
+          ? exif.focalLength
+          : file.focalLength;
+      if (typeof focal === 'number' && focal > 0) {
+        hints.focalLength = focal;
+      }
+      if (typeof exif?.orientation === 'number' && exif.orientation >= 1) {
+        hints.orientation = exif.orientation;
+      }
+      return Object.keys(hints).length > 0 ? hints : null;
+    },
+    [sharpMediaMap]
+  );
+
+  const executeShareFile = useCallback(
+    async (file: DrivePhotoFile, convertRawToJpg: boolean) => {
+      if (photoActionBusy) return;
+      if (!window.FrameCullNative?.sharePhoto) {
+        showPhotoActionNotice(
+          t(
+            'Sdílení fotografií je dostupné v Android aplikaci Selectra.',
+            'Photo sharing is available in the Android Selectra app.'
+          ),
+          'error'
+        );
+        return;
+      }
+      setPhotoActionBusy('share');
+      if (convertRawToJpg) {
+        showPhotoActionNotice(
+          t(
+            'Převádím RAW na JPG se zachováním EXIF…',
+            'Converting RAW to JPG while preserving EXIF…'
+          ),
+          'info',
+          0
+        );
+      } else if (!file.nativeUri) {
+        showPhotoActionNotice(
+          t('Připravuji fotografii ke sdílení…', 'Preparing photo for sharing…'),
+          'info',
+          0
+        );
+      }
+      try {
+        const isDriveFile = !file.sourceKind || file.sourceKind === 'drive';
+        await window.FrameCullNative.sharePhoto({
+          uri: file.nativeUri || null,
+          driveFileId: isDriveFile ? file.id : null,
+          accessToken: isDriveFile ? accessToken : null,
+          fileName: file.name,
+          mimeType: file.mimeType || null,
+          convertRawToJpg,
+          exifHints: convertRawToJpg ? buildExifHintsForFile(file) : null,
+          chooserTitle: t('Sdílet fotografii', 'Share photo'),
+        });
+        setPhotoActionNotice(null);
+      } catch (err) {
+        showPhotoActionNotice(
+          err instanceof Error
+            ? err.message
+            : t('Nepodařilo se nasdílet fotografii.', 'Failed to share photo.'),
+          'error'
+        );
+      } finally {
+        setPhotoActionBusy(null);
+      }
+    },
+    [photoActionBusy, accessToken, buildExifHintsForFile, showPhotoActionNotice, t]
+  );
+
+  const handleShareCurrentPhoto = useCallback(() => {
+    if (!displayedShot || photoActionBusy) return;
+    const jpgFile = displayedShot.files.find((f) => !f.isRaw) || null;
+    const rawFile = displayedShot.files.find((f) => f.isRaw) || null;
+
+    if (jpgFile && rawFile) {
+      setShareChooserShot(displayedShot);
+      return;
+    }
+    if (jpgFile) {
+      void executeShareFile(jpgFile, false);
+      return;
+    }
+    if (rawFile) {
+      void executeShareFile(rawFile, true);
+    }
+  }, [displayedShot, photoActionBusy, executeShareFile]);
+
+  const launchFileInEditor = useCallback(
+    async (file: DrivePhotoFile, editor: PreferredPhotoEditor) => {
+      if (photoActionBusy) return;
+      if (!window.FrameCullNative?.openPhotoInEditor) {
+        showPhotoActionNotice(
+          t(
+            'Otevírání v externím editoru je dostupné v Android aplikaci Selectra.',
+            'Opening in an external editor is available in the Android Selectra app.'
+          ),
+          'error'
+        );
+        return;
+      }
+      setPhotoActionBusy('edit');
+      const isDriveFile = !file.sourceKind || file.sourceKind === 'drive';
+      showPhotoActionNotice(
+        t(
+          `Otevírám ${file.isRaw ? 'RAW' : 'JPG'} v aplikaci ${editor.label}…`,
+          `Opening ${file.isRaw ? 'RAW' : 'JPG'} in ${editor.label}…`
+        ),
+        'info',
+        0
+      );
+      try {
+        await window.FrameCullNative.openPhotoInEditor({
+          packageName: editor.packageName,
+          uri: file.nativeUri || null,
+          driveFileId: isDriveFile ? file.id : null,
+          accessToken: isDriveFile ? accessToken : null,
+          fileName: file.name,
+          mimeType: file.mimeType || null,
+        });
+        setPhotoActionNotice(null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          msg.includes('EDITOR_NOT_INSTALLED') ||
+          msg.includes('EDITOR_CANNOT_OPEN_FILE')
+        ) {
+          setPendingEditFile(file);
+          setIsEditorPickerOpen(true);
+          showPhotoActionNotice(
+            t(
+              `Aplikace ${editor.label} nemohla soubor otevřít — vyberte jiný editor.`,
+              `${editor.label} could not open this file — choose another editor.`
+            ),
+            'error'
+          );
+        } else {
+          showPhotoActionNotice(
+            msg ||
+              t(
+                'Nepodařilo se otevřít fotografii v editoru.',
+                'Failed to open photo in editor.'
+              ),
+            'error'
+          );
+        }
+      } finally {
+        setPhotoActionBusy(null);
+      }
+    },
+    [photoActionBusy, accessToken, showPhotoActionNotice, t]
+  );
+
+  const getEditTargetFileForShot = useCallback(
+    (shot: PhotoShotItem): DrivePhotoFile | null => {
+      // Rule: if RAW exists (RAW-only or JPG+RAW pair), always share RAW; if only JPG, share JPG.
+      const rawFile = shot.files.find((f) => f.isRaw) || null;
+      if (rawFile) return rawFile;
+      return shot.files.find((f) => !f.isRaw) || shot.primary || null;
+    },
+    []
+  );
+
+  const handleEditCurrentPhoto = useCallback(
+    (forceChooseEditor = false) => {
+      if (!displayedShot || photoActionBusy) return;
+      const targetFile = getEditTargetFileForShot(displayedShot);
+      if (!targetFile) return;
+
+      const savedEditor = readPreferredPhotoEditor();
+      setPreferredEditor(savedEditor);
+
+      if (forceChooseEditor || !savedEditor) {
+        setPendingEditFile(targetFile);
+        setIsEditorPickerOpen(true);
+        return;
+      }
+      void launchFileInEditor(targetFile, savedEditor);
+    },
+    [
+      displayedShot,
+      photoActionBusy,
+      getEditTargetFileForShot,
+      launchFileInEditor,
+    ]
+  );
+
+  // Register hierarchical Android system back handler so system back NEVER closes the app
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    const handler = (): boolean => {
+      if (isEditorPickerOpen) {
+        setIsEditorPickerOpen(false);
+        setPendingEditFile(null);
+        return true;
+      }
+      if (shareChooserShot) {
+        setShareChooserShot(null);
+        return true;
+      }
+      if (isCalibrationOpen) {
+        setIsCalibrationOpen(false);
+        return true;
+      }
+      if (isDrawerOpen) {
+        setIsDrawerOpen(false);
+        return true;
+      }
+      if (showExifPanel) {
+        setShowExifPanel(false);
+        return true;
+      }
+      if (isZoomed) {
+        resetZoom();
+        return true;
+      }
+      if (isEditingSeries) {
+        setIsEditingSeries(false);
+        return true;
+      }
+      if (isSeriesOpen) {
+        handleCloseSeries();
+        return true;
+      }
+      if (studioMode === 'gallery') {
+        setStudioMode('detail');
+        return true;
+      }
+      void flushPersistence();
+      onBackToFolders();
+      return true;
+    };
+    onRegisterBackHandler(handler);
+    return () => {
+      onRegisterBackHandler(null);
+    };
+  }, [
+    onRegisterBackHandler,
+    isEditorPickerOpen,
+    shareChooserShot,
+    isCalibrationOpen,
+    isDrawerOpen,
+    showExifPanel,
+    isZoomed,
+    resetZoom,
+    isEditingSeries,
+    isSeriesOpen,
+    handleCloseSeries,
+    studioMode,
+    flushPersistence,
+    onBackToFolders,
+  ]);
+
   const renderActionControls = () => {
     if (!displayedShot) return null;
     const isSelected = displayedSelectState === 'selected';
@@ -6269,7 +6644,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           </button>
         </div>
 
-        {/* Center: Step Prev + Undo + Zoom + EXIF + Step Next */}
+        {/* Center: Step Prev + Undo + Zoom + EXIF + Share + Edit + Step Next */}
         <div className="flex items-center justify-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
@@ -6288,7 +6663,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             disabled={undoStack.length === 0}
             title={t('Krok zpět', 'Undo')}
             aria-label={t('Krok zpět', 'Undo')}
-            className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -6303,7 +6678,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 ? t('Oddálit', 'Zoom out')
                 : t('Přiblížit lupou', 'Zoom in')
             }
-            className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-35 ${
+            className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-35 ${
               isZoomed
                 ? 'border-amber-500 bg-amber-500/15 text-amber-300'
                 : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700'
@@ -6321,13 +6696,86 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             onClick={() => setShowExifPanel((s) => !s)}
             title={t('Detaily snímku', 'Photo details')}
             aria-label={t('Zobrazit EXIF detaily', 'Show EXIF details')}
-            className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+            className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
               showExifPanel
                 ? 'border-amber-500 bg-amber-500/15 text-amber-300'
                 : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700'
             }`}
           >
             <Info className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShareCurrentPhoto}
+            disabled={photoActionBusy !== null}
+            title={t('Sdílet fotografii', 'Share photo')}
+            aria-label={t('Sdílet fotografii', 'Share photo')}
+            className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {photoActionBusy === 'share' ? (
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+            ) : (
+              <Share2 className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (pencilLongPressTriggeredRef.current) {
+                pencilLongPressTriggeredRef.current = false;
+                return;
+              }
+              handleEditCurrentPhoto(false);
+            }}
+            onPointerDown={() => {
+              pencilLongPressTriggeredRef.current = false;
+              if (pencilLongPressTimerRef.current !== null) {
+                window.clearTimeout(pencilLongPressTimerRef.current);
+              }
+              pencilLongPressTimerRef.current = window.setTimeout(() => {
+                pencilLongPressTriggeredRef.current = true;
+                pencilLongPressTimerRef.current = null;
+                handleEditCurrentPhoto(true);
+              }, 520);
+            }}
+            onPointerUp={() => {
+              if (pencilLongPressTimerRef.current !== null) {
+                window.clearTimeout(pencilLongPressTimerRef.current);
+                pencilLongPressTimerRef.current = null;
+              }
+            }}
+            onPointerCancel={() => {
+              if (pencilLongPressTimerRef.current !== null) {
+                window.clearTimeout(pencilLongPressTimerRef.current);
+                pencilLongPressTimerRef.current = null;
+              }
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              handleEditCurrentPhoto(true);
+            }}
+            disabled={photoActionBusy !== null}
+            title={
+              preferredEditor
+                ? t(
+                    `Upravit v ${preferredEditor.label} (podržením změnit editor)`,
+                    `Edit in ${preferredEditor.label} (hold to change editor)`
+                  )
+                : t(
+                    'Upravit fotografii (vybrat výchozí editor)',
+                    'Edit photo (choose default editor)'
+                  )
+            }
+            aria-label={t('Upravit fotografii', 'Edit photo')}
+            className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-amber-300 hover:border-amber-500/50 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {photoActionBusy === 'edit' ? (
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+            ) : (
+              <Pencil className="w-4 h-4" />
+            )}
           </button>
 
           <button
@@ -6479,20 +6927,42 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   / {formatNumber(allOrderedShots.length)}
                 </span>
                 {syncStatus === 'saving' && (
-                  <span className="hidden sm:inline text-amber-300">
-                    {t('· Ukládám…', '· Saving…')}
+                  <span
+                    className="inline-flex items-center text-amber-300 shrink-0"
+                    title={t('Ukládám…', 'Saving…')}
+                    aria-label={t('Ukládám…', 'Saving…')}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                   </span>
                 )}
                 {syncStatus === 'saved' && (
-                  <span className="hidden sm:inline text-emerald-400/90">
-                    {isLocalSource
-                      ? t('· Uloženo lokálně', '· Saved locally')
-                      : t('· Uloženo v cloudu', '· Saved to cloud')}
+                  <span
+                    className="inline-flex items-center text-emerald-400/90 shrink-0"
+                    title={
+                      isLocalSource
+                        ? t('Uloženo lokálně', 'Saved locally')
+                        : t('Uloženo v cloudu', 'Saved to cloud')
+                    }
+                    aria-label={
+                      isLocalSource
+                        ? t('Uloženo lokálně', 'Saved locally')
+                        : t('Uloženo v cloudu', 'Saved to cloud')
+                    }
+                  >
+                    {isLocalSource ? (
+                      <HardDrive className="w-3.5 h-3.5" />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5" />
+                    )}
                   </span>
                 )}
                 {syncStatus === 'error' && (
-                  <span className="text-rose-400">
-                    {t('· Čeká na sync', '· Pending sync')}
+                  <span
+                    className="inline-flex items-center text-rose-400 shrink-0"
+                    title={t('Čeká na synchronizaci', 'Pending sync')}
+                    aria-label={t('Čeká na synchronizaci', 'Pending sync')}
+                  >
+                    <CloudOff className="w-3.5 h-3.5" />
                   </span>
                 )}
                 {isLoadingMore && (
@@ -7395,151 +7865,235 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                           )}
                         </p>
 
-                        <div className="space-y-1.5">
+                        <div className="space-y-3 rounded-xl border border-zinc-800/90 bg-[#09090B]/70 p-3">
                           <div className="flex items-center justify-between gap-2">
-                            <p className="text-[11px] text-zinc-400">
-                              {t(
-                                'Citlivost rozlišení vzhledu',
-                                'Visual match sensitivity'
-                              )}
+                            <p className="text-[11px] font-medium text-zinc-300">
+                              {t('Kalibrace podobnosti sérií', 'Series similarity calibration')}
                             </p>
-                            {customCalibration && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateGlobalCalibration({
-                                    calibration: null,
-                                    examples: [],
-                                  })
-                                }
-                                className="text-[11px] text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
-                              >
-                                {t('Zrušit kalibraci', 'Clear calibration')}
-                              </button>
-                            )}
+                            <span className="font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
+                              {calibrationMode === 'manual'
+                                ? `${manualThresholdPct}%`
+                                : `${autoRecommendedThresholdPct}%`}
+                            </span>
                           </div>
+
+                          {/* Auto vs Manual Calibration Mode Switch */}
                           <div
-                            className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
+                            className="grid grid-cols-2 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
                             role="group"
                             aria-label={t(
-                              'Citlivost rozlišení vzhledu',
-                              'Visual match sensitivity'
+                              'Režim kalibrace sérií',
+                              'Series calibration mode'
                             )}
                           >
                             <button
                               type="button"
                               onClick={() =>
                                 onUpdateGlobalCalibration({
-                                  baseSensitivity: 'strict',
-                                  calibration: null,
+                                  calibrationMode: 'auto',
                                 })
                               }
-                              title={t(
-                                'Nejcitlivější na rozdíly — oddělí i drobné změny scény nebo záběru',
-                                'Most sensitive to differences — separates even subtle scene or framing changes'
-                              )}
-                              className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                                !customCalibration &&
-                                similaritySensitivity === 'strict'
-                                  ? 'bg-zinc-800 text-zinc-100'
+                              aria-pressed={calibrationMode === 'auto'}
+                              className={`min-h-[38px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                                calibrationMode === 'auto'
+                                  ? 'bg-amber-500 text-zinc-950 font-semibold'
                                   : 'text-zinc-400 hover:text-zinc-200'
                               }`}
                             >
-                              {t('Přísnější', 'Strict')}
+                              {t('Automaticky', 'Automatic')}
                             </button>
                             <button
                               type="button"
                               onClick={() =>
                                 onUpdateGlobalCalibration({
-                                  baseSensitivity: 'balanced',
-                                  calibration: null,
+                                  calibrationMode: 'manual',
                                 })
                               }
-                              title={t(
-                                'Střední citlivost — spolehlivě odděluje odlišné scény a motivy',
-                                'Balanced sensitivity — reliably separates distinct scenes and subjects'
-                              )}
-                              className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                                !customCalibration &&
-                                similaritySensitivity === 'balanced'
-                                  ? 'bg-zinc-800 text-zinc-100'
+                              aria-pressed={calibrationMode === 'manual'}
+                              className={`min-h-[38px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                                calibrationMode === 'manual'
+                                  ? 'bg-amber-500 text-zinc-950 font-semibold'
                                   : 'text-zinc-400 hover:text-zinc-200'
                               }`}
                             >
-                              {t('Střední', 'Balanced')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateGlobalCalibration({
-                                  baseSensitivity: 'loose',
-                                  calibration: null,
-                                })
-                              }
-                              title={t(
-                                'Méně citlivá na změny — spojí i lehce posunuté záběry téže scény',
-                                'Less sensitive to changes — groups slightly shifted shots of the same scene'
-                              )}
-                              className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                                !customCalibration &&
-                                similaritySensitivity === 'loose'
-                                  ? 'bg-zinc-800 text-zinc-100'
-                                  : 'text-zinc-400 hover:text-zinc-200'
-                              }`}
-                            >
-                              {t('Volnější', 'Loose')}
+                              {t('Manuálně', 'Manual')}
                             </button>
                           </div>
-                          <p className="text-[11px] text-zinc-500 leading-relaxed px-0.5 tabular-nums">
-                            {customCalibration
-                              ? t(
-                                  `Aktivní vlastní kalibrace (${customCalibration.sameCount}× stejná, ${customCalibration.differentCount}× jiná · práh ${Math.round(customCalibration.minScore * 100)} %).`,
-                                  `Custom calibration active (${customCalibration.sameCount}× same, ${customCalibration.differentCount}× different · threshold ${Math.round(customCalibration.minScore * 100)}%).`
-                                )
-                              : similaritySensitivity === 'strict'
-                                ? t(
-                                    'Citlivější: spojí jen téměř totožné záběry se stejným motivem, barvami a hranami.',
-                                    'Stricter: groups only near-identical frames with matching subject, color, and edges.'
-                                  )
-                                : similaritySensitivity === 'loose'
+
+                          {calibrationMode === 'manual' ? (
+                            <div className="space-y-2.5 pt-0.5">
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateGlobalCalibration({
+                                      manualThresholdPct: Math.max(
+                                        45,
+                                        manualThresholdPct - 1
+                                      ),
+                                    })
+                                  }
+                                  disabled={manualThresholdPct <= 45}
+                                  aria-label={t('Snížit práh', 'Decrease threshold')}
+                                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 disabled:opacity-35 cursor-pointer"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <input
+                                  type="range"
+                                  min={45}
+                                  max={95}
+                                  step={1}
+                                  value={manualThresholdPct}
+                                  onChange={(e) =>
+                                    onUpdateGlobalCalibration({
+                                      manualThresholdPct: Number(e.target.value),
+                                    })
+                                  }
+                                  aria-label={t(
+                                    'Manuální práh podobnosti v procentech',
+                                    'Manual similarity threshold percentage'
+                                  )}
+                                  className="flex-1 accent-amber-500 cursor-pointer h-2"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateGlobalCalibration({
+                                      manualThresholdPct: Math.min(
+                                        95,
+                                        manualThresholdPct + 1
+                                      ),
+                                    })
+                                  }
+                                  disabled={manualThresholdPct >= 95}
+                                  aria-label={t('Zvýšit práh', 'Increase threshold')}
+                                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 disabled:opacity-35 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="flex items-center justify-between text-[10px] text-zinc-500 px-0.5 tabular-nums">
+                                <span>{t('45 % (volnější)', '45% (looser)')}</span>
+                                <span>{t('Výchozí 65 %', 'Default 65%')}</span>
+                                <span>{t('95 % (přísnější)', '95% (stricter)')}</span>
+                              </div>
+
+                              {/* Live recommendation from Automatic Calibration */}
+                              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-2">
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-medium text-amber-200 tabular-nums">
+                                    {t(
+                                      `Doporučení automatické kalibrace: ${autoRecommendedThresholdPct} %`,
+                                      `Auto calibration recommendation: ${autoRecommendedThresholdPct}%`
+                                    )}
+                                  </p>
+                                  <p className="text-[10px] text-zinc-400 tabular-nums">
+                                    {customCalibration
+                                      ? t(
+                                          `Naučeno z ${customCalibration.sameCount}× stejná, ${customCalibration.differentCount}× jiná`,
+                                          `Learned from ${customCalibration.sameCount}× same, ${customCalibration.differentCount}× different`
+                                        )
+                                      : t(
+                                          'Výchozí doporučená hodnota (65 %)',
+                                          'Default recommended value (65%)'
+                                        )}
+                                  </p>
+                                </div>
+                                {manualThresholdPct !== autoRecommendedThresholdPct && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateGlobalCalibration({
+                                        manualThresholdPct:
+                                          autoRecommendedThresholdPct,
+                                      })
+                                    }
+                                    className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-md bg-amber-500 text-zinc-950 text-[11px] font-semibold hover:bg-amber-400 transition-colors cursor-pointer"
+                                  >
+                                    {t('Použít', 'Apply')}
+                                  </button>
+                                )}
+                              </div>
+
+                              {manualThresholdPct !== DEFAULT_SIMILARITY_THRESHOLD_PCT && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateGlobalCalibration({
+                                      manualThresholdPct:
+                                        DEFAULT_SIMILARITY_THRESHOLD_PCT,
+                                    })
+                                  }
+                                  className="text-[11px] text-zinc-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+                                >
+                                  {t('Vrátit výchozích 65 %', 'Reset to default 65%')}
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <p className="text-[11px] text-zinc-400 leading-relaxed tabular-nums">
+                                {customCalibration
                                   ? t(
-                                      'Méně citlivá: spojí i volnější variace stejné scény při posunu fotoaparátu.',
-                                      'Looser: groups wider variations of the same scene even with camera movement.'
+                                      `Průběžná automatická kalibrace: ${customCalibration.sameCount}× stejná, ${customCalibration.differentCount}× jiná · práh ${autoRecommendedThresholdPct} %.`,
+                                      `Adaptive auto calibration: ${customCalibration.sameCount}× same, ${customCalibration.differentCount}× different · threshold ${autoRecommendedThresholdPct}%.`
                                     )
                                   : t(
-                                      'Doporučený střed: porovnává tvary, střed záběru, hrany i rozložení barev.',
-                                      'Recommended balance: compares shapes, frame center, edges, and color layout.'
+                                      'Výchozí práh 65 %. Automaticky se učí napříč složkami podle úprav sérií a kalibrace na ukázkách.',
+                                      'Default threshold 65%. Learns continuously across folders from your series edits and sample calibration.'
                                     )}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsDrawerOpen(false);
-                            setIsCalibrationOpen(true);
-                          }}
-                          disabled={allOrderedShots.length < 2}
-                          className="w-full min-h-[42px] flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl border border-amber-500/45 bg-amber-500/10 text-left text-xs text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-45"
-                        >
-                          <span className="flex items-center gap-2 font-medium">
-                            <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                            <span>
-                              {t(
-                                'Kalibrovat série na ukázkách',
-                                'Calibrate series on samples'
+                              </p>
+                              {customCalibration && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateGlobalCalibration({
+                                      baseSensitivity: 'balanced',
+                                      calibration: null,
+                                      examples: [],
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                  <span>
+                                    {t('Obnovit výchozí (65 %)', 'Reset to default (65%)')}
+                                  </span>
+                                </button>
                               )}
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsDrawerOpen(false);
+                              setIsCalibrationOpen(true);
+                            }}
+                            disabled={allOrderedShots.length < 2}
+                            className="w-full min-h-[40px] flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-amber-500/45 bg-amber-500/10 text-left text-xs text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-45"
+                          >
+                            <span className="flex items-center gap-2 font-medium">
+                              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {t(
+                                  'Kalibrovat na ukázkách',
+                                  'Calibrate on samples'
+                                )}
+                              </span>
                             </span>
-                          </span>
-                          <span className="font-mono text-[11px] tabular-nums">
-                            {customCalibration
-                              ? t(
-                                  `${customCalibration.accuracyPct} %`,
-                                  `${customCalibration.accuracyPct}%`
-                                )
-                              : t('Spustit', 'Start')}
-                          </span>
-                        </button>
+                            <span className="font-mono text-[11px] tabular-nums">
+                              {customCalibration
+                                ? t(
+                                    `${customCalibration.accuracyPct} %`,
+                                    `${customCalibration.accuracyPct}%`
+                                  )
+                                : t('Spustit', 'Start')}
+                            </span>
+                          </button>
+                        </div>
                       </>
                     )}
                   </div>
@@ -7985,6 +8539,141 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         }}
         onClose={() => setIsCalibrationOpen(false)}
       />
+
+      {/* Share Format Chooser (shown only when shot has BOTH JPG and RAW) */}
+      {shareChooserShot && (() => {
+        const jpgFile = shareChooserShot.files.find((f) => !f.isRaw) || null;
+        const rawFile = shareChooserShot.files.find((f) => f.isRaw) || null;
+        return (
+          <div
+            className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+            onClick={() => setShareChooserShot(null)}
+          >
+            <div
+              className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <Share2 className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>{t('Vybrat formát ke sdílení', 'Choose format to share')}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareChooserShot(null)}
+                  aria-label={t('Zavřít', 'Close')}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-900"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-zinc-400">
+                {t(
+                  'Tento snímek má k dispozici oba formáty. Který chcete sdílet?',
+                  'Both formats are available for this photo. Which one would you like to share?'
+                )}
+              </p>
+              <div className="space-y-2">
+                {jpgFile && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareChooserShot(null);
+                      void executeShareFile(jpgFile, false);
+                    }}
+                    className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-amber-500/45 bg-amber-500/12 text-left hover:bg-amber-500/20 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-amber-200">
+                        {t('Sdílet JPG', 'Share JPG')}
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {jpgFile.name} · {formatBytes(jpgFile.sizeBytes)}
+                      </div>
+                    </div>
+                    <span className="font-mono text-xs font-semibold text-amber-300 shrink-0">
+                      {jpgFile.fileExtension.toUpperCase()}
+                    </span>
+                  </button>
+                )}
+                {rawFile && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareChooserShot(null);
+                      void executeShareFile(rawFile, false);
+                    }}
+                    className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-800 bg-zinc-900/70 text-left hover:border-zinc-600 hover:bg-zinc-900 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-zinc-100">
+                        {t('Sdílet RAW', 'Share RAW')}
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {rawFile.name} · {formatBytes(rawFile.sizeBytes)}
+                      </div>
+                    </div>
+                    <span className="font-mono text-xs font-semibold text-zinc-300 shrink-0">
+                      {rawFile.fileExtension.toUpperCase()}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Default Photo Editor Picker Modal */}
+      <PhotoEditorPickerModal
+        isOpen={isEditorPickerOpen}
+        currentEditor={preferredEditor}
+        subtitle={
+          pendingEditFile
+            ? t(
+                `Vyberte výchozí editor (např. Lightroom). Snímek ${pendingEditFile.name} se v něm hned otevře.`,
+                `Choose your default editor (e.g. Lightroom). ${pendingEditFile.name} will open in it right away.`
+              )
+            : undefined
+        }
+        onSelect={(editor) => {
+          writePreferredPhotoEditor(editor);
+          setPreferredEditor(editor);
+          const fileToOpen = pendingEditFile;
+          setIsEditorPickerOpen(false);
+          setPendingEditFile(null);
+          if (fileToOpen) {
+            void launchFileInEditor(fileToOpen, editor);
+          }
+        }}
+        onClear={() => {
+          writePreferredPhotoEditor(null);
+          setPreferredEditor(null);
+          setIsEditorPickerOpen(false);
+          setPendingEditFile(null);
+        }}
+        onClose={() => {
+          setIsEditorPickerOpen(false);
+          setPendingEditFile(null);
+        }}
+      />
+
+      {/* Non-blocking Share / Edit status toast */}
+      {photoActionNotice && (
+        <div
+          role="status"
+          className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-[115] max-w-[90vw] px-3.5 py-2 rounded-xl border text-xs font-medium shadow-xl backdrop-blur-md flex items-center gap-2 ${
+            photoActionNotice.tone === 'error'
+              ? 'border-rose-500/50 bg-rose-950/90 text-rose-100'
+              : 'border-zinc-700 bg-zinc-900/95 text-zinc-100'
+          }`}
+        >
+          {photoActionBusy && (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+          )}
+          <span className="truncate">{photoActionNotice.text}</span>
+        </div>
+      )}
     </section>
   );
 };

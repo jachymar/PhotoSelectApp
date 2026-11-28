@@ -11,8 +11,11 @@ import type {
   NativeApkInstallResult,
   NativeAppBuildInfo,
   NativeBatchOpResult,
+  NativeOpenInEditorOptions,
   NativePersistedFolderInfo,
+  NativePhotoEditorApp,
   NativePickResult,
+  NativeSharePhotoOptions,
 } from './localMedia';
 
 interface SelectraNativePluginContract {
@@ -109,6 +112,16 @@ interface SelectraNativePluginContract {
   }): Promise<NativeApkInstallResult>;
   installPendingApk(): Promise<NativeApkInstallResult>;
   openExternalUrl(options: { url: string }): Promise<void>;
+  sharePhoto(options: NativeSharePhotoOptions): Promise<{
+    shared: boolean;
+    fileName?: string;
+    mimeType?: string;
+  }>;
+  listPhotoEditorApps(): Promise<{ apps: NativePhotoEditorApp[] }>;
+  openPhotoInEditor(options: NativeOpenInEditorOptions): Promise<{
+    launched: boolean;
+    packageName?: string;
+  }>;
   addListener(
     eventName: 'apkDownloadProgress',
     listenerFunc: (progress: NativeApkDownloadProgress) => void
@@ -411,6 +424,19 @@ export function initAndroidNativeBridge(): void {
 
     async openExternalUrl(url: string) {
       await SelectraNative.openExternalUrl({ url });
+    },
+
+    async sharePhoto(options) {
+      return await SelectraNative.sharePhoto(options);
+    },
+
+    async listPhotoEditorApps() {
+      const res = await SelectraNative.listPhotoEditorApps();
+      return Array.isArray(res?.apps) ? res.apps : [];
+    },
+
+    async openPhotoInEditor(options) {
+      return await SelectraNative.openPhotoInEditor(options);
     },
 
     async onApkDownloadProgress(listener) {

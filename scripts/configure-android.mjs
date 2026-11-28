@@ -81,6 +81,7 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.view.Window;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
@@ -101,6 +102,15 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightStatusBars(false);
             controller.setAppearanceLightNavigationBars(false);
         }
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (getBridge() != null) {
+                    getBridge().triggerWindowJSEvent("selectraHardwareBack");
+                }
+            }
+        });
     }
 }
 `;
@@ -230,6 +240,30 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace(
       '</manifest>',
       '    <uses-permission\n        android:name="android.permission.WRITE_EXTERNAL_STORAGE"\n        android:maxSdkVersion="29" />\n</manifest>'
+    );
+  }
+  if (!manifest.includes('<queries>')) {
+    manifest = manifest.replace(
+      '</manifest>',
+      `    <queries>
+        <intent>
+            <action android:name="android.intent.action.EDIT" />
+            <data android:mimeType="image/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="image/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="image/*" />
+        </intent>
+    </queries>
+</manifest>`
     );
   }
 

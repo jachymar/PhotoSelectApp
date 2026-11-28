@@ -7,14 +7,10 @@ import React, {
   useState,
 } from 'react';
 import {
-  ZoomIn,
-  ZoomOut,
   Star,
   Image as ImageIcon,
   Crosshair,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Layers,
   Lock,
   Plus,
@@ -102,6 +98,7 @@ type VirtualRow =
       items: PhotoShotItem[];
       seriesId: string | null;
       isActiveSeries: boolean;
+      isManual: boolean;
       isFirstRowInSeries: boolean;
       isLastRowInSeries: boolean;
       y: number;
@@ -359,6 +356,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
             items: slice,
             seriesId: seg.seriesId,
             isActiveSeries: seg.isActiveSeries,
+            isManual: seg.isManual,
             isFirstRowInSeries: isFirst,
             isLastRowInSeries: isLast,
             y,
@@ -386,6 +384,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
             items: slice,
             seriesId: null,
             isActiveSeries: false,
+            isManual: false,
             isFirstRowInSeries: false,
             isLastRowInSeries: false,
             y,
@@ -730,44 +729,6 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
     thumbRetryTick,
   ]);
 
-  const currentSeriesHeaderIndex = useMemo(() => {
-    if (!seriesEnabled || seriesHeaders.length === 0) return -1;
-    if (activeShotId) {
-      const idx = seriesHeaders.findIndex((h) => h.shotIds.has(activeShotId));
-      if (idx !== -1) return idx;
-    }
-    const viewMidY = scrollTop + viewportSize.height * 0.25;
-    let best = 0;
-    for (let i = 0; i < seriesHeaders.length; i++) {
-      if (seriesHeaders[i].y <= viewMidY + 40) best = i;
-      else break;
-    }
-    return best;
-  }, [
-    seriesEnabled,
-    seriesHeaders,
-    activeShotId,
-    scrollTop,
-    viewportSize.height,
-  ]);
-
-  const handleJumpToSeriesIndex = useCallback(
-    (targetIdx: number) => {
-      if (seriesHeaders.length === 0) return;
-      const clamped = Math.max(0, Math.min(seriesHeaders.length - 1, targetIdx));
-      const hdr = seriesHeaders[clamped];
-      if (!hdr) return;
-      onSelectShot(hdr.firstShotId);
-      if (scrollRef.current) {
-        scrollRef.current.scrollTo({
-          top: Math.max(0, hdr.y - 12),
-          behavior: 'smooth',
-        });
-      }
-    },
-    [seriesHeaders, onSelectShot]
-  );
-
   const outerPadX = viewportSize.width < 640 ? 8 : 16;
 
   const hasActiveSeries = activeComparisonIds.size > 0;
@@ -807,9 +768,9 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
             </span>
           </div>
 
-          {/* Mobile/Tablet Quick Active & Zoom Stepper (kept unclipped on row 1) */}
-          <div className="flex lg:hidden items-center gap-1.5 shrink-0">
-            {activeShotId && (
+          {/* Mobile/Tablet Quick Active Jump */}
+          {activeShotId && (
+            <div className="flex lg:hidden items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={scrollToActiveShot}
@@ -819,38 +780,8 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
               >
                 <Crosshair className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               </button>
-            )}
-
-            <div
-              className="flex items-center gap-0.5 p-0.5 rounded-lg border border-zinc-800 bg-[#141417]"
-              role="group"
-              aria-label={t('Úroveň přiblížení galerie', 'Gallery zoom level')}
-            >
-              <button
-                type="button"
-                onClick={() => handleStepZoom(zoomLevel - 1)}
-                disabled={zoomLevel <= 0}
-                aria-label={t('Oddálit galerii', 'Zoom out gallery')}
-                className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-md text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <span className="px-1.5 font-mono text-[11px] text-zinc-200 whitespace-nowrap">
-                {isEn
-                  ? GALLERY_ZOOM_PRESETS[zoomLevel]?.labelEn
-                  : GALLERY_ZOOM_PRESETS[zoomLevel]?.label}
-              </span>
-              <button
-                type="button"
-                onClick={() => handleStepZoom(zoomLevel + 1)}
-                disabled={zoomLevel >= GALLERY_ZOOM_PRESETS.length - 1}
-                aria-label={t('Přiblížit galerii', 'Zoom in gallery')}
-                className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-md text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Scrollable Modular Series & Desktop Zoom Controls (never clipped) */}
@@ -932,61 +863,6 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
             </div>
           )}
 
-          {seriesEnabled && seriesHeaders.length > 0 && (
-            <div
-              className="flex items-center rounded-lg border border-zinc-800 bg-[#141417] overflow-hidden shrink-0"
-              role="group"
-              aria-label={t(
-                'Krokování po nalezených sériích',
-                'Step through detected series'
-              )}
-            >
-              <button
-                type="button"
-                onClick={() =>
-                  handleJumpToSeriesIndex(
-                    currentSeriesHeaderIndex <= 0
-                      ? 0
-                      : currentSeriesHeaderIndex - 1
-                  )
-                }
-                disabled={currentSeriesHeaderIndex <= 0}
-                aria-label={t('Předchozí série', 'Previous series')}
-                title={t('Předchozí série', 'Previous series')}
-                className="min-h-[32px] lg:min-h-[34px] px-2 inline-flex items-center justify-center text-zinc-200 hover:text-amber-300 hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <span className="inline-flex items-center gap-1 px-2 font-mono text-[11px] text-zinc-300 tabular-nums border-x border-zinc-800 whitespace-nowrap">
-                <Layers className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
-                <span>
-                  {currentSeriesHeaderIndex >= 0
-                    ? currentSeriesHeaderIndex + 1
-                    : 1}{' '}
-                  / {seriesHeaders.length}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  handleJumpToSeriesIndex(
-                    currentSeriesHeaderIndex < 0
-                      ? 0
-                      : currentSeriesHeaderIndex + 1
-                  )
-                }
-                disabled={
-                  currentSeriesHeaderIndex >= seriesHeaders.length - 1
-                }
-                aria-label={t('Další série', 'Next series')}
-                title={t('Další série', 'Next series')}
-                className="min-h-[32px] lg:min-h-[34px] px-2 inline-flex items-center justify-center text-zinc-200 hover:text-amber-300 hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
           {onCreateSeries &&
             (!hasActiveSeries ||
               (activeShotId && !activeComparisonIds.has(activeShotId))) && (
@@ -1038,7 +914,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
             </>
           )}
 
-          {/* Desktop Active Jump & Zoom Presets */}
+          {/* Desktop Active Jump (zoom is controlled via two-finger pinch) */}
           {activeShotId && (
             <button
               type="button"
@@ -1050,54 +926,6 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
               <span>{t('Aktivní', 'Active')}</span>
             </button>
           )}
-
-          <div
-            className="hidden lg:flex items-center gap-1 p-1 rounded-lg border border-zinc-800 bg-[#141417] shrink-0"
-            role="group"
-            aria-label={t('Úroveň přiblížení galerie', 'Gallery zoom level')}
-          >
-            <button
-              type="button"
-              onClick={() => handleStepZoom(zoomLevel - 1)}
-              disabled={zoomLevel <= 0}
-              aria-label={t('Oddálit galerii', 'Zoom out gallery')}
-              title={t('Oddálit galerii (více fotek)', 'Zoom out (more photos)')}
-              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-
-            <div className="flex items-center gap-0.5">
-              {GALLERY_ZOOM_PRESETS.map((preset) => (
-                <button
-                  key={preset.level}
-                  type="button"
-                  onClick={() => handleStepZoom(preset.level)}
-                  className={`min-h-[30px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    zoomLevel === preset.level
-                      ? 'bg-amber-500 text-zinc-950 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-100'
-                  }`}
-                >
-                  {isEn ? preset.labelEn : preset.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleStepZoom(zoomLevel + 1)}
-              disabled={zoomLevel >= GALLERY_ZOOM_PRESETS.length - 1}
-              aria-label={t('Přiblížit galerii', 'Zoom in gallery')}
-              title={t(
-                'Přiblížit galerii (větší náhledy)',
-                'Zoom in (larger thumbnails)'
-              )}
-              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-          </div>
         </div>
       </div>
 
@@ -1237,11 +1065,17 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
                             ? 'border-b rounded-b-xl'
                             : ''
                         }`
-                      : `border-x bg-zinc-900/45 border-zinc-800 ${
-                          row.isLastRowInSeries
-                            ? 'border-b rounded-b-xl'
-                            : ''
-                        }`
+                      : row.isManual
+                        ? `border-x bg-amber-500/[0.06] border-amber-500/40 ${
+                            row.isLastRowInSeries
+                              ? 'border-b rounded-b-xl'
+                              : ''
+                          }`
+                        : `border-x bg-zinc-900/45 border-zinc-800 ${
+                            row.isLastRowInSeries
+                              ? 'border-b rounded-b-xl'
+                              : ''
+                          }`
                     : ''
                 }`}
               >

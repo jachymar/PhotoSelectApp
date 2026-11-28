@@ -28,6 +28,7 @@ import { markInteractionActive } from './lib/interactionGate';
 import { LocalStreamStarter } from './lib/localMedia';
 import { ManualLockedSeries } from './lib/burstGrouping';
 import {
+  CalibrationMode,
   GlobalCalibrationState,
   appendContinuousCalibrationFeedback,
   readFilmstripSeriesEnabled,
@@ -219,9 +220,17 @@ export default function App() {
     }
   }, []);
 
-  // Android Hardware / Gesture Back button support
+  const studioBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const handleRegisterStudioBackHandler = useCallback(
+    (handler: (() => boolean) | null) => {
+      studioBackHandlerRef.current = handler;
+    },
+    []
+  );
+
+  // Android Hardware / System Edge-Back gesture support — NEVER closes the app
   useEffect(() => {
-    const onPopState = () => {
+    const handleSystemBack = () => {
       if (finishState.isOpen) {
         setFinishState({
           isOpen: false,
@@ -240,6 +249,9 @@ export default function App() {
         });
         return;
       }
+      if (studioBackHandlerRef.current && studioBackHandlerRef.current()) {
+        return;
+      }
       if (view === 'select' || view === 'delete') {
         setView(lastHubViewRef.current);
         return;
@@ -247,10 +259,15 @@ export default function App() {
       if (view !== 'phone') {
         setView('phone');
       }
+      // At root ('phone'), stay inside the app and never close it.
     };
 
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('selectraHardwareBack', handleSystemBack);
+    window.addEventListener('popstate', handleSystemBack);
+    return () => {
+      window.removeEventListener('selectraHardwareBack', handleSystemBack);
+      window.removeEventListener('popstate', handleSystemBack);
+    };
   }, [finishState.isOpen, finishTrashState.isOpen, view]);
 
   useEffect(() => {
@@ -305,11 +322,17 @@ export default function App() {
       loadGlobalCalibrationPreference(uid)
         .then((cloudCal) => {
           const localCal = globalCalibrationRef.current;
+          const localHasData =
+            Boolean(localCal.calibration) ||
+            localCal.examples.length > 0 ||
+            localCal.calibrationMode !== 'auto' ||
+            localCal.manualThresholdPct !== 65;
           if (cloudCal) {
-            const localHasData =
-              Boolean(localCal.calibration) || localCal.examples.length > 0;
             const cloudHasData =
-              Boolean(cloudCal.calibration) || cloudCal.examples.length > 0;
+              Boolean(cloudCal.calibration) ||
+              cloudCal.examples.length > 0 ||
+              cloudCal.calibrationMode !== 'auto' ||
+              cloudCal.manualThresholdPct !== 65;
             if (
               cloudHasData &&
               (!localHasData || cloudCal.updatedAtMs > localCal.updatedAtMs)
@@ -324,10 +347,7 @@ export default function App() {
                 () => {}
               );
             }
-          } else if (
-            localCal.calibration ||
-            localCal.examples.length > 0
-          ) {
+          } else if (localHasData) {
             void saveGlobalCalibrationPreference(uid, localCal).catch(
               () => {}
             );
@@ -1235,12 +1255,17 @@ export default function App() {
   const handleUpdateGlobalCalibration = useCallback(
     (patch: {
       baseSensitivity?: SimilaritySensitivity;
+      calibrationMode?: CalibrationMode;
+      manualThresholdPct?: number;
       calibration?: CustomVisualCalibration | null;
       examples?: VisualCalibrationExample[];
     }) => {
       const curr = globalCalibrationRef.current;
       const next: GlobalCalibrationState = {
         baseSensitivity: patch.baseSensitivity ?? curr.baseSensitivity,
+        calibrationMode: patch.calibrationMode ?? curr.calibrationMode,
+        manualThresholdPct:
+          patch.manualThresholdPct ?? curr.manualThresholdPct,
         calibration:
           patch.calibration !== undefined
             ? patch.calibration
@@ -1252,15 +1277,6 @@ export default function App() {
     },
     [persistGlobalCalibration]
   );
-
-  const handleResetGlobalCalibration = useCallback(() => {
-    persistGlobalCalibration({
-      baseSensitivity: 'balanced',
-      calibration: null,
-      examples: [],
-      updatedAtMs: Date.now(),
-    });
-  }, [persistGlobalCalibration]);
 
   const handleActiveManualSeriesChange = useCallback(
     (nextSeries: ManualLockedSeries[]) => {
@@ -1310,15 +1326,10 @@ export default function App() {
       {!isStudioFullscreen && (
         <Header
           activeView={view}
-          hasActiveFolder={hasUsableActiveFolder}
-          pickedCount={pickedShotCount}
-          trashCount={trashShotCount}
           onNavigate={(nextView) => {
             setFolderLoadError(null);
             navigateToView(nextView);
           }}
-          onOpenFinishSelection={handleOpenFinishSelection}
-          onOpenFinishTrash={handleOpenFinishTrash}
         />
       )}
 
@@ -1399,6 +1410,7 @@ export default function App() {
             globalCalibrationState={globalCalibrationState}
             onUpdateGlobalCalibration={handleUpdateGlobalCalibration}
             onAppendCalibrationFeedback={handleAppendCalibrationFeedback}
+            onRegisterBackHandler={handleRegisterStudioBackHandler}
           />
         ) : view === 'drive' ? (
           <FolderBrowser
@@ -1430,21 +1442,6 @@ export default function App() {
             onSwitchGoogleAccount={handleSwitchGoogleAccount}
             onSignOut={() => void handleSignOut()}
             onNavigateDrive={() => navigateToView('drive')}
-            filmstripSeriesEnabled={filmstripSeriesEnabled}
-            onToggleFilmstripSeriesEnabled={handleToggleFilmstripSeriesEnabled}
-            globalCalibrationSummary={
-              globalCalibrationState.calibration
-                ? {
-                    sameCount: globalCalibrationState.calibration.sameCount,
-                    differentCount:
-                      globalCalibrationState.calibration.differentCount,
-                    accuracyPct: globalCalibrationState.calibration.accuracyPct,
-                    minScore: globalCalibrationState.calibration.minScore,
-                    exampleCount: globalCalibrationState.examples.length,
-                  }
-                : null
-            }
-            onResetGlobalCalibration={handleResetGlobalCalibration}
             userId={user?.isFirebaseSynced ? user.uid : null}
             driveFolderSummaries={Object.values(folderSummaries)}
             onFolderSummaryUpdated={(folderId, summary, isDrive, scope) => {

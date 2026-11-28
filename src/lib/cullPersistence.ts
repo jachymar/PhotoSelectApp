@@ -1,6 +1,8 @@
 import {
   GlobalCalibrationState,
   normalizeBaseSensitivity,
+  normalizeCalibrationMode,
+  normalizeManualThresholdPct,
   sanitizeCalibrationExamples,
   sanitizeCustomCalibration,
 } from './appSettings';
@@ -852,6 +854,10 @@ export async function loadGlobalCalibrationPreference(
     if (!snap.exists()) return null;
     const data = snap.data() as Record<string, unknown>;
     const baseSensitivity = normalizeBaseSensitivity(data.baseSensitivity);
+    const calibrationMode = normalizeCalibrationMode(data.calibrationMode);
+    const manualThresholdPct = normalizeManualThresholdPct(
+      data.manualThresholdPct
+    );
     const calibration = sanitizeCustomCalibration(data.calibration);
     const examples = sanitizeCalibrationExamples(data.examples);
     const tsMs =
@@ -862,6 +868,8 @@ export async function loadGlobalCalibrationPreference(
         : calibration?.updatedAt || Date.now();
     return {
       baseSensitivity,
+      calibrationMode,
+      manualThresholdPct,
       calibration,
       examples,
       updatedAtMs: tsMs,
@@ -901,6 +909,8 @@ export async function saveGlobalCalibrationPreference(
     ownerId: userId,
     prefId: 'seriesCalibration',
     baseSensitivity: normalizeBaseSensitivity(state.baseSensitivity),
+    calibrationMode: normalizeCalibrationMode(state.calibrationMode),
+    manualThresholdPct: normalizeManualThresholdPct(state.manualThresholdPct),
     examples: cleanExamples,
     updatedAt: serverTimestamp(),
   };

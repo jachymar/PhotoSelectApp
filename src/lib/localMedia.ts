@@ -66,6 +66,46 @@ export interface NativeApkInstallResult {
   status: 'installer_launched' | 'needs_install_permission';
 }
 
+export interface NativePhotoEditorApp {
+  packageName: string;
+  label: string;
+  supportsEdit?: boolean;
+  isKnownEditor?: boolean;
+  iconDataUrl?: string | null;
+}
+
+export interface NativePhotoExifHints {
+  cameraMake?: string;
+  cameraModel?: string;
+  lensModel?: string;
+  dateTimeOriginal?: string;
+  iso?: number;
+  fNumber?: number;
+  exposureTime?: number;
+  focalLength?: number;
+  orientation?: number;
+}
+
+export interface NativeSharePhotoOptions {
+  uri?: string | null;
+  driveFileId?: string | null;
+  accessToken?: string | null;
+  fileName: string;
+  mimeType?: string | null;
+  convertRawToJpg?: boolean;
+  exifHints?: NativePhotoExifHints | null;
+  chooserTitle?: string;
+}
+
+export interface NativeOpenInEditorOptions {
+  packageName: string;
+  uri?: string | null;
+  driveFileId?: string | null;
+  accessToken?: string | null;
+  fileName: string;
+  mimeType?: string | null;
+}
+
 export interface LocalStoragePermissionStatus {
   granted: boolean;
   apiLevel: number;
@@ -199,6 +239,16 @@ export interface FrameCullNativeBridge {
   }): Promise<NativeApkInstallResult>;
   installPendingApk?(): Promise<NativeApkInstallResult>;
   openExternalUrl?(url: string): Promise<void>;
+  sharePhoto?(options: NativeSharePhotoOptions): Promise<{
+    shared: boolean;
+    fileName?: string;
+    mimeType?: string;
+  }>;
+  listPhotoEditorApps?(): Promise<NativePhotoEditorApp[]>;
+  openPhotoInEditor?(options: NativeOpenInEditorOptions): Promise<{
+    launched: boolean;
+    packageName?: string;
+  }>;
   onApkDownloadProgress?(
     listener: (progress: NativeApkDownloadProgress) => void
   ): Promise<() => void>;

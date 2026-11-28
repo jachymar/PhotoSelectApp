@@ -1065,8 +1065,8 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
               </span>
               <span className="hidden sm:inline truncate">
                 {t(
-                  `Lišta složky · ${formatNumber(shots.length)} snímků · posunem otvíráte fotky · po puštění se vycentruje`,
-                  `Folder strip · ${formatNumber(shots.length)} shots · scroll to scrub · snaps to center on release`
+                  `Lišta složky · ${formatNumber(shots.length)} snímků`,
+                  `Folder strip · ${formatNumber(shots.length)} shots`
                 )}
               </span>
             </>
@@ -1185,15 +1185,13 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
 
       {/* Horizontal Touch/Mouse/Wheel Scrubbing Track with Fixed Center Reticle */}
       <div className="relative h-[74px] sm:h-[96px] w-full overflow-hidden">
-        {/* Fixed Center Frame Reticle */}
+        {/* Fixed Center Frame Reticle — exact fit to active thumbnail frame */}
         {!isEditingSeries && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center justify-center"
+            className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center"
           >
-            <span className="h-1 sm:h-1.5 w-3 rounded-b bg-amber-400 shadow" />
-            <div className="my-auto h-[58px] sm:h-[78px] w-[62px] sm:w-[70px] rounded-xl border-2 border-white/95 shadow-[0_0_18px_rgba(0,0,0,0.65)]" />
-            <span className="h-1 sm:h-1.5 w-3 rounded-t bg-amber-400 shadow" />
+            <div className="h-[54px] sm:h-[72px] w-[58px] sm:w-[66px] rounded-lg border-2 border-white shadow-[0_0_0_1px_rgba(9,9,11,0.85),0_0_14px_rgba(0,0,0,0.65)]" />
           </div>
         )}
 
@@ -1374,7 +1372,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
                             ? 'border-2 border-amber-400 bg-zinc-900 opacity-100 shadow-[0_0_12px_rgba(245,158,11,0.28)]'
                             : 'border border-zinc-700 bg-zinc-900 opacity-50 hover:opacity-90'
                           : isActive
-                            ? 'scale-[1.03] bg-zinc-900'
+                            ? 'bg-zinc-900 opacity-100'
                             : isSelectedInSelectMode
                               ? 'border-2 border-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.28)] bg-zinc-900 opacity-95 hover:opacity-100'
                               : isTrashInDeleteMode

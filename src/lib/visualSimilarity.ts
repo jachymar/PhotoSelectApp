@@ -61,40 +61,78 @@ export interface VisualCalibrationExample {
   metrics: VisualSimilarityMetrics;
 }
 
+export const DEFAULT_SIMILARITY_THRESHOLD_PCT = 65;
+
 /**
- * Calibrated so the middle level ('balanced' / Střední) enforces tighter,
- * multi-gate visual matching including inner subject color layout, leaving genuine
- * headroom on both sides ('strict' = Přísnější, 'loose' = Volnější).
+ * Calibrated around 65% default ('balanced') so adjacent similar shots group
+ * naturally while leaving clean headroom for stricter or looser matching.
  */
 const SENSITIVITY_PROFILES: Record<SimilaritySensitivity, SensitivityProfile> = {
   strict: {
-    minScore: 0.85,
-    minStruct: 0.80,
-    minCenter: 0.75,
-    minEdge: 0.62,
-    minSpatialColor: 0.76,
-    minCenterColor: 0.74,
-    maxMeanLumaDiff: 0.16,
-  },
-  balanced: {
     minScore: 0.78,
     minStruct: 0.72,
     minCenter: 0.66,
     minEdge: 0.52,
     minSpatialColor: 0.68,
     minCenterColor: 0.66,
-    maxMeanLumaDiff: 0.22,
+    maxMeanLumaDiff: 0.20,
+  },
+  balanced: {
+    minScore: 0.65,
+    minStruct: 0.58,
+    minCenter: 0.52,
+    minEdge: 0.38,
+    minSpatialColor: 0.55,
+    minCenterColor: 0.53,
+    maxMeanLumaDiff: 0.26,
   },
   loose: {
-    minScore: 0.69,
-    minStruct: 0.62,
-    minCenter: 0.54,
-    minEdge: 0.40,
-    minSpatialColor: 0.58,
-    minCenterColor: 0.56,
-    maxMeanLumaDiff: 0.28,
+    minScore: 0.55,
+    minStruct: 0.48,
+    minCenter: 0.42,
+    minEdge: 0.30,
+    minSpatialColor: 0.46,
+    minCenterColor: 0.44,
+    maxMeanLumaDiff: 0.32,
   },
 };
+
+function clampRange(val: number, min: number, max: number): number {
+  if (val < min) return min;
+  if (val > max) return max;
+  return val;
+}
+
+/**
+ * Builds a multi-gate calibration profile anchored at a user-selected manual
+ * percentage threshold (45%–95%, default 65%).
+ */
+export function buildManualCalibrationProfile(
+  thresholdPct: number
+): CustomVisualCalibration {
+  const clampedPct = Math.round(clampRange(thresholdPct, 45, 95));
+  const minScore = clampedPct / 100;
+  const delta = minScore - 0.65;
+  return {
+    minScore: Number(minScore.toFixed(4)),
+    minStruct: Number(clampRange(0.58 + delta * 0.92, 0.36, 0.94).toFixed(4)),
+    minCenter: Number(clampRange(0.52 + delta * 0.92, 0.30, 0.92).toFixed(4)),
+    minEdge: Number(clampRange(0.38 + delta * 0.85, 0.20, 0.88).toFixed(4)),
+    minSpatialColor: Number(
+      clampRange(0.55 + delta * 0.90, 0.32, 0.92).toFixed(4)
+    ),
+    minCenterColor: Number(
+      clampRange(0.53 + delta * 0.90, 0.28, 0.90).toFixed(4)
+    ),
+    maxMeanLumaDiff: Number(
+      clampRange(0.26 - delta * 0.45, 0.12, 0.38).toFixed(4)
+    ),
+    sameCount: 0,
+    differentCount: 0,
+    accuracyPct: 100,
+    updatedAt: 0,
+  };
+}
 
 const NEIGHBOR_THRESHOLD_BONUS = 0.015;
 
@@ -440,19 +478,19 @@ export function evaluateSimilarityMetrics(
   }
   if (
     sim.structSim <
-    Math.min(0.97, Math.max(0.40, profile.minStruct + highBoost - totalSlack))
+    Math.min(0.97, Math.max(0.32, profile.minStruct + highBoost - totalSlack))
   ) {
     return false;
   }
   if (
     sim.centerSim <
-    Math.min(0.97, Math.max(0.35, profile.minCenter + highBoost - totalSlack))
+    Math.min(0.97, Math.max(0.28, profile.minCenter + highBoost - totalSlack))
   ) {
     return false;
   }
   if (
     sim.edgeSim <
-    Math.min(0.95, Math.max(0.25, profile.minEdge + highBoost - totalSlack))
+    Math.min(0.95, Math.max(0.18, profile.minEdge + highBoost - totalSlack))
   ) {
     return false;
   }
@@ -460,7 +498,7 @@ export function evaluateSimilarityMetrics(
     sim.spatialColorSim <
     Math.min(
       0.96,
-      Math.max(0.35, profile.minSpatialColor + highBoost - totalSlack)
+      Math.max(0.30, profile.minSpatialColor + highBoost - totalSlack)
     )
   ) {
     return false;
@@ -469,7 +507,7 @@ export function evaluateSimilarityMetrics(
     sim.centerColorSim <
     Math.min(
       0.96,
-      Math.max(0.30, profile.minCenterColor + highBoost - totalSlack)
+      Math.max(0.26, profile.minCenterColor + highBoost - totalSlack)
     )
   ) {
     return false;
@@ -477,7 +515,7 @@ export function evaluateSimilarityMetrics(
 
   const effectiveThreshold = Math.min(
     0.97,
-    Math.max(0.50, profile.minScore + highBoost - totalSlack)
+    Math.max(0.42, profile.minScore + highBoost - totalSlack)
   );
   return sim.score >= effectiveThreshold;
 }

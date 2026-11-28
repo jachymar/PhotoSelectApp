@@ -105,6 +105,15 @@
           "enum": ["strict", "balanced", "loose"],
           "description": "Base sensitivity preset used alongside calibrated metrics."
         },
+        "calibrationMode": {
+          "type": "string",
+          "enum": ["auto", "manual"],
+          "description": "Whether series similarity uses automatic calibration or a manual percentage threshold."
+        },
+        "manualThresholdPct": {
+          "type": "integer",
+          "description": "User-selected manual similarity threshold percentage (45-95, default 65)."
+        },
         "calibration": {
           "type": "object",
           "description": "Fitted multi-gate visual similarity calibration thresholds."

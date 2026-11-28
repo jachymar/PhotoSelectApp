@@ -1,5 +1,6 @@
 import {
   CustomVisualCalibration,
+  DEFAULT_SIMILARITY_THRESHOLD_PCT,
   SimilaritySensitivity,
   VisualCalibrationExample,
   VisualSimilarityMetrics,
@@ -9,13 +10,23 @@ import {
 const FILMSTRIP_SERIES_ENABLED_KEY = 'selectra_filmstrip_series_enabled_v1';
 const GLOBAL_CALIBRATION_STATE_KEY = 'selectra_global_series_calibration_v1';
 const LEGACY_CUSTOM_CALIBRATION_KEY = 'selectra_custom_visual_calibration_v1';
+const PREFERRED_PHOTO_EDITOR_KEY = 'selectra_preferred_photo_editor_v1';
 
 const MAX_TOTAL_EXAMPLES = 60;
 const MAX_SAME_EXAMPLES = 35;
 const MAX_DIFF_EXAMPLES = 25;
 
+export type CalibrationMode = 'auto' | 'manual';
+
+export interface PreferredPhotoEditor {
+  packageName: string;
+  label: string;
+}
+
 export interface GlobalCalibrationState {
   baseSensitivity: SimilaritySensitivity;
+  calibrationMode: CalibrationMode;
+  manualThresholdPct: number;
   calibration: CustomVisualCalibration | null;
   examples: VisualCalibrationExample[];
   updatedAtMs: number;
@@ -149,16 +160,74 @@ export function normalizeBaseSensitivity(
   return 'balanced';
 }
 
+export function normalizeCalibrationMode(raw: unknown): CalibrationMode {
+  return raw === 'manual' ? 'manual' : 'auto';
+}
+
+export function normalizeManualThresholdPct(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return DEFAULT_SIMILARITY_THRESHOLD_PCT;
+  return Math.max(45, Math.min(95, Math.round(num)));
+}
+
+export function readPreferredPhotoEditor(): PreferredPhotoEditor | null {
+  try {
+    const raw = window.localStorage.getItem(PREFERRED_PHOTO_EDITOR_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PreferredPhotoEditor>;
+    if (
+      typeof parsed.packageName === 'string' &&
+      parsed.packageName.trim() &&
+      typeof parsed.label === 'string' &&
+      parsed.label.trim()
+    ) {
+      return {
+        packageName: parsed.packageName.trim(),
+        label: parsed.label.trim(),
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+export function writePreferredPhotoEditor(
+  editor: PreferredPhotoEditor | null
+): void {
+  try {
+    if (!editor || !editor.packageName.trim()) {
+      window.localStorage.removeItem(PREFERRED_PHOTO_EDITOR_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      PREFERRED_PHOTO_EDITOR_KEY,
+      JSON.stringify({
+        packageName: editor.packageName.trim(),
+        label: editor.label.trim() || editor.packageName.trim(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function readGlobalCalibrationState(): GlobalCalibrationState {
   try {
     const raw = window.localStorage.getItem(GLOBAL_CALIBRATION_STATE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<GlobalCalibrationState>;
       const baseSensitivity = normalizeBaseSensitivity(parsed.baseSensitivity);
+      const calibrationMode = normalizeCalibrationMode(parsed.calibrationMode);
+      const manualThresholdPct = normalizeManualThresholdPct(
+        parsed.manualThresholdPct
+      );
       const examples = sanitizeCalibrationExamples(parsed.examples);
       const calibration = sanitizeCustomCalibration(parsed.calibration);
       return {
         baseSensitivity,
+        calibrationMode,
+        manualThresholdPct,
         calibration,
         examples,
         updatedAtMs: Number(parsed.updatedAtMs) || 0,
@@ -172,6 +241,8 @@ export function readGlobalCalibrationState(): GlobalCalibrationState {
       if (legacyCal) {
         const migrated: GlobalCalibrationState = {
           baseSensitivity: 'balanced',
+          calibrationMode: 'auto',
+          manualThresholdPct: DEFAULT_SIMILARITY_THRESHOLD_PCT,
           calibration: legacyCal,
           examples: [],
           updatedAtMs: legacyCal.updatedAt || Date.now(),
@@ -185,6 +256,8 @@ export function readGlobalCalibrationState(): GlobalCalibrationState {
   }
   return {
     baseSensitivity: 'balanced',
+    calibrationMode: 'auto',
+    manualThresholdPct: DEFAULT_SIMILARITY_THRESHOLD_PCT,
     calibration: null,
     examples: [],
     updatedAtMs: 0,
@@ -195,6 +268,8 @@ export function writeGlobalCalibrationState(state: GlobalCalibrationState): void
   try {
     const clean: GlobalCalibrationState = {
       baseSensitivity: normalizeBaseSensitivity(state.baseSensitivity),
+      calibrationMode: normalizeCalibrationMode(state.calibrationMode),
+      manualThresholdPct: normalizeManualThresholdPct(state.manualThresholdPct),
       calibration: sanitizeCustomCalibration(state.calibration),
       examples: sanitizeCalibrationExamples(state.examples),
       updatedAtMs: Number(state.updatedAtMs) || Date.now(),
@@ -242,6 +317,10 @@ export function appendContinuousCalibrationFeedback(params: {
 
   const nextState: GlobalCalibrationState = {
     baseSensitivity,
+    calibrationMode: normalizeCalibrationMode(currentState.calibrationMode),
+    manualThresholdPct: normalizeManualThresholdPct(
+      currentState.manualThresholdPct
+    ),
     calibration: fitted || currentState.calibration,
     examples: mergedExamples,
     updatedAtMs: Date.now(),

@@ -8,8 +8,8 @@ import {
   ExternalLink,
   Globe,
   HardDrive,
-  Layers,
   LogOut,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -60,7 +60,13 @@ import {
 } from '../lib/appUpdater';
 import { APP_VERSION } from '../lib/version';
 import { AppLanguage, useI18n } from '../lib/i18n';
+import {
+  PreferredPhotoEditor,
+  readPreferredPhotoEditor,
+  writePreferredPhotoEditor,
+} from '../lib/appSettings';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
 
 interface AppMenuViewProps {
   isAuthenticated: boolean;
@@ -73,16 +79,6 @@ interface AppMenuViewProps {
   onSwitchGoogleAccount: () => void;
   onSignOut: () => void;
   onNavigateDrive: () => void;
-  filmstripSeriesEnabled: boolean;
-  onToggleFilmstripSeriesEnabled: (enabled: boolean) => void;
-  globalCalibrationSummary?: {
-    sameCount: number;
-    differentCount: number;
-    accuracyPct: number;
-    minScore: number;
-    exampleCount: number;
-  } | null;
-  onResetGlobalCalibration?: () => void;
   userId?: string | null;
   driveFolderSummaries?: PersistedFolderSummary[];
   onFolderSummaryUpdated?: (
@@ -106,10 +102,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onSwitchGoogleAccount,
   onSignOut,
   onNavigateDrive,
-  filmstripSeriesEnabled,
-  onToggleFilmstripSeriesEnabled,
-  globalCalibrationSummary = null,
-  onResetGlobalCalibration,
   userId = null,
   driveFolderSummaries = [],
   onFolderSummaryUpdated,
@@ -123,6 +115,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     loadHapticSettings()
   );
   const hapticsAvailable = isHapticsSupported();
+  const [preferredEditor, setPreferredEditor] =
+    useState<PreferredPhotoEditor | null>(() => readPreferredPhotoEditor());
+  const [isEditorPickerOpen, setIsEditorPickerOpen] = useState(false);
   const displayEmail = userEmail || rememberedEmail;
 
   const [installedLabel, setInstalledLabel] = useState<string>(APP_VERSION);
@@ -1119,69 +1114,46 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         )}
       </section>
 
-      {/* 4. Series in Filmstrip & Global Adaptive Calibration */}
+      {/* 4. Default Photo Editor for Pencil Button */}
       <section
-        aria-label={t('Série a kalibrace', 'Series & calibration')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
+        aria-label={t('Výchozí editor fotek', 'Default photo editor')}
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-3"
       >
         <div className="flex items-center justify-between gap-4">
           <div className="space-y-1 min-w-0">
             <h2 className="font-display text-lg font-semibold text-zinc-100">
-              {t('Automatické série v dolní liště', 'Auto series in filmstrip')}
+              {t('Výchozí editor fotek', 'Default photo editor')}
             </h2>
             <p className="text-sm text-zinc-400 leading-relaxed">
-              {t(
-                'Ve výchozím stavu se série v liště i galerii průběžně vyhledávají automaticky podle času a podobnosti snímků. Pokud automatiku vypnete, můžete série nadále vytvářet ručně přímo v Galerii přes Vytvořit sérii.',
-                'By default, photo series are detected automatically in the filmstrip and gallery by time and visual similarity. If turned off, you can still group shots manually in Gallery via New series.'
-              )}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onToggleFilmstripSeriesEnabled(!filmstripSeriesEnabled)}
-            aria-pressed={filmstripSeriesEnabled}
-            className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              filmstripSeriesEnabled
-                ? 'bg-amber-500 text-zinc-950'
-                : 'border border-zinc-700 bg-[#09090B] text-zinc-300'
-            }`}
-          >
-            <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>
-              {filmstripSeriesEnabled ? t('Zapnuto', 'On') : t('Vypnuto', 'Off')}
-            </span>
-          </button>
-        </div>
-
-        <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5 min-w-0">
-            <p className="text-sm font-medium text-zinc-200">
-              {t(
-                'Průběžná kalibrace výběru sérií',
-                'Adaptive series calibration'
-              )}
-            </p>
-            <p className="text-xs text-zinc-400 tabular-nums">
-              {globalCalibrationSummary
-                ? isEn
-                  ? `Learned across folders: ${globalCalibrationSummary.sameCount}× same, ${globalCalibrationSummary.differentCount}× different · threshold ${Math.round(globalCalibrationSummary.minScore * 100)}%`
-                  : `Naučeno napříč složkami: ${globalCalibrationSummary.sameCount}× stejná, ${globalCalibrationSummary.differentCount}× jiná · práh ${Math.round(globalCalibrationSummary.minScore * 100)} %`
+              {preferredEditor
+                ? t(
+                    `Tlačítko tužky u otevřené fotky odešle RAW (nebo JPG, pokud RAW není) přímo do aplikace ${preferredEditor.label}.`,
+                    `The pencil button on an open photo sends RAW (or JPG if no RAW exists) directly to ${preferredEditor.label}.`
+                  )
                 : t(
-                    'Učí se průběžně napříč všemi složkami podle toho, jaké fotky do sérií přidáváte nebo odebíráte.',
-                    'Learns continuously across folders as you add or remove photos from series.'
+                    'Vyberte aplikaci (např. Lightroom), která se má otevírat po klepnutí na ikonu tužky u fotografie.',
+                    'Choose an app (e.g. Lightroom) to open when tapping the pencil button on a photo.'
                   )}
             </p>
           </div>
-          {globalCalibrationSummary && onResetGlobalCalibration && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onResetGlobalCalibration}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#09090B] text-xs font-medium text-zinc-300 hover:text-white hover:border-zinc-500 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              onClick={() => setIsEditorPickerOpen(true)}
+              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                preferredEditor
+                  ? 'border border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
+              }`}
             >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{t('Obnovit výchozí', 'Reset to default')}</span>
+              <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {preferredEditor
+                  ? preferredEditor.label
+                  : t('Vybrat editor', 'Choose editor')}
+              </span>
             </button>
-          )}
+          </div>
         </div>
       </section>
 
@@ -1596,6 +1568,21 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </div>
         </div>
       </section>
+      <PhotoEditorPickerModal
+        isOpen={isEditorPickerOpen}
+        currentEditor={preferredEditor}
+        onSelect={(editor) => {
+          writePreferredPhotoEditor(editor);
+          setPreferredEditor(editor);
+          setIsEditorPickerOpen(false);
+        }}
+        onClear={() => {
+          writePreferredPhotoEditor(null);
+          setPreferredEditor(null);
+          setIsEditorPickerOpen(false);
+        }}
+        onClose={() => setIsEditorPickerOpen(false)}
+      />
     </main>
   );
 };

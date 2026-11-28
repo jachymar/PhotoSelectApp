@@ -2,6 +2,7 @@ package com.selectra.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -9,12 +10,16 @@ import android.content.SharedPreferences;
 import android.content.UriPermission;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Point;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -67,6 +72,7 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.security.MessageDigest;
@@ -74,6 +80,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -3391,5 +3398,745 @@ public class SelectraNativePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Nepodařilo se otevřít odkaz v prohlížeči: " + e.getMessage(), e);
         }
+    }
+
+    private static final String[] EXIF_TAGS_TO_COPY = new String[] {
+        ExifInterface.TAG_MAKE,
+        ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_LENS_MAKE,
+        ExifInterface.TAG_LENS_MODEL,
+        ExifInterface.TAG_LENS_SPECIFICATION,
+        ExifInterface.TAG_SOFTWARE,
+        ExifInterface.TAG_ARTIST,
+        ExifInterface.TAG_COPYRIGHT,
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_DATETIME_ORIGINAL,
+        ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME,
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+        ExifInterface.TAG_OFFSET_TIME,
+        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+        ExifInterface.TAG_EXPOSURE_TIME,
+        ExifInterface.TAG_F_NUMBER,
+        ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+        ExifInterface.TAG_ISO_SPEED,
+        ExifInterface.TAG_FOCAL_LENGTH,
+        ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+        ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+        ExifInterface.TAG_EXPOSURE_PROGRAM,
+        ExifInterface.TAG_EXPOSURE_MODE,
+        ExifInterface.TAG_METERING_MODE,
+        ExifInterface.TAG_WHITE_BALANCE,
+        ExifInterface.TAG_FLASH,
+        ExifInterface.TAG_COLOR_SPACE,
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD
+    };
+
+    private static final List<String> KNOWN_PHOTO_EDITORS = Arrays.asList(
+        "com.adobe.lrmobile",
+        "com.niksoftware.snapseed",
+        "com.adobe.psmobile",
+        "com.adobe.photoshop.express",
+        "com.captureone.android",
+        "com.vsco.cam",
+        "com.polarr.photoeditor",
+        "com.picsart.studio",
+        "com.google.android.apps.photos",
+        "com.sec.android.mimage.photoretouching",
+        "com.miui.mediaeditor",
+        "com.oneplus.gallery",
+        "com.coloros.gallery3d",
+        "com.canva.editor"
+    );
+
+    private static String sanitizeSharedFileName(String rawName, String fallbackExt) {
+        String clean = rawName != null ? rawName.trim() : "";
+        clean = clean.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "_");
+        if (clean.isEmpty()) {
+            clean = "Selectra_photo." + (fallbackExt != null ? fallbackExt : "jpg");
+        }
+        if (clean.length() > 160) {
+            clean = clean.substring(clean.length() - 160);
+        }
+        return clean;
+    }
+
+    private static String replaceExtensionWithJpg(String fileName) {
+        String safe = sanitizeSharedFileName(fileName, "jpg");
+        int dot = safe.lastIndexOf('.');
+        String stem = dot > 0 ? safe.substring(0, dot) : safe;
+        return stem + ".jpg";
+    }
+
+    private static String guessShareMimeType(String fileName, String explicitMime) {
+        if (explicitMime != null && !explicitMime.trim().isEmpty()) {
+            return explicitMime.trim();
+        }
+        String ext = getExtensionLower(fileName);
+        if ("jpg".equals(ext) || "jpeg".equals(ext)) return "image/jpeg";
+        if ("png".equals(ext)) return "image/png";
+        if ("webp".equals(ext)) return "image/webp";
+        if ("heic".equals(ext) || "heif".equals(ext)) return "image/heic";
+        if ("dng".equals(ext)) return "image/x-adobe-dng";
+        if ("cr2".equals(ext)) return "image/x-canon-cr2";
+        if ("cr3".equals(ext)) return "image/x-canon-cr3";
+        if ("nef".equals(ext) || "nrw".equals(ext)) return "image/x-nikon-nef";
+        if ("arw".equals(ext) || "sr2".equals(ext) || "srf".equals(ext)) return "image/x-sony-arw";
+        if ("raf".equals(ext)) return "image/x-fuji-raf";
+        if ("orf".equals(ext)) return "image/x-olympus-orf";
+        if ("rw2".equals(ext)) return "image/x-panasonic-rw2";
+        if ("pef".equals(ext)) return "image/x-pentax-pef";
+        return guessMimeTypeForFileName(fileName);
+    }
+
+    private static boolean isRawFileName(String fileName) {
+        String ext = getExtensionLower(fileName);
+        return "cr3".equals(ext) || "cr2".equals(ext) || "crw".equals(ext)
+            || "nef".equals(ext) || "nrw".equals(ext)
+            || "arw".equals(ext) || "sr2".equals(ext) || "srf".equals(ext)
+            || "dng".equals(ext) || "raf".equals(ext) || "orf".equals(ext)
+            || "rw2".equals(ext) || "pef".equals(ext) || "raw".equals(ext)
+            || "rwl".equals(ext) || "iiq".equals(ext) || "3fr".equals(ext);
+    }
+
+    private File getSharedPhotosCacheDir() {
+        File dir = new File(getContext().getCacheDir(), "shared_photos");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        // Prune older temp files so cache never grows unbounded
+        File[] files = dir.listFiles();
+        if (files != null && files.length > 14) {
+            Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (int i = 10; i < files.length; i++) {
+                files[i].delete();
+            }
+        }
+        return dir;
+    }
+
+    private File preparePhotoFileInShareCache(
+        String uriStr,
+        String driveFileId,
+        String accessToken,
+        String desiredFileName
+    ) throws Exception {
+        File cacheDir = getSharedPhotosCacheDir();
+        String safeName = sanitizeSharedFileName(desiredFileName, "jpg");
+        File outFile = new File(cacheDir, safeName);
+        File tmpFile = new File(cacheDir, safeName + "." + System.currentTimeMillis() + ".part");
+
+        try {
+            if (uriStr != null && !uriStr.trim().isEmpty()) {
+                if (isFileSchemeUri(uriStr)) {
+                    File src = resolveFileFromUri(uriStr);
+                    if (src == null || !src.exists() || !src.isFile()) {
+                        throw new Exception("Zdrojový soubor nebyl nalezen v úložišti.");
+                    }
+                    try (FileInputStream in = new FileInputStream(src);
+                         FileOutputStream out = new FileOutputStream(tmpFile)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        out.flush();
+                    }
+                } else {
+                    Uri srcUri = Uri.parse(uriStr);
+                    try (InputStream in = getContext().getContentResolver().openInputStream(srcUri);
+                         FileOutputStream out = new FileOutputStream(tmpFile)) {
+                        if (in == null) {
+                            throw new Exception("Nepodařilo se otevřít vybraný soubor.");
+                        }
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        out.flush();
+                    }
+                }
+            } else if (driveFileId != null && !driveFileId.trim().isEmpty()) {
+                if (accessToken == null || accessToken.trim().isEmpty()) {
+                    throw new Exception("Chybí přístupový token pro Google Disk.");
+                }
+                String urlStr = "https://www.googleapis.com/drive/v3/files/"
+                    + URLEncoder.encode(driveFileId.trim(), "UTF-8")
+                    + "?alt=media&supportsAllDrives=true";
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(90000);
+                conn.setRequestProperty("Authorization", "Bearer " + accessToken.trim());
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    conn.disconnect();
+                    throw new Exception("Chyba stahování z Google Disku (HTTP " + status + ").");
+                }
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(tmpFile)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                } finally {
+                    conn.disconnect();
+                }
+            } else {
+                throw new Exception("Chybí zdroj fotografie (lokální URI nebo Google Disk ID).");
+            }
+
+            if (outFile.exists()) {
+                outFile.delete();
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                outFile = tmpFile;
+            }
+            return outFile;
+        } catch (Exception e) {
+            if (tmpFile.exists()) {
+                tmpFile.delete();
+            }
+            throw e;
+        }
+    }
+
+    private static String normalizeExifDateTimeString(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty()) return null;
+        if (s.matches("^\\d{4}:\\d{2}:\\d{2} \\d{2}:\\d{2}:\\d{2}$")) {
+            return s;
+        }
+        // Convert ISO 8601 like 2026-11-25T11:55:58.000Z -> 2026:11:25 11:55:58
+        if (s.length() >= 19 && s.charAt(4) == '-' && s.charAt(7) == '-' && (s.charAt(10) == 'T' || s.charAt(10) == ' ')) {
+            return s.substring(0, 4) + ":" + s.substring(5, 7) + ":" + s.substring(8, 10) + " " + s.substring(11, 19);
+        }
+        return null;
+    }
+
+    private File convertRawFileToJpgWithExif(
+        File rawFile,
+        String originalFileName,
+        JSObject exifHints
+    ) throws Exception {
+        File cacheDir = getSharedPhotosCacheDir();
+        String outJpgName = replaceExtensionWithJpg(originalFileName);
+        File outFile = new File(cacheDir, outJpgName);
+        File tmpFile = new File(cacheDir, outJpgName + "." + System.currentTimeMillis() + ".part");
+
+        try {
+            long fileSize = rawFile.length();
+            int maxHead = (int) Math.min(16L * 1024L * 1024L, Math.max(0L, fileSize));
+            byte[] headBytes = null;
+            byte[] tailBytes = null;
+
+            try (FileInputStream fis = new FileInputStream(rawFile);
+                 FileChannel channel = fis.getChannel()) {
+                ByteBuffer bb = ByteBuffer.allocate(maxHead);
+                int total = 0;
+                while (total < maxHead) {
+                    int r = channel.read(bb);
+                    if (r <= 0) break;
+                    total += r;
+                }
+                headBytes = total == maxHead ? bb.array() : Arrays.copyOf(bb.array(), total);
+
+                if (fileSize > total + 65536L) {
+                    int tailRead = (int) Math.min(2L * 1024L * 1024L, fileSize - total);
+                    ByteBuffer tailBb = ByteBuffer.allocate(tailRead);
+                    channel.position(fileSize - tailRead);
+                    int tTotal = 0;
+                    while (tTotal < tailRead) {
+                        int r = channel.read(tailBb);
+                        if (r <= 0) break;
+                        tTotal += r;
+                    }
+                    tailBytes = tTotal == tailRead ? tailBb.array() : Arrays.copyOf(tailBb.array(), tTotal);
+                }
+            }
+
+            int rawOrientation = headBytes != null && headBytes.length >= 64
+                ? detectRawContainerOrientation(headBytes, headBytes.length)
+                : 1;
+
+            byte[] sourceBuf = headBytes;
+            int[] range = headBytes != null && headBytes.length >= 64
+                ? findBestEmbeddedJpegRange(headBytes, headBytes.length)
+                : null;
+            if (range == null && tailBytes != null && tailBytes.length > 8192) {
+                range = findBestEmbeddedJpegRange(tailBytes, tailBytes.length);
+                if (range != null) {
+                    sourceBuf = tailBytes;
+                }
+            }
+
+            if (range != null && sourceBuf != null) {
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    fos.write(sourceBuf, range[0], range[1]);
+                    fos.flush();
+                }
+            } else {
+                Bitmap decoded = BitmapFactory.decodeFile(rawFile.getAbsolutePath());
+                if (decoded == null) {
+                    throw new Exception("Nepodařilo se převést RAW fotografii na JPG.");
+                }
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 94, fos);
+                    fos.flush();
+                } finally {
+                    decoded.recycle();
+                }
+            }
+
+            // Copy all EXIF metadata from source RAW + JS EXIF hints fallback (important for Canon CR3)
+            try {
+                ExifInterface outExif = new ExifInterface(tmpFile.getAbsolutePath());
+                try {
+                    ExifInterface srcExif = new ExifInterface(rawFile.getAbsolutePath());
+                    for (String tag : EXIF_TAGS_TO_COPY) {
+                        String val = srcExif.getAttribute(tag);
+                        if (val != null && !val.trim().isEmpty()) {
+                            outExif.setAttribute(tag, val);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Some RAW containers (e.g., CR3) may not be directly supported by ExifInterface
+                }
+
+                if (exifHints != null) {
+                    String make = exifHints.getString("cameraMake", null);
+                    if (make != null && !make.trim().isEmpty() && outExif.getAttribute(ExifInterface.TAG_MAKE) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_MAKE, make.trim());
+                    }
+                    String model = exifHints.getString("cameraModel", null);
+                    if (model != null && !model.trim().isEmpty() && outExif.getAttribute(ExifInterface.TAG_MODEL) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_MODEL, model.trim());
+                    }
+                    String lens = exifHints.getString("lensModel", null);
+                    if (lens != null && !lens.trim().isEmpty() && outExif.getAttribute(ExifInterface.TAG_LENS_MODEL) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_LENS_MODEL, lens.trim());
+                    }
+                    String dto = normalizeExifDateTimeString(exifHints.getString("dateTimeOriginal", null));
+                    if (dto != null) {
+                        if (outExif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) == null) {
+                            outExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, dto);
+                        }
+                        if (outExif.getAttribute(ExifInterface.TAG_DATETIME) == null) {
+                            outExif.setAttribute(ExifInterface.TAG_DATETIME, dto);
+                        }
+                    }
+                    if (exifHints.has("iso") && !exifHints.isNull("iso")
+                        && outExif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY) == null) {
+                        int iso = exifHints.optInt("iso", 0);
+                        if (iso > 0) {
+                            outExif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, String.valueOf(iso));
+                        }
+                    }
+                    if (exifHints.has("fNumber") && !exifHints.isNull("fNumber")
+                        && outExif.getAttribute(ExifInterface.TAG_F_NUMBER) == null) {
+                        double fNum = exifHints.optDouble("fNumber", 0.0);
+                        if (fNum > 0.0) {
+                            outExif.setAttribute(ExifInterface.TAG_F_NUMBER, String.format(Locale.US, "%.2f", fNum));
+                        }
+                    }
+                    if (exifHints.has("exposureTime") && !exifHints.isNull("exposureTime")
+                        && outExif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME) == null) {
+                        double exp = exifHints.optDouble("exposureTime", 0.0);
+                        if (exp > 0.0) {
+                            outExif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, String.format(Locale.US, "%.6f", exp));
+                        }
+                    }
+                    if (exifHints.has("focalLength") && !exifHints.isNull("focalLength")
+                        && outExif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH) == null) {
+                        double fl = exifHints.optDouble("focalLength", 0.0);
+                        if (fl > 0.0) {
+                            long num = Math.round(fl * 100.0);
+                            outExif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, num + "/100");
+                        }
+                    }
+                    int hintOri = exifHints.optInt("orientation", 0);
+                    if (rawOrientation <= 1 && hintOri >= 1 && hintOri <= 8) {
+                        rawOrientation = hintOri;
+                    }
+                }
+
+                int existingOri = outExif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_UNDEFINED
+                );
+                if (existingOri <= 1 && rawOrientation > 1 && rawOrientation <= 8) {
+                    outExif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(rawOrientation));
+                }
+                outExif.saveAttributes();
+            } catch (Exception ignored) {
+                // Keep converted JPEG even if EXIF write partially failed
+            }
+
+            if (outFile.exists()) {
+                outFile.delete();
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                outFile = tmpFile;
+            }
+            return outFile;
+        } catch (Exception e) {
+            if (tmpFile.exists()) {
+                tmpFile.delete();
+            }
+            throw e;
+        }
+    }
+
+    private String drawableToPngDataUrl(Drawable drawable) {
+        if (drawable == null) return null;
+        try {
+            int size = 64;
+            Bitmap bmp;
+            if (drawable instanceof BitmapDrawable && ((BitmapDrawable) drawable).getBitmap() != null) {
+                Bitmap orig = ((BitmapDrawable) drawable).getBitmap();
+                bmp = Bitmap.createScaledBitmap(orig, size, size, true);
+            } else {
+                bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(bmp);
+                drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+                drawable.draw(canvas);
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, bos);
+            String b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+            return "data:image/png;base64," + b64;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void sharePhoto(PluginCall call) {
+        final String uriStr = call.getString("uri", null);
+        final String driveFileId = call.getString("driveFileId", null);
+        final String accessToken = call.getString("accessToken", null);
+        final String fileName = call.getString("fileName", "photo.jpg");
+        final String explicitMime = call.getString("mimeType", null);
+        final boolean convertRawToJpg = Boolean.TRUE.equals(call.getBoolean("convertRawToJpg", false));
+        final JSObject exifHints = call.getObject("exifHints", null);
+        final String chooserTitle = call.getString("chooserTitle", "Sdílet fotografii");
+
+        ioExecutor.execute(() -> {
+            File rawTempFile = null;
+            try {
+                File preparedFile = preparePhotoFileInShareCache(uriStr, driveFileId, accessToken, fileName);
+                File shareFile = preparedFile;
+                String finalName = preparedFile.getName();
+                String finalMime;
+
+                if (convertRawToJpg) {
+                    rawTempFile = preparedFile;
+                    shareFile = convertRawFileToJpgWithExif(preparedFile, fileName, exifHints);
+                    finalName = shareFile.getName();
+                    finalMime = "image/jpeg";
+                    // Clean up the temporary RAW copy once JPG is generated
+                    if (!rawTempFile.getAbsolutePath().equals(shareFile.getAbsolutePath())) {
+                        rawTempFile.delete();
+                    }
+                } else {
+                    finalMime = guessShareMimeType(finalName, explicitMime);
+                }
+
+                final File readyFile = shareFile;
+                final String readyName = finalName;
+                final String readyMime = finalMime;
+
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        Context ctx = getContext();
+                        Uri contentUri = FileProvider.getUriForFile(
+                            ctx,
+                            ctx.getPackageName() + ".fileprovider",
+                            readyFile
+                        );
+                        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                        sendIntent.setType(readyMime);
+                        sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                        sendIntent.putExtra(Intent.EXTRA_SUBJECT, readyName);
+                        sendIntent.setClipData(ClipData.newRawUri(readyName, contentUri));
+                        sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                        Intent chooser = Intent.createChooser(sendIntent, chooserTitle);
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        getActivity().startActivity(chooser);
+
+                        JSObject ret = new JSObject();
+                        ret.put("shared", true);
+                        ret.put("fileName", readyName);
+                        ret.put("mimeType", readyMime);
+                        call.resolve(ret);
+                    } catch (Exception uiErr) {
+                        call.reject("Nepodařilo se otevřít sdílení: " + uiErr.getMessage(), uiErr);
+                    }
+                });
+            } catch (Exception e) {
+                if (rawTempFile != null && rawTempFile.exists()) {
+                    rawTempFile.delete();
+                }
+                call.reject("Nepodařilo se připravit fotografii ke sdílení: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void listPhotoEditorApps(PluginCall call) {
+        ioExecutor.execute(() -> {
+            try {
+                Context ctx = getContext();
+                PackageManager pm = ctx.getPackageManager();
+                String selfPkg = ctx.getPackageName();
+
+                class Candidate {
+                    String packageName;
+                    String label;
+                    boolean supportsEdit;
+                    boolean isKnownEditor;
+                    int knownRank;
+                    Drawable icon;
+                }
+
+                Map<String, Candidate> byPkg = new LinkedHashMap<>();
+
+                Intent editIntent = new Intent(Intent.ACTION_EDIT);
+                editIntent.setType("image/*");
+                List<ResolveInfo> editInfos = pm.queryIntentActivities(editIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                for (ResolveInfo ri : editInfos) {
+                    if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg.equals(selfPkg)) continue;
+                    Candidate c = byPkg.get(pkg);
+                    if (c == null) {
+                        c = new Candidate();
+                        c.packageName = pkg;
+                        CharSequence appLabel = pm.getApplicationLabel(ri.activityInfo.applicationInfo);
+                        c.label = appLabel != null ? appLabel.toString() : pkg;
+                        c.icon = ri.activityInfo.applicationInfo.loadIcon(pm);
+                        c.knownRank = KNOWN_PHOTO_EDITORS.indexOf(pkg);
+                        c.isKnownEditor = c.knownRank >= 0;
+                        byPkg.put(pkg, c);
+                    }
+                    c.supportsEdit = true;
+                }
+
+                Intent sendImgIntent = new Intent(Intent.ACTION_SEND);
+                sendImgIntent.setType("image/*");
+                List<ResolveInfo> sendInfos = pm.queryIntentActivities(sendImgIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                for (ResolveInfo ri : sendInfos) {
+                    if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg.equals(selfPkg) || byPkg.containsKey(pkg)) continue;
+                    Candidate c = new Candidate();
+                    c.packageName = pkg;
+                    CharSequence appLabel = pm.getApplicationLabel(ri.activityInfo.applicationInfo);
+                    c.label = appLabel != null ? appLabel.toString() : pkg;
+                    c.icon = ri.activityInfo.applicationInfo.loadIcon(pm);
+                    c.knownRank = KNOWN_PHOTO_EDITORS.indexOf(pkg);
+                    c.isKnownEditor = c.knownRank >= 0;
+                    c.supportsEdit = false;
+                    byPkg.put(pkg, c);
+                }
+
+                Intent sendAnyIntent = new Intent(Intent.ACTION_SEND);
+                sendAnyIntent.setType("*/*");
+                List<ResolveInfo> sendAnyInfos = pm.queryIntentActivities(sendAnyIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                for (ResolveInfo ri : sendAnyInfos) {
+                    if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg.equals(selfPkg) || byPkg.containsKey(pkg)) continue;
+                    int knownRank = KNOWN_PHOTO_EDITORS.indexOf(pkg);
+                    if (knownRank < 0) continue;
+                    Candidate c = new Candidate();
+                    c.packageName = pkg;
+                    CharSequence appLabel = pm.getApplicationLabel(ri.activityInfo.applicationInfo);
+                    c.label = appLabel != null ? appLabel.toString() : pkg;
+                    c.icon = ri.activityInfo.applicationInfo.loadIcon(pm);
+                    c.knownRank = knownRank;
+                    c.isKnownEditor = true;
+                    c.supportsEdit = false;
+                    byPkg.put(pkg, c);
+                }
+
+                List<Candidate> sorted = new ArrayList<>(byPkg.values());
+                Collections.sort(sorted, (a, b) -> {
+                    if (a.isKnownEditor != b.isKnownEditor) {
+                        return a.isKnownEditor ? -1 : 1;
+                    }
+                    if (a.isKnownEditor && b.isKnownEditor) {
+                        return Integer.compare(a.knownRank, b.knownRank);
+                    }
+                    if (a.supportsEdit != b.supportsEdit) {
+                        return a.supportsEdit ? -1 : 1;
+                    }
+                    return a.label.compareToIgnoreCase(b.label);
+                });
+
+                JSArray appsArr = new JSArray();
+                for (Candidate c : sorted) {
+                    JSObject item = new JSObject();
+                    item.put("packageName", c.packageName);
+                    item.put("label", c.label);
+                    item.put("supportsEdit", c.supportsEdit);
+                    item.put("isKnownEditor", c.isKnownEditor);
+                    String iconUrl = drawableToPngDataUrl(c.icon);
+                    item.put("iconDataUrl", iconUrl != null ? iconUrl : JSObject.NULL);
+                    appsArr.put(item);
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("apps", appsArr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Nepodařilo se načíst seznam editorů fotek: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openPhotoInEditor(PluginCall call) {
+        final String packageName = call.getString("packageName", "");
+        final String uriStr = call.getString("uri", null);
+        final String driveFileId = call.getString("driveFileId", null);
+        final String accessToken = call.getString("accessToken", null);
+        final String fileName = call.getString("fileName", "photo.jpg");
+        final String explicitMime = call.getString("mimeType", null);
+
+        if (packageName == null || packageName.trim().isEmpty()) {
+            call.reject("EDITOR_NOT_SELECTED");
+            return;
+        }
+        final String targetPkg = packageName.trim();
+
+        ioExecutor.execute(() -> {
+            try {
+                Context ctx = getContext();
+                PackageManager pm = ctx.getPackageManager();
+                try {
+                    pm.getApplicationInfo(targetPkg, 0);
+                } catch (PackageManager.NameNotFoundException notFound) {
+                    call.reject("EDITOR_NOT_INSTALLED");
+                    return;
+                }
+
+                File readyFile = preparePhotoFileInShareCache(uriStr, driveFileId, accessToken, fileName);
+                final boolean isRaw = isRawFileName(readyFile.getName());
+                final String exactMime = guessShareMimeType(readyFile.getName(), explicitMime);
+
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        Uri contentUri = FileProvider.getUriForFile(
+                            ctx,
+                            ctx.getPackageName() + ".fileprovider",
+                            readyFile
+                        );
+                        ctx.grantUriPermission(
+                            targetPkg,
+                            contentUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        );
+
+                        Intent chosenIntent = null;
+                        boolean preferSend = isRaw || "com.adobe.lrmobile".equals(targetPkg);
+
+                        if (!preferSend) {
+                            Intent editExact = new Intent(Intent.ACTION_EDIT);
+                            editExact.setPackage(targetPkg);
+                            editExact.setDataAndType(contentUri, exactMime);
+                            editExact.setClipData(ClipData.newRawUri(readyFile.getName(), contentUri));
+                            editExact.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                            if (editExact.resolveActivity(pm) != null) {
+                                chosenIntent = editExact;
+                            } else {
+                                Intent editWildcard = new Intent(Intent.ACTION_EDIT);
+                                editWildcard.setPackage(targetPkg);
+                                editWildcard.setDataAndType(contentUri, "image/*");
+                                editWildcard.setClipData(ClipData.newRawUri(readyFile.getName(), contentUri));
+                                editWildcard.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                                if (editWildcard.resolveActivity(pm) != null) {
+                                    chosenIntent = editWildcard;
+                                }
+                            }
+                        }
+
+                        if (chosenIntent == null) {
+                            Intent sendExact = new Intent(Intent.ACTION_SEND);
+                            sendExact.setPackage(targetPkg);
+                            sendExact.setType(exactMime);
+                            sendExact.putExtra(Intent.EXTRA_STREAM, contentUri);
+                            sendExact.setClipData(ClipData.newRawUri(readyFile.getName(), contentUri));
+                            sendExact.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            if (sendExact.resolveActivity(pm) != null) {
+                                chosenIntent = sendExact;
+                            } else {
+                                Intent sendImg = new Intent(Intent.ACTION_SEND);
+                                sendImg.setPackage(targetPkg);
+                                sendImg.setType("image/*");
+                                sendImg.putExtra(Intent.EXTRA_STREAM, contentUri);
+                                sendImg.setClipData(ClipData.newRawUri(readyFile.getName(), contentUri));
+                                sendImg.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                if (sendImg.resolveActivity(pm) != null) {
+                                    chosenIntent = sendImg;
+                                } else {
+                                    Intent sendAny = new Intent(Intent.ACTION_SEND);
+                                    sendAny.setPackage(targetPkg);
+                                    sendAny.setType("*/*");
+                                    sendAny.putExtra(Intent.EXTRA_STREAM, contentUri);
+                                    sendAny.setClipData(ClipData.newRawUri(readyFile.getName(), contentUri));
+                                    sendAny.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                    if (sendAny.resolveActivity(pm) != null) {
+                                        chosenIntent = sendAny;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Final fallback: try ACTION_EDIT even for RAW if app didn't match ACTION_SEND
+                        if (chosenIntent == null) {
+                            Intent editFallback = new Intent(Intent.ACTION_EDIT);
+                            editFallback.setPackage(targetPkg);
+                            editFallback.setDataAndType(contentUri, "image/*");
+                            editFallback.setClipData(ClipData.newRawUri(readyFile.getName(), contentUri));
+                            editFallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                            if (editFallback.resolveActivity(pm) != null) {
+                                chosenIntent = editFallback;
+                            }
+                        }
+
+                        if (chosenIntent == null) {
+                            call.reject("EDITOR_CANNOT_OPEN_FILE");
+                            return;
+                        }
+
+                        getActivity().startActivity(chosenIntent);
+                        JSObject ret = new JSObject();
+                        ret.put("launched", true);
+                        ret.put("packageName", targetPkg);
+                        call.resolve(ret);
+                    } catch (Exception uiErr) {
+                        call.reject("Nepodařilo se otevřít fotografii v editoru: " + uiErr.getMessage(), uiErr);
+                    }
+                });
+            } catch (Exception e) {
+                call.reject("Nepodařilo se připravit fotografii pro editor: " + e.getMessage(), e);
+            }
+        });
     }
 }
