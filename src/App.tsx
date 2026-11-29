@@ -757,6 +757,13 @@ export default function App() {
       ) {
         if (explicitTarget) {
           setActiveFolderResumeTarget(explicitTarget);
+        } else {
+          const latestPos = readLocalResumePosition(folder.id);
+          if (latestPos) {
+            setActiveFolderResumeTarget((prev) =>
+              pickNewerResumeTarget(prev, latestPos)
+            );
+          }
         }
         recordWorkflowActivity(folder.id, mode);
         openStudio(mode, returnView);
@@ -1711,6 +1718,12 @@ export default function App() {
             workflowActivities={workflowActivities}
             onResumeActiveFolder={(mode) => {
               if (activeFolder) {
+                const latestPos = readLocalResumePosition(activeFolder.id);
+                if (latestPos) {
+                  setActiveFolderResumeTarget((prev) =>
+                    pickNewerResumeTarget(prev, latestPos)
+                  );
+                }
                 recordWorkflowActivity(activeFolder.id, mode);
               }
               openStudio(mode, view);

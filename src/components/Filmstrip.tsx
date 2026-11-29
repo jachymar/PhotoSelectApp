@@ -158,7 +158,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
   onSkipEntireSeries,
   onRejectEntireSeries,
 }) => {
-  const { t, formatNumber } = useI18n();
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   const [isSmUp, setIsSmUp] = useState<boolean>(() =>
@@ -1026,6 +1026,12 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
 
   const hasActiveSeries = activeComparisonIds.size > 0;
   const isDeleteMode = workflowMode === 'delete';
+  const showRevealSeriesButton =
+    !seriesEnabled &&
+    !hasActiveSeries &&
+    singlePhotoSeriesCount >= 2 &&
+    Boolean(onRevealSinglePhotoSeries);
+  const hasSeriesSlotContent = hasActiveSeries || showRevealSeriesButton;
 
   return (
     <div
@@ -1033,12 +1039,15 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
         'Chronologická lišta všech fotografií se středovým výběrem',
         'Chronological photo filmstrip with centered frame selector'
       )}
-      className="shrink-0 w-full rounded-xl border border-zinc-800/90 bg-[#0D0D10]/95 overflow-hidden select-none"
+      className="shrink-0 w-full flex flex-col select-none"
     >
-      {/* Compact Single-Row Strip Bar */}
-      <div className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1 sm:py-1.5 border-b border-zinc-800/80 bg-[#09090B]/85 text-[11px] overflow-x-auto no-scrollbar">
+      {/* Fixed-Height Series Action Slot — keeps action bar anchored across normal and series shots */}
+      <div
+        aria-hidden={!hasSeriesSlotContent}
+        className="h-9 sm:h-10 shrink-0 flex items-center justify-between gap-2 px-1 sm:px-1.5 text-[11px] overflow-x-auto overflow-y-hidden no-scrollbar"
+      >
         <div className="flex items-center gap-1.5 min-w-0 truncate text-zinc-400 tabular-nums">
-          {hasActiveSeries ? (
+          {hasActiveSeries && (
             <>
               <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-300 whitespace-nowrap">
                 <Layers className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -1058,44 +1067,29 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
                 </>
               )}
             </>
-          ) : (
-            <>
-              <span className="sm:hidden truncate">
-                {t('Lišta', 'Strip')} · {formatNumber(shots.length)}
-              </span>
-              <span className="hidden sm:inline truncate">
-                {t(
-                  `Lišta složky · ${formatNumber(shots.length)} snímků`,
-                  `Folder strip · ${formatNumber(shots.length)} shots`
-                )}
-              </span>
-            </>
           )}
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {!seriesEnabled &&
-            !hasActiveSeries &&
-            singlePhotoSeriesCount >= 2 &&
-            onRevealSinglePhotoSeries && (
-              <button
-                type="button"
-                onClick={onRevealSinglePhotoSeries}
-                title={t(
-                  'Okamžitě ukáže již nalezenou sérii pouze u této fotky',
-                  'Show the detected series for this photo only'
+          {showRevealSeriesButton && onRevealSinglePhotoSeries && (
+            <button
+              type="button"
+              onClick={onRevealSinglePhotoSeries}
+              title={t(
+                'Okamžitě ukáže již nalezenou sérii pouze u této fotky',
+                'Show the detected series for this photo only'
+              )}
+              className="h-7 sm:h-8 inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-amber-400/70 bg-amber-500/15 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Layers className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>
+                {t(
+                  `Zobrazit sérii (${singlePhotoSeriesCount})`,
+                  `Show series (${singlePhotoSeriesCount})`
                 )}
-                className="min-h-[28px] sm:min-h-[30px] inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-amber-400/70 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Layers className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span>
-                  {t(
-                    `Zobrazit sérii (${singlePhotoSeriesCount})`,
-                    `Show series (${singlePhotoSeriesCount})`
-                  )}
-                </span>
-              </button>
-            )}
+              </span>
+            </button>
+          )}
 
           {hasActiveSeries && (
             <>
@@ -1113,7 +1107,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
                         `Smazat všechny snímky ve skupině (${activeComparisonIds.size})`,
                         `Delete all shots in group (${activeComparisonIds.size})`
                       )}
-                      className="min-h-[28px] sm:min-h-[30px] inline-flex items-center gap-1 rounded-md border border-rose-500/50 bg-rose-500/15 px-2 sm:px-2.5 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/28 hover:border-rose-400/75 transition-colors cursor-pointer whitespace-nowrap"
+                      className="h-7 sm:h-8 inline-flex items-center gap-1 rounded-md border border-rose-500/50 bg-rose-500/15 px-2 sm:px-2.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/28 hover:border-rose-400/75 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Trash2
                         className="w-3.5 h-3.5 text-rose-300 shrink-0"
@@ -1137,7 +1131,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
                         `Přeskočit celou skupinu (${activeComparisonIds.size})`,
                         `Skip entire group (${activeComparisonIds.size})`
                       )}
-                      className="min-h-[28px] sm:min-h-[30px] inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-[#141417] px-2 sm:px-2.5 py-0.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
+                      className="h-7 sm:h-8 inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-[#141417] px-2 sm:px-2.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <SkipForward
                         className="w-3.5 h-3.5 text-zinc-300 shrink-0"
@@ -1152,7 +1146,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
               <button
                 type="button"
                 onClick={onToggleEditingSeries}
-                className={`min-h-[28px] sm:min-h-[30px] inline-flex items-center gap-1 sm:gap-1.5 rounded-md border px-2 sm:px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`h-7 sm:h-8 inline-flex items-center gap-1 sm:gap-1.5 rounded-md border px-2 sm:px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   isEditingSeries
                     ? 'border-amber-400 bg-amber-500 text-zinc-950 font-semibold'
                     : 'border-zinc-700/90 bg-[#141417] text-zinc-200 hover:border-amber-400/70 hover:text-amber-200'
@@ -1170,7 +1164,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
                 <button
                   type="button"
                   onClick={onOpenSeries}
-                  className="min-h-[28px] sm:min-h-[30px] inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-amber-400/70 bg-amber-500/15 px-2 sm:px-2.5 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
+                  className="h-7 sm:h-8 inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-amber-400/70 bg-amber-500/15 px-2 sm:px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500 hover:text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Layers className="w-3 h-3" aria-hidden="true" />
                   <span>
@@ -1184,7 +1178,8 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
       </div>
 
       {/* Horizontal Touch/Mouse/Wheel Scrubbing Track with Fixed Center Reticle */}
-      <div className="relative h-[74px] sm:h-[96px] w-full overflow-hidden">
+      <div className="w-full shrink-0 rounded-xl border border-zinc-800/90 bg-[#0D0D10]/95 overflow-hidden">
+        <div className="relative h-[74px] sm:h-[96px] w-full overflow-hidden">
         {/* Fixed Center Frame Reticle — exact fit to active thumbnail frame */}
         {!isEditingSeries && (
           <div
@@ -1471,6 +1466,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
               );
             })}
           </div>
+        </div>
         </div>
       </div>
     </div>
