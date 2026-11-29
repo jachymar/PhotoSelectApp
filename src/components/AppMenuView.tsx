@@ -122,7 +122,11 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
   const [installedLabel, setInstalledLabel] = useState<string>(APP_VERSION);
   const [installedCode, setInstalledCode] = useState<number | null>(null);
-  const [isNativeAndroid, setIsNativeAndroid] = useState<boolean>(false);
+  const [isNativeAndroid, setIsNativeAndroid] = useState<boolean>(() =>
+    Boolean(
+      typeof window !== 'undefined' && window.FrameCullNative?.openPhotoInEditor
+    )
+  );
   const [apkSha1, setApkSha1] = useState<string | null>(null);
   const [copiedSha1, setCopiedSha1] = useState<boolean>(false);
 
@@ -1114,48 +1118,50 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         )}
       </section>
 
-      {/* 4. Default Photo Editor for Pencil Button */}
-      <section
-        aria-label={t('Výchozí editor fotek', 'Default photo editor')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-3"
-      >
-        <div className="flex items-center justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <h2 className="font-display text-lg font-semibold text-zinc-100">
-              {t('Výchozí editor fotek', 'Default photo editor')}
-            </h2>
-            <p className="text-sm text-zinc-400 leading-relaxed">
-              {preferredEditor
-                ? t(
-                    `Tlačítko tužky u otevřené fotky odešle RAW (nebo JPG, pokud RAW není) přímo do aplikace ${preferredEditor.label}.`,
-                    `The pencil button on an open photo sends RAW (or JPG if no RAW exists) directly to ${preferredEditor.label}.`
-                  )
-                : t(
-                    'Vyberte aplikaci (např. Lightroom), která se má otevírat po klepnutí na ikonu tužky u fotografie.',
-                    'Choose an app (e.g. Lightroom) to open when tapping the pencil button on a photo.'
-                  )}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsEditorPickerOpen(true)}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                preferredEditor
-                  ? 'border border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                  : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
-              }`}
-            >
-              <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>
+      {/* 4. Default Photo Editor for Pencil Button (Android APK only) */}
+      {isNativeAndroid && (
+        <section
+          aria-label={t('Výchozí editor fotek', 'Default photo editor')}
+          className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <h2 className="font-display text-lg font-semibold text-zinc-100">
+                {t('Výchozí editor fotek', 'Default photo editor')}
+              </h2>
+              <p className="text-sm text-zinc-400 leading-relaxed">
                 {preferredEditor
-                  ? preferredEditor.label
-                  : t('Vybrat editor', 'Choose editor')}
-              </span>
-            </button>
+                  ? t(
+                      `Tlačítko tužky u otevřené fotky odešle RAW (nebo JPG, pokud RAW není) přímo do aplikace ${preferredEditor.label}.`,
+                      `The pencil button on an open photo sends RAW (or JPG if no RAW exists) directly to ${preferredEditor.label}.`
+                    )
+                  : t(
+                      'Vyberte aplikaci (např. Lightroom), která se má otevírat po klepnutí na ikonu tužky u fotografie.',
+                      'Choose an app (e.g. Lightroom) to open when tapping the pencil button on a photo.'
+                    )}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsEditorPickerOpen(true)}
+                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  preferredEditor
+                    ? 'border border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
+                }`}
+              >
+                <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {preferredEditor
+                    ? preferredEditor.label
+                    : t('Vybrat editor', 'Choose editor')}
+                </span>
+              </button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* 4b. Granular Progress Reset for In-Progress Folders */}
       <section
@@ -1568,21 +1574,23 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </div>
         </div>
       </section>
-      <PhotoEditorPickerModal
-        isOpen={isEditorPickerOpen}
-        currentEditor={preferredEditor}
-        onSelect={(editor) => {
-          writePreferredPhotoEditor(editor);
-          setPreferredEditor(editor);
-          setIsEditorPickerOpen(false);
-        }}
-        onClear={() => {
-          writePreferredPhotoEditor(null);
-          setPreferredEditor(null);
-          setIsEditorPickerOpen(false);
-        }}
-        onClose={() => setIsEditorPickerOpen(false)}
-      />
+      {isNativeAndroid && (
+        <PhotoEditorPickerModal
+          isOpen={isEditorPickerOpen}
+          currentEditor={preferredEditor}
+          onSelect={(editor) => {
+            writePreferredPhotoEditor(editor);
+            setPreferredEditor(editor);
+            setIsEditorPickerOpen(false);
+          }}
+          onClear={() => {
+            writePreferredPhotoEditor(null);
+            setPreferredEditor(null);
+            setIsEditorPickerOpen(false);
+          }}
+          onClose={() => setIsEditorPickerOpen(false)}
+        />
+      )}
     </main>
   );
 };

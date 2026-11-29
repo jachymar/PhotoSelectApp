@@ -22,6 +22,7 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  Download,
   HardDrive,
   Loader2,
   Minus,
@@ -129,6 +130,11 @@ import {
   writePreferredPhotoEditor,
 } from '../lib/appSettings';
 import type { NativePhotoExifHints } from '../lib/localMedia';
+import {
+  downloadWebPhotoFile,
+  prepareWebPhotoFileForShare,
+  tryWebShareFile,
+} from '../lib/webPhotoShare';
 import {
   DeleteModeState,
   FolderResumeTarget,
@@ -463,9 +469,22 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const [pickedVisibleLimit, setPickedVisibleLimit] = useState(40);
 
   // Share & Default Photo Editor state
+  const hasNativeShare = Boolean(
+    typeof window !== 'undefined' && window.FrameCullNative?.sharePhoto
+  );
+  const hasNativePhotoEditor = Boolean(
+    typeof window !== 'undefined' && window.FrameCullNative?.openPhotoInEditor
+  );
   const [shareChooserShot, setShareChooserShot] = useState<PhotoShotItem | null>(
     null
   );
+  const [pendingWebShare, setPendingWebShare] = useState<{
+    file: File;
+    canShareFiles: boolean;
+    isRawOriginal: boolean;
+  } | null>(null);
+  const [isTriggeringPendingShare, setIsTriggeringPendingShare] =
+    useState(false);
   const [preferredEditor, setPreferredEditor] =
     useState<PreferredPhotoEditor | null>(() => readPreferredPhotoEditor());
   const [isEditorPickerOpen, setIsEditorPickerOpen] = useState(false);
@@ -6317,51 +6336,98 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const executeShareFile = useCallback(
     async (file: DrivePhotoFile, convertRawToJpg: boolean) => {
       if (photoActionBusy) return;
-      if (!window.FrameCullNative?.sharePhoto) {
-        showPhotoActionNotice(
-          t(
-            'Sdílení fotografií je dostupné v Android aplikaci Selectra.',
-            'Photo sharing is available in the Android Selectra app.'
-          ),
-          'error'
-        );
+      if (window.FrameCullNative?.sharePhoto) {
+        setPhotoActionBusy('share');
+        if (convertRawToJpg) {
+          showPhotoActionNotice(
+            t(
+              'Převádím RAW na JPG se zachováním EXIF…',
+              'Converting RAW to JPG while preserving EXIF…'
+            ),
+            'info',
+            0
+          );
+        } else if (!file.nativeUri) {
+          showPhotoActionNotice(
+            t('Připravuji fotografii ke sdílení…', 'Preparing photo for sharing…'),
+            'info',
+            0
+          );
+        }
+        try {
+          const isDriveFile = !file.sourceKind || file.sourceKind === 'drive';
+          await window.FrameCullNative.sharePhoto({
+            uri: file.nativeUri || null,
+            driveFileId: isDriveFile ? file.id : null,
+            accessToken: isDriveFile ? accessToken : null,
+            fileName: file.name,
+            mimeType: file.mimeType || null,
+            convertRawToJpg,
+            exifHints: convertRawToJpg ? buildExifHintsForFile(file) : null,
+            chooserTitle: t('Sdílet fotografii', 'Share photo'),
+          });
+          setPhotoActionNotice(null);
+        } catch (err) {
+          showPhotoActionNotice(
+            err instanceof Error
+              ? err.message
+              : t('Nepodařilo se nasdílet fotografii.', 'Failed to share photo.'),
+            'error'
+          );
+        } finally {
+          setPhotoActionBusy(null);
+        }
         return;
       }
+
+      // PWA / Web sharing path (supports iOS/iPadOS Share Sheet + Safari gesture fallback)
       setPhotoActionBusy('share');
-      if (convertRawToJpg) {
+      if (convertRawToJpg && file.isRaw) {
         showPhotoActionNotice(
           t(
-            'Převádím RAW na JPG se zachováním EXIF…',
-            'Converting RAW to JPG while preserving EXIF…'
+            'Vytvářím JPG náhled z RAW…',
+            'Preparing JPG preview from RAW…'
           ),
           'info',
           0
         );
-      } else if (!file.nativeUri) {
+      } else if (file.isRaw && !file.localFile) {
+        showPhotoActionNotice(
+          t(
+            'Stahuji originální RAW ke sdílení…',
+            'Downloading original RAW for sharing…'
+          ),
+          'info',
+          0
+        );
+      } else if (!file.localFile) {
         showPhotoActionNotice(
           t('Připravuji fotografii ke sdílení…', 'Preparing photo for sharing…'),
           'info',
           0
         );
       }
+
       try {
-        const isDriveFile = !file.sourceKind || file.sourceKind === 'drive';
-        await window.FrameCullNative.sharePhoto({
-          uri: file.nativeUri || null,
-          driveFileId: isDriveFile ? file.id : null,
-          accessToken: isDriveFile ? accessToken : null,
-          fileName: file.name,
-          mimeType: file.mimeType || null,
+        const preparedFile = await prepareWebPhotoFileForShare({
+          file,
           convertRawToJpg,
-          exifHints: convertRawToJpg ? buildExifHintsForFile(file) : null,
-          chooserTitle: t('Sdílet fotografii', 'Share photo'),
+          accessToken,
         });
+        const result = await tryWebShareFile(preparedFile);
         setPhotoActionNotice(null);
+        if (result.status === 'needs-gesture' || result.status === 'unsupported') {
+          setPendingWebShare({
+            file: result.file,
+            canShareFiles: result.canShareFiles,
+            isRawOriginal: file.isRaw && !convertRawToJpg,
+          });
+        }
       } catch (err) {
         showPhotoActionNotice(
           err instanceof Error
             ? err.message
-            : t('Nepodařilo se nasdílet fotografii.', 'Failed to share photo.'),
+            : t('Nepodařilo se připravit fotografii ke sdílení.', 'Failed to prepare photo for sharing.'),
           'error'
         );
       } finally {
@@ -6385,9 +6451,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       return;
     }
     if (rawFile) {
+      if (!hasNativeShare) {
+        // In PWA mode, always let the user choose between JPG preview and original RAW
+        setShareChooserShot(displayedShot);
+        return;
+      }
       void executeShareFile(rawFile, true);
     }
-  }, [displayedShot, photoActionBusy, executeShareFile]);
+  }, [displayedShot, photoActionBusy, hasNativeShare, executeShareFile]);
 
   const launchFileInEditor = useCallback(
     async (file: DrivePhotoFile, editor: PreferredPhotoEditor) => {
@@ -6492,6 +6563,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   useEffect(() => {
     if (!onRegisterBackHandler) return;
     const handler = (): boolean => {
+      if (pendingWebShare) {
+        setPendingWebShare(null);
+        return true;
+      }
       if (isEditorPickerOpen) {
         setIsEditorPickerOpen(false);
         setPendingEditFile(null);
@@ -6539,6 +6614,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     };
   }, [
     onRegisterBackHandler,
+    pendingWebShare,
     isEditorPickerOpen,
     shareChooserShot,
     isCalibrationOpen,
@@ -6709,8 +6785,16 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             type="button"
             onClick={handleShareCurrentPhoto}
             disabled={photoActionBusy !== null}
-            title={t('Sdílet fotografii', 'Share photo')}
-            aria-label={t('Sdílet fotografii', 'Share photo')}
+            title={
+              hasNativePhotoEditor
+                ? t('Sdílet fotografii', 'Share photo')
+                : t('Sdílet fotografii (JPG / RAW)', 'Share photo (JPG / RAW)')
+            }
+            aria-label={
+              hasNativePhotoEditor
+                ? t('Sdílet fotografii', 'Share photo')
+                : t('Sdílet fotografii (JPG / RAW)', 'Share photo (JPG / RAW)')
+            }
             className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
           >
             {photoActionBusy === 'share' ? (
@@ -6720,63 +6804,65 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (pencilLongPressTriggeredRef.current) {
+          {hasNativePhotoEditor && (
+            <button
+              type="button"
+              onClick={() => {
+                if (pencilLongPressTriggeredRef.current) {
+                  pencilLongPressTriggeredRef.current = false;
+                  return;
+                }
+                handleEditCurrentPhoto(false);
+              }}
+              onPointerDown={() => {
                 pencilLongPressTriggeredRef.current = false;
-                return;
-              }
-              handleEditCurrentPhoto(false);
-            }}
-            onPointerDown={() => {
-              pencilLongPressTriggeredRef.current = false;
-              if (pencilLongPressTimerRef.current !== null) {
-                window.clearTimeout(pencilLongPressTimerRef.current);
-              }
-              pencilLongPressTimerRef.current = window.setTimeout(() => {
-                pencilLongPressTriggeredRef.current = true;
-                pencilLongPressTimerRef.current = null;
+                if (pencilLongPressTimerRef.current !== null) {
+                  window.clearTimeout(pencilLongPressTimerRef.current);
+                }
+                pencilLongPressTimerRef.current = window.setTimeout(() => {
+                  pencilLongPressTriggeredRef.current = true;
+                  pencilLongPressTimerRef.current = null;
+                  handleEditCurrentPhoto(true);
+                }, 520);
+              }}
+              onPointerUp={() => {
+                if (pencilLongPressTimerRef.current !== null) {
+                  window.clearTimeout(pencilLongPressTimerRef.current);
+                  pencilLongPressTimerRef.current = null;
+                }
+              }}
+              onPointerCancel={() => {
+                if (pencilLongPressTimerRef.current !== null) {
+                  window.clearTimeout(pencilLongPressTimerRef.current);
+                  pencilLongPressTimerRef.current = null;
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
                 handleEditCurrentPhoto(true);
-              }, 520);
-            }}
-            onPointerUp={() => {
-              if (pencilLongPressTimerRef.current !== null) {
-                window.clearTimeout(pencilLongPressTimerRef.current);
-                pencilLongPressTimerRef.current = null;
+              }}
+              disabled={photoActionBusy !== null}
+              title={
+                preferredEditor
+                  ? t(
+                      `Upravit v ${preferredEditor.label} (podržením změnit editor)`,
+                      `Edit in ${preferredEditor.label} (hold to change editor)`
+                    )
+                  : t(
+                      'Upravit fotografii (vybrat výchozí editor)',
+                      'Edit photo (choose default editor)'
+                    )
               }
-            }}
-            onPointerCancel={() => {
-              if (pencilLongPressTimerRef.current !== null) {
-                window.clearTimeout(pencilLongPressTimerRef.current);
-                pencilLongPressTimerRef.current = null;
-              }
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              handleEditCurrentPhoto(true);
-            }}
-            disabled={photoActionBusy !== null}
-            title={
-              preferredEditor
-                ? t(
-                    `Upravit v ${preferredEditor.label} (podržením změnit editor)`,
-                    `Edit in ${preferredEditor.label} (hold to change editor)`
-                  )
-                : t(
-                    'Upravit fotografii (vybrat výchozí editor)',
-                    'Edit photo (choose default editor)'
-                  )
-            }
-            aria-label={t('Upravit fotografii', 'Edit photo')}
-            className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-amber-300 hover:border-amber-500/50 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            {photoActionBusy === 'edit' ? (
-              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-            ) : (
-              <Pencil className="w-4 h-4" />
-            )}
-          </button>
+              aria-label={t('Upravit fotografii', 'Edit photo')}
+              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-amber-300 hover:border-amber-500/50 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {photoActionBusy === 'edit' ? (
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              ) : (
+                <Pencil className="w-4 h-4" />
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -8540,10 +8626,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         onClose={() => setIsCalibrationOpen(false)}
       />
 
-      {/* Share Format Chooser (shown only when shot has BOTH JPG and RAW) */}
+      {/* Share Format Chooser (JPG + RAW pair, or RAW-only in PWA mode) */}
       {shareChooserShot && (() => {
         const jpgFile = shareChooserShot.files.find((f) => !f.isRaw) || null;
         const rawFile = shareChooserShot.files.find((f) => f.isRaw) || null;
+        const isRawOnlyChooser = !jpgFile && Boolean(rawFile);
         return (
           <div
             className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
@@ -8567,14 +8654,24 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <p className="text-xs text-zinc-400">
-                {t(
-                  'Tento snímek má k dispozici oba formáty. Který chcete sdílet?',
-                  'Both formats are available for this photo. Which one would you like to share?'
-                )}
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                {isRawOnlyChooser
+                  ? t(
+                      'Tento snímek je pouze v RAW. Můžete poslat rychlý JPG náhled nebo originální RAW (např. pro úpravy v editoru).',
+                      'This photo is RAW-only. You can share a quick JPG preview or the original RAW file (e.g. for editing).'
+                    )
+                  : hasNativePhotoEditor
+                    ? t(
+                        'Tento snímek má k dispozici oba formáty. Který chcete sdílet?',
+                        'Both formats are available for this photo. Which one would you like to share?'
+                      )
+                    : t(
+                        'Vyberte, zda chcete sdílet JPG nebo originální RAW (např. pro otevření v editoru).',
+                        'Choose whether to share JPG or the original RAW (e.g. to open in an editor).'
+                      )}
               </p>
               <div className="space-y-2">
-                {jpgFile && (
+                {jpgFile ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -8595,7 +8692,30 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       {jpgFile.fileExtension.toUpperCase()}
                     </span>
                   </button>
-                )}
+                ) : rawFile ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareChooserShot(null);
+                      void executeShareFile(rawFile, true);
+                    }}
+                    className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-amber-500/45 bg-amber-500/12 text-left hover:bg-amber-500/20 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-amber-200">
+                        {t('Sdílet JPG náhled', 'Share JPG preview')}
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {getFileStem(rawFile.name)}.jpg ·{' '}
+                        {t('vložený náhled z RAW', 'embedded RAW preview')}
+                      </div>
+                    </div>
+                    <span className="font-mono text-xs font-semibold text-amber-300 shrink-0">
+                      JPG
+                    </span>
+                  </button>
+                ) : null}
+
                 {rawFile && (
                   <button
                     type="button"
@@ -8607,7 +8727,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   >
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-zinc-100">
-                        {t('Sdílet RAW', 'Share RAW')}
+                        {isRawOnlyChooser
+                          ? t('Sdílet originální RAW', 'Share original RAW')
+                          : t('Sdílet RAW', 'Share RAW')}
                       </div>
                       <div className="text-[11px] text-zinc-400 truncate">
                         {rawFile.name} · {formatBytes(rawFile.sizeBytes)}
@@ -8624,39 +8746,172 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         );
       })()}
 
-      {/* Default Photo Editor Picker Modal */}
-      <PhotoEditorPickerModal
-        isOpen={isEditorPickerOpen}
-        currentEditor={preferredEditor}
-        subtitle={
-          pendingEditFile
-            ? t(
-                `Vyberte výchozí editor (např. Lightroom). Snímek ${pendingEditFile.name} se v něm hned otevře.`,
-                `Choose your default editor (e.g. Lightroom). ${pendingEditFile.name} will open in it right away.`
-              )
-            : undefined
-        }
-        onSelect={(editor) => {
-          writePreferredPhotoEditor(editor);
-          setPreferredEditor(editor);
-          const fileToOpen = pendingEditFile;
-          setIsEditorPickerOpen(false);
-          setPendingEditFile(null);
-          if (fileToOpen) {
-            void launchFileInEditor(fileToOpen, editor);
+      {/* PWA Ready-to-Share Confirmation Modal (iOS Safari gesture fallback & Save fallback) */}
+      {pendingWebShare && (() => {
+        const ext = (
+          pendingWebShare.file.name.split('.').pop() ||
+          (pendingWebShare.isRawOriginal ? 'RAW' : 'JPG')
+        ).toUpperCase();
+        return (
+          <div
+            className="fixed inset-0 z-[112] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+            onClick={() => {
+              if (!isTriggeringPendingShare) setPendingWebShare(null);
+            }}
+          >
+            <div
+              className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  {pendingWebShare.canShareFiles ? (
+                    <Share2 className="w-4 h-4 text-amber-400 shrink-0" />
+                  ) : (
+                    <Download className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <span>
+                    {pendingWebShare.canShareFiles
+                      ? t('Soubor je připraven ke sdílení', 'File ready to share')
+                      : t('Uložit fotografii do zařízení', 'Save photo to device')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isTriggeringPendingShare}
+                  onClick={() => setPendingWebShare(null)}
+                  aria-label={t('Zavřít', 'Close')}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-900 disabled:opacity-40"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800/90 bg-zinc-900/60 px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-zinc-100 truncate">
+                    {pendingWebShare.file.name}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 tabular-nums">
+                    {formatBytes(pendingWebShare.file.size)}
+                  </div>
+                </div>
+                <span className="font-mono text-xs font-semibold text-amber-300 shrink-0">
+                  {ext}
+                </span>
+              </div>
+
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                {pendingWebShare.canShareFiles
+                  ? t(
+                      'Stahování dokončeno. Klepnutím níže otevřete systémovou nabídku sdílení (AirDrop, Lightroom, Fotky, Soubory…).',
+                      'Download complete. Tap below to open the system share sheet (AirDrop, Lightroom, Photos, Files…).'
+                    )
+                  : t(
+                      'Tento prohlížeč nepodporuje přímé sdílení tohoto formátu. Uložte soubor do zařízení (např. do aplikace Soubory) a otevřete jej v editoru.',
+                      'This browser does not support direct sharing for this format. Save the file to your device (e.g. Files app) and open it in your editor.'
+                    )}
+              </p>
+
+              <div className="space-y-2">
+                {pendingWebShare.canShareFiles && (
+                  <button
+                    type="button"
+                    disabled={isTriggeringPendingShare}
+                    onClick={async () => {
+                      const current = pendingWebShare;
+                      if (!current || isTriggeringPendingShare) return;
+                      setIsTriggeringPendingShare(true);
+                      try {
+                        const res = await tryWebShareFile(current.file);
+                        if (res.status === 'shared' || res.status === 'cancelled') {
+                          setPendingWebShare(null);
+                        } else if (res.status === 'unsupported') {
+                          setPendingWebShare({
+                            ...current,
+                            canShareFiles: false,
+                          });
+                        }
+                      } finally {
+                        setIsTriggeringPendingShare(false);
+                      }
+                    }}
+                    className="w-full min-h-[48px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 text-zinc-950 font-semibold text-sm hover:bg-amber-400 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isTriggeringPendingShare ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <Share2 className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{t('Otevřít sdílení', 'Open Share Sheet')}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isTriggeringPendingShare}
+                  onClick={() => {
+                    const fileToSave = pendingWebShare.file;
+                    downloadWebPhotoFile(fileToSave);
+                    setPendingWebShare(null);
+                    showPhotoActionNotice(
+                      t(
+                        `Soubor ${fileToSave.name} byl uložen.`,
+                        `Saved ${fileToSave.name}.`
+                      ),
+                      'info'
+                    );
+                  }}
+                  className={
+                    pendingWebShare.canShareFiles
+                      ? 'w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-zinc-800 bg-zinc-900/70 text-zinc-200 font-medium text-xs hover:bg-zinc-900 hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50'
+                      : 'w-full min-h-[48px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 text-zinc-950 font-semibold text-sm hover:bg-amber-400 transition-colors cursor-pointer disabled:opacity-50'
+                  }
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>{t('Uložit soubor do zařízení', 'Save file to device')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Default Photo Editor Picker Modal (Android APK only) */}
+      {hasNativePhotoEditor && (
+        <PhotoEditorPickerModal
+          isOpen={isEditorPickerOpen}
+          currentEditor={preferredEditor}
+          subtitle={
+            pendingEditFile
+              ? t(
+                  `Vyberte výchozí editor (např. Lightroom). Snímek ${pendingEditFile.name} se v něm hned otevře.`,
+                  `Choose your default editor (e.g. Lightroom). ${pendingEditFile.name} will open in it right away.`
+                )
+              : undefined
           }
-        }}
-        onClear={() => {
-          writePreferredPhotoEditor(null);
-          setPreferredEditor(null);
-          setIsEditorPickerOpen(false);
-          setPendingEditFile(null);
-        }}
-        onClose={() => {
-          setIsEditorPickerOpen(false);
-          setPendingEditFile(null);
-        }}
-      />
+          onSelect={(editor) => {
+            writePreferredPhotoEditor(editor);
+            setPreferredEditor(editor);
+            const fileToOpen = pendingEditFile;
+            setIsEditorPickerOpen(false);
+            setPendingEditFile(null);
+            if (fileToOpen) {
+              void launchFileInEditor(fileToOpen, editor);
+            }
+          }}
+          onClear={() => {
+            writePreferredPhotoEditor(null);
+            setPreferredEditor(null);
+            setIsEditorPickerOpen(false);
+            setPendingEditFile(null);
+          }}
+          onClose={() => {
+            setIsEditorPickerOpen(false);
+            setPendingEditFile(null);
+          }}
+        />
+      )}
 
       {/* Non-blocking Share / Edit status toast */}
       {photoActionNotice && (
