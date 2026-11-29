@@ -21,7 +21,6 @@ interface MobileBottomNavProps {
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
-  hasActiveFolder,
   hasUpdateAvailable = false,
   onSelectTab,
 }) => {
@@ -78,9 +77,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           className={`min-h-[48px] flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-500 ${
             activeTab === 'select'
               ? 'text-amber-400'
-              : hasActiveFolder
-                ? 'text-zinc-200 hover:text-amber-300'
-                : 'text-zinc-500 hover:text-zinc-300'
+              : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Star className="w-[20px] h-[20px] shrink-0" aria-hidden="true" />
@@ -96,9 +93,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           className={`min-h-[48px] flex flex-col items-center justify-center px-0.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-rose-500 ${
             activeTab === 'delete'
               ? 'text-rose-400'
-              : hasActiveFolder
-                ? 'text-zinc-200 hover:text-rose-300'
-                : 'text-zinc-500 hover:text-zinc-300'
+              : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Trash2 className="w-[20px] h-[20px] shrink-0" aria-hidden="true" />

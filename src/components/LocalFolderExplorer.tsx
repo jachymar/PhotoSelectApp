@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowLeft,
   ChevronRight,
@@ -8,6 +15,7 @@ import {
   HardDrive,
   Image as ImageIcon,
   Images,
+  Loader2,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -16,8 +24,12 @@ import {
   Usb,
   X,
 } from 'lucide-react';
-import { isSupportedPhoto } from '../lib/driveApi';
-import { PersistedFolderSummary, WorkflowMode } from '../lib/cullPersistence';
+import { getFileStem, isSupportedPhoto } from '../lib/driveApi';
+import {
+  FolderResumeTarget,
+  PersistedFolderSummary,
+  WorkflowMode,
+} from '../lib/cullPersistence';
 import {
   LocalDirectoryListing,
   LocalPreviewPhotoItem,
@@ -36,6 +48,7 @@ import {
   listWebStorageRoots,
   removeWebStorageRoot,
 } from '../lib/webLocalExplorer';
+import { triggerHaptic } from '../lib/haptics';
 import { useI18n } from '../lib/i18n';
 
 interface BreadcrumbNode {
@@ -50,12 +63,82 @@ interface BreadcrumbNode {
 interface LocalFolderExplorerProps {
   localSummaries: Record<string, PersistedFolderSummary>;
   fixedMode?: WorkflowMode;
-  onStartLocalStream: (starter: LocalStreamStarter, mode: WorkflowMode) => void;
+  onStartLocalStream: (
+    starter: LocalStreamStarter,
+    mode: WorkflowMode,
+    explicitTarget?: FolderResumeTarget
+  ) => void;
   onFolderOpened?: () => void;
 }
 
 const PREVIEW_PAGE_SIZE = 24;
 const THUMB_CONCURRENCY = 3;
+
+interface LocalPhotoPreviewTileProps {
+  photo: LocalPreviewPhotoItem;
+  thumb?: string;
+  failed?: boolean;
+  raw: boolean;
+  ext: string;
+  isOpening: boolean;
+  disabled: boolean;
+  onSelectPhoto: (photo: LocalPreviewPhotoItem) => void;
+}
+
+const LocalPhotoPreviewTile = React.memo<LocalPhotoPreviewTileProps>(
+  ({ photo, thumb, failed, raw, ext, isOpening, disabled, onSelectPhoto }) => {
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => onSelectPhoto(photo)}
+        aria-label={photo.name}
+        className="group relative aspect-square rounded-xl overflow-hidden bg-[#09090B] border border-zinc-800/80 hover:border-amber-500/70 active:scale-[0.98] transition-all text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-500 disabled:cursor-wait [content-visibility:auto] [contain-intrinsic-size:120px_120px]"
+      >
+        {thumb ? (
+          <img
+            src={thumb}
+            alt={photo.name}
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+          />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-2 text-center bg-zinc-900/80">
+            <ImageIcon
+              className={`w-5 h-5 ${
+                failed ? 'text-zinc-500' : 'text-zinc-600 animate-pulse'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="font-mono text-[10px] font-medium text-zinc-400">
+              {ext}
+            </span>
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2 pt-4 pb-1.5 flex items-center justify-between gap-1 text-[10px] text-zinc-200 pointer-events-none">
+          <span className="truncate">{photo.name}</span>
+          {raw && (
+            <span className="font-mono text-[9px] text-amber-300 shrink-0">
+              {ext}
+            </span>
+          )}
+        </div>
+        {isOpening && (
+          <div className="absolute inset-0 bg-black/55 backdrop-blur-[1px] flex items-center justify-center">
+            <Loader2
+              className="w-5 h-5 text-amber-400 animate-spin"
+              aria-hidden="true"
+            />
+          </div>
+        )}
+      </button>
+    );
+  }
+);
+LocalPhotoPreviewTile.displayName = 'LocalPhotoPreviewTile';
 
 function getPhotoExtUpper(item: LocalPreviewPhotoItem): string {
   if (item.fileExtension) return item.fileExtension.toUpperCase();
@@ -111,6 +194,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
   const [requestingPermission, setRequestingPermission] = useState(false);
   const [attachingRoot, setAttachingRoot] = useState(false);
   const [openingTargetId, setOpeningTargetId] = useState<string | null>(null);
+  const [openingPhotoId, setOpeningPhotoId] = useState<string | null>(null);
   const [explorerError, setExplorerError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -123,7 +207,20 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
   const blobUrlsRef = useRef<string[]>([]);
   const fallbackWebDirInputRef = useRef<HTMLInputElement>(null);
   const fallbackWebFilesInputRef = useRef<HTMLInputElement>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const mobileWeb = !isNative && isMobileWebBrowser();
+
+  // Stable non-restarting concurrent thumbnail worker pipeline refs
+  const thumbLoaderEpochRef = useRef(0);
+  const thumbCacheRef = useRef<Record<string, string>>({});
+  const failedCacheRef = useRef<Record<string, boolean>>({});
+  const inFlightIdsRef = useRef<Set<string>>(new Set());
+  const queuedIdsRef = useRef<Set<string>>(new Set());
+  const thumbQueueRef = useRef<LocalPreviewPhotoItem[]>([]);
+  const activeWorkersRef = useRef(0);
+  const pendingThumbUpdatesRef = useRef<Record<string, string>>({});
+  const pendingFailedUpdatesRef = useRef<Record<string, boolean>>({});
+  const flushTimerRef = useRef<number | null>(null);
 
   const revokeAllBlobUrls = useCallback(() => {
     for (const url of blobUrlsRef.current) {
@@ -136,8 +233,32 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
     blobUrlsRef.current = [];
   }, []);
 
+  const resetThumbPipeline = useCallback(() => {
+    thumbLoaderEpochRef.current += 1;
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    thumbCacheRef.current = {};
+    failedCacheRef.current = {};
+    inFlightIdsRef.current.clear();
+    queuedIdsRef.current.clear();
+    thumbQueueRef.current = [];
+    pendingThumbUpdatesRef.current = {};
+    pendingFailedUpdatesRef.current = {};
+    activeWorkersRef.current = 0;
+    setThumbUrls({});
+    setFailedThumbs({});
+    revokeAllBlobUrls();
+  }, [revokeAllBlobUrls]);
+
   useEffect(() => {
     return () => {
+      thumbLoaderEpochRef.current += 1;
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
       revokeAllBlobUrls();
     };
   }, [revokeAllBlobUrls]);
@@ -148,9 +269,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
       setLoadingDir(true);
       setExplorerError(null);
       setVisiblePreviewCount(PREVIEW_PAGE_SIZE);
-      setThumbUrls({});
-      setFailedThumbs({});
-      revokeAllBlobUrls();
+      resetThumbPipeline();
 
       try {
         let nextListing: LocalDirectoryListing;
@@ -186,7 +305,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
         }
       }
     },
-    [revokeAllBlobUrls, t]
+    [resetThumbPipeline, t]
   );
 
   const selectRootAndOpen = useCallback(
@@ -334,39 +453,107 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
     return listing.photos.slice(0, visiblePreviewCount);
   }, [listing?.photos, visiblePreviewCount]);
 
-  // Progressively load read-only thumbnails for visible photos in current folder
-  useEffect(() => {
-    if (!visiblePhotos.length) return;
-    let cancelled = false;
-    const pending = visiblePhotos.filter(
-      (p) => !thumbUrls[p.id] && !failedThumbs[p.id]
-    );
-    if (pending.length === 0) return;
+  const totalPreviewPhotos = listing?.photos.length ?? 0;
+  const hasMorePreviews = visiblePreviewCount < totalPreviewPhotos;
 
-    let cursor = 0;
+  // Seamless automatic infinite scroll: preloads next batch ~1100px before reaching bottom
+  useEffect(() => {
+    if (!hasMorePreviews || loadingDir) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    let rafId: number | null = null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          startTransition(() => {
+            setVisiblePreviewCount((curr) =>
+              Math.min(totalPreviewPhotos, curr + PREVIEW_PAGE_SIZE)
+            );
+          });
+        });
+      },
+      {
+        rootMargin: '1100px 0px',
+        threshold: 0,
+      }
+    );
+
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [hasMorePreviews, loadingDir, totalPreviewPhotos, visiblePreviewCount]);
+
+  const scheduleThumbStateFlush = useCallback(() => {
+    if (flushTimerRef.current !== null) return;
+    const epoch = thumbLoaderEpochRef.current;
+    flushTimerRef.current = window.setTimeout(() => {
+      flushTimerRef.current = null;
+      if (thumbLoaderEpochRef.current !== epoch) return;
+
+      const thumbBatch = pendingThumbUpdatesRef.current;
+      const failedBatch = pendingFailedUpdatesRef.current;
+      const hasThumbs = Object.keys(thumbBatch).length > 0;
+      const hasFailed = Object.keys(failedBatch).length > 0;
+
+      if (hasThumbs) {
+        pendingThumbUpdatesRef.current = {};
+      }
+      if (hasFailed) {
+        pendingFailedUpdatesRef.current = {};
+      }
+
+      if (hasThumbs || hasFailed) {
+        startTransition(() => {
+          if (hasThumbs) {
+            setThumbUrls((prev) => ({ ...prev, ...thumbBatch }));
+          }
+          if (hasFailed) {
+            setFailedThumbs((prev) => ({ ...prev, ...failedBatch }));
+          }
+        });
+      }
+    }, 55);
+  }, []);
+
+  const pumpThumbWorkers = useCallback(() => {
+    const epoch = thumbLoaderEpochRef.current;
 
     const loadOne = async (photo: LocalPreviewPhotoItem) => {
       try {
         if (photo.localFile) {
           if (isPhotoRaw(photo)) {
-            if (!cancelled) {
-              setFailedThumbs((prev) => ({ ...prev, [photo.id]: true }));
+            if (thumbLoaderEpochRef.current === epoch) {
+              failedCacheRef.current[photo.id] = true;
+              pendingFailedUpdatesRef.current[photo.id] = true;
+              scheduleThumbStateFlush();
             }
             return;
           }
           const objectUrl = URL.createObjectURL(photo.localFile);
-          if (cancelled) {
+          if (thumbLoaderEpochRef.current !== epoch) {
             URL.revokeObjectURL(objectUrl);
             return;
           }
           blobUrlsRef.current.push(objectUrl);
-          setThumbUrls((prev) => ({ ...prev, [photo.id]: objectUrl }));
+          thumbCacheRef.current[photo.id] = objectUrl;
+          pendingThumbUpdatesRef.current[photo.id] = objectUrl;
+          scheduleThumbStateFlush();
           return;
         }
 
         if (!photo.uri || !window.FrameCullNative) {
-          if (!cancelled) {
-            setFailedThumbs((prev) => ({ ...prev, [photo.id]: true }));
+          if (thumbLoaderEpochRef.current === epoch) {
+            failedCacheRef.current[photo.id] = true;
+            pendingFailedUpdatesRef.current[photo.id] = true;
+            scheduleThumbStateFlush();
           }
           return;
         }
@@ -382,37 +569,80 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
           url = await window.FrameCullNative.getThumbnailUrl(photo.uri);
         }
 
-        if (cancelled) return;
+        if (thumbLoaderEpochRef.current !== epoch) return;
         if (url) {
-          setThumbUrls((prev) => ({ ...prev, [photo.id]: url! }));
+          thumbCacheRef.current[photo.id] = url;
+          pendingThumbUpdatesRef.current[photo.id] = url;
         } else {
-          setFailedThumbs((prev) => ({ ...prev, [photo.id]: true }));
+          failedCacheRef.current[photo.id] = true;
+          pendingFailedUpdatesRef.current[photo.id] = true;
         }
+        scheduleThumbStateFlush();
       } catch {
-        if (!cancelled) {
-          setFailedThumbs((prev) => ({ ...prev, [photo.id]: true }));
+        if (thumbLoaderEpochRef.current === epoch) {
+          failedCacheRef.current[photo.id] = true;
+          pendingFailedUpdatesRef.current[photo.id] = true;
+          scheduleThumbStateFlush();
         }
       }
     };
 
-    const worker = async () => {
-      while (!cancelled && cursor < pending.length) {
-        const next = pending[cursor++];
-        if (!next) break;
-        await loadOne(next);
+    const runWorker = async () => {
+      activeWorkersRef.current += 1;
+      try {
+        while (thumbLoaderEpochRef.current === epoch) {
+          const next = thumbQueueRef.current.shift();
+          if (!next) break;
+          queuedIdsRef.current.delete(next.id);
+          if (
+            thumbCacheRef.current[next.id] ||
+            failedCacheRef.current[next.id]
+          ) {
+            continue;
+          }
+          inFlightIdsRef.current.add(next.id);
+          try {
+            await loadOne(next);
+          } finally {
+            inFlightIdsRef.current.delete(next.id);
+          }
+        }
+      } finally {
+        if (thumbLoaderEpochRef.current === epoch) {
+          activeWorkersRef.current = Math.max(0, activeWorkersRef.current - 1);
+        }
       }
     };
 
-    const workers = Array.from(
-      { length: Math.min(THUMB_CONCURRENCY, pending.length) },
-      () => worker()
-    );
-    void Promise.all(workers);
+    while (
+      activeWorkersRef.current < THUMB_CONCURRENCY &&
+      thumbQueueRef.current.length > 0
+    ) {
+      void runWorker();
+    }
+  }, [scheduleThumbStateFlush]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [visiblePhotos, thumbUrls, failedThumbs]);
+  // Enqueue newly visible photos without ever cancelling in-flight thumbnail workers
+  useEffect(() => {
+    if (!visiblePhotos.length) return;
+    let enqueuedAny = false;
+    for (const photo of visiblePhotos) {
+      if (
+        thumbCacheRef.current[photo.id] ||
+        failedCacheRef.current[photo.id] ||
+        inFlightIdsRef.current.has(photo.id) ||
+        queuedIdsRef.current.has(photo.id)
+      ) {
+        continue;
+      }
+      queuedIdsRef.current.add(photo.id);
+      thumbQueueRef.current.push(photo);
+      enqueuedAny = true;
+    }
+    if (enqueuedAny) {
+      pumpThumbWorkers();
+    }
+  }, [visiblePhotos, pumpThumbWorkers]);
 
   const handleRequestAllFiles = async () => {
     if (!window.FrameCullNative?.requestAllFilesAccess || requestingPermission) {
@@ -632,76 +862,119 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
     void loadDirectoryNode(activeRoot, breadcrumbs[breadcrumbs.length - 1]);
   };
 
-  const handleLaunchFolder = async (
-    target: {
-      id: string;
-      name: string;
-      kind: LocalStorageRoot['kind'];
-      path?: string;
-      treeId?: string;
-      docId?: string;
-      relPathParts?: string[];
-    },
-    mode: WorkflowMode
-  ) => {
-    if (openingTargetId) return;
-    setExplorerError(null);
-    setOpeningTargetId(target.id);
-    try {
-      if (
-        (target.kind === 'file' || target.kind === 'saf') &&
-        window.FrameCullNative?.openLocalDirectory
-      ) {
-        const res = await window.FrameCullNative.openLocalDirectory({
-          kind: target.kind,
-          path: target.path,
-          treeId: target.treeId,
-          docId: target.docId,
-          folderName: target.name,
-        });
-        if (!res) return;
-        if (res.files.length === 0) {
-          setExplorerError(
-            t(
-              `Ve složce „${target.name}“ nebyly nalezeny žádné podporované fotky ani RAW soubory.`,
-              `No supported photos or RAW files were found in "${target.name}".`
-            )
+  const handleLaunchFolder = useCallback(
+    async (
+      target: {
+        id: string;
+        name: string;
+        kind: LocalStorageRoot['kind'];
+        path?: string;
+        treeId?: string;
+        docId?: string;
+        relPathParts?: string[];
+      },
+      mode: WorkflowMode,
+      explicitTarget?: FolderResumeTarget
+    ) => {
+      if (openingTargetId) return;
+      setExplorerError(null);
+      setOpeningTargetId(target.id);
+      try {
+        if (
+          (target.kind === 'file' || target.kind === 'saf') &&
+          window.FrameCullNative?.openLocalDirectory
+        ) {
+          const res = await window.FrameCullNative.openLocalDirectory({
+            kind: target.kind,
+            path: target.path,
+            treeId: target.treeId,
+            docId: target.docId,
+            folderName: target.name,
+          });
+          if (!res) return;
+          if (res.files.length === 0) {
+            setExplorerError(
+              t(
+                `Ve složce „${target.name}“ nebyly nalezeny žádné podporované fotky ani RAW soubory.`,
+                `No supported photos or RAW files were found in "${target.name}".`
+              )
+            );
+            return;
+          }
+          onFolderOpened?.();
+          onStartLocalStream(
+            {
+              folderName: res.folderName || target.name,
+              launch: (onBatch, signal) =>
+                streamAndroidNativePickResult(res, onBatch, signal),
+            },
+            mode,
+            explicitTarget
           );
           return;
         }
-        onFolderOpened?.();
-        onStartLocalStream(
-          {
-            folderName: res.folderName || target.name,
-            launch: (onBatch, signal) =>
-              streamAndroidNativePickResult(res, onBatch, signal),
-          },
-          mode
-        );
-        return;
-      }
 
-      if (!activeRoot) return;
-      const starter = await createWebDirectoryStreamStarter(
-        activeRoot,
-        target.relPathParts || [],
-        target.name
+        if (!activeRoot) return;
+        const starter = await createWebDirectoryStreamStarter(
+          activeRoot,
+          target.relPathParts || [],
+          target.name
+        );
+        onFolderOpened?.();
+        onStartLocalStream(starter, mode, explicitTarget);
+      } catch (err: unknown) {
+        setExplorerError(
+          err instanceof Error
+            ? err.message
+            : t(
+                'Nepodařilo se otevřít vybranou složku.',
+                'Could not open the selected folder.'
+              )
+        );
+      } finally {
+        setOpeningTargetId(null);
+        setOpeningPhotoId(null);
+      }
+    },
+    [activeRoot, onFolderOpened, onStartLocalStream, openingTargetId, t]
+  );
+
+  const handleOpenPhotoInSelection = useCallback(
+    (photo: LocalPreviewPhotoItem) => {
+      if (!listing || !activeRoot || openingTargetId) return;
+      const node =
+        breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1] : null;
+      triggerHaptic('selection');
+      setOpeningPhotoId(photo.id);
+      const explicitTarget: FolderResumeTarget = {
+        shotId: photo.id,
+        fileName: photo.name,
+        stem: getFileStem(photo.name),
+        updatedAtMs: Date.now(),
+      };
+      void handleLaunchFolder(
+        {
+          id: listing.folderId,
+          name: listing.name,
+          kind: listing.kind,
+          path: listing.path,
+          treeId: listing.treeId || activeRoot.treeId,
+          docId: listing.docId,
+          relPathParts: node?.relPathParts,
+        },
+        fixedMode ?? 'select',
+        explicitTarget
       );
-      onFolderOpened?.();
-      onStartLocalStream(starter, mode);
-    } catch (err: unknown) {
-      setExplorerError(
-        err instanceof Error
-          ? err.message
-          : t(
-              'Nepodařilo se otevřít vybranou složku.',
-              'Could not open the selected folder.'
-            )
-      );
-    } finally {
-      setOpeningTargetId(null);
-    }
-  };
+    },
+    [
+      activeRoot,
+      breadcrumbs,
+      fixedMode,
+      handleLaunchFolder,
+      listing,
+      openingTargetId,
+    ]
+  );
 
   const filteredSubfolders = useMemo(() => {
     if (!listing?.subfolders) return [];
@@ -1280,8 +1553,8 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                 {listing && listing.photos.length > 0 && !searchQuery && (
                   <p className="text-xs text-zinc-500">
                     {t(
-                      'Níže vidíte náhled fotek v této složce. Pro spuštění třídění použijte tlačítka výše.',
-                      'See the read-only photo preview below. Use the buttons above to start culling this folder.'
+                      'Níže vidíte náhled fotek v této složce. Klepnutím na konkrétní fotku otevřete výběr přímo na ní, nebo použijte tlačítka výše.',
+                      'See the photo previews below. Tap any photo to open selection at that shot, or use the buttons above.'
                     )}
                   </p>
                 )}
@@ -1437,7 +1710,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
             )}
           </div>
 
-          {/* Read-Only Photo Preview Grid (strictly non-selectable) */}
+          {/* Interactive Photo Preview Grid with Seamless Automatic Infinite Scroll */}
           {!loadingDir && listing && listing.photos.length > 0 && (
             <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-4 sm:p-5 space-y-3.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1453,84 +1726,40 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                   )}{' '}
                   ·{' '}
                   {t(
-                    'pouze náhled (výběr probíhá po celých složkách)',
-                    'preview only (selection works at the folder level)'
+                    'klepnutím na fotku otevřete výběr přímo na ní',
+                    'tap any photo to open selection at that shot'
                   )}
                 </p>
               </div>
 
               <div
                 aria-label={t(
-                  'Pouze náhled fotografií v aktuální složce',
-                  'Read-only preview of photos in current folder'
+                  'Fotografie v aktuální složce',
+                  'Photos in current folder'
                 )}
                 className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 select-none"
               >
-                {visiblePhotos.map((photo) => {
-                  const thumb = thumbUrls[photo.id];
-                  const failed = failedThumbs[photo.id];
-                  const raw = isPhotoRaw(photo);
-                  const ext = getPhotoExtUpper(photo);
-                  return (
-                    <figure
-                      key={photo.id}
-                      className="relative aspect-square rounded-xl overflow-hidden bg-[#09090B] border border-zinc-800/80 pointer-events-none select-none"
-                    >
-                      {thumb ? (
-                        <img
-                          src={thumb}
-                          alt={photo.name}
-                          loading="lazy"
-                          decoding="async"
-                          draggable={false}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-2 text-center bg-zinc-900/80">
-                          <ImageIcon
-                            className={`w-5 h-5 ${
-                              failed ? 'text-zinc-500' : 'text-zinc-600 animate-pulse'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span className="font-mono text-[10px] font-medium text-zinc-400">
-                            {ext}
-                          </span>
-                        </div>
-                      )}
-                      <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2 pt-4 pb-1.5 flex items-center justify-between gap-1 text-[10px] text-zinc-200">
-                        <span className="truncate">{photo.name}</span>
-                        {raw && (
-                          <span className="font-mono text-[9px] text-amber-300 shrink-0">
-                            {ext}
-                          </span>
-                        )}
-                      </figcaption>
-                    </figure>
-                  );
-                })}
+                {visiblePhotos.map((photo) => (
+                  <LocalPhotoPreviewTile
+                    key={photo.id}
+                    photo={photo}
+                    thumb={thumbUrls[photo.id]}
+                    failed={failedThumbs[photo.id]}
+                    raw={isPhotoRaw(photo)}
+                    ext={getPhotoExtUpper(photo)}
+                    isOpening={openingPhotoId === photo.id}
+                    disabled={openingTargetId !== null}
+                    onSelectPhoto={handleOpenPhotoInSelection}
+                  />
+                ))}
               </div>
 
-              {listing.photos.length > visiblePreviewCount && (
-                <div className="pt-1 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setVisiblePreviewCount((c) => c + PREVIEW_PAGE_SIZE)
-                    }
-                    className="min-h-[42px] px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-zinc-500 hover:text-white text-xs font-medium transition-colors cursor-pointer tabular-nums"
-                  >
-                    {t(
-                      `Zobrazit další náhledy (zbývá ${formatNumber(
-                        listing.photos.length - visiblePreviewCount
-                      )})`,
-                      `Show more previews (${formatNumber(
-                        listing.photos.length - visiblePreviewCount
-                      )} remaining)`
-                    )}
-                  </button>
-                </div>
+              {hasMorePreviews && (
+                <div
+                  ref={loadMoreSentinelRef}
+                  aria-hidden="true"
+                  className="h-2 w-full"
+                />
               )}
             </div>
           )}

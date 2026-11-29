@@ -288,6 +288,87 @@ export async function listDriveFolders(
   return (data.files || []) as DriveFolder[];
 }
 
+export interface DrivePhotoPreviewsPage {
+  photos: DrivePhotoFile[];
+  nextPageToken?: string;
+}
+
+/**
+ * Fetches a single small page of photo previews inside a Google Drive folder
+ * for smooth on-demand infinite scrolling inside FolderBrowser.
+ */
+export async function listDrivePhotoPreviewsPage(
+  token: string,
+  folderId: string,
+  options: {
+    pageToken?: string;
+    pageSize?: number;
+    signal?: AbortSignal;
+  } = {}
+): Promise<DrivePhotoPreviewsPage> {
+  const { pageToken, pageSize = 32, signal } = options;
+
+  const buildParams = (ordered: boolean) => {
+    const p = new URLSearchParams({
+      q: `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+      fields:
+        'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,fileExtension,parents)',
+      pageSize: String(pageSize),
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    if (ordered) {
+      p.set('orderBy', 'createdTime,name');
+    }
+    if (pageToken) {
+      p.set('pageToken', pageToken);
+    }
+    return p;
+  };
+
+  let res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?${buildParams(true).toString()}`,
+    token,
+    { signal },
+    1
+  );
+
+  if (!res.ok && !pageToken && res.status >= 500) {
+    res = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files?${buildParams(false).toString()}`,
+      token,
+      { signal },
+      1
+    );
+  }
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(
+      tr(
+        `Chyba při načítání náhledů ze složky (${res.status}): ${errText}`,
+        `Error loading folder previews (${res.status}): ${errText}`
+      )
+    );
+  }
+
+  const data = await res.json();
+  const files = data.files || [];
+  const photos: DrivePhotoFile[] = [];
+  for (const f of files) {
+    const mapped = mapDriveFileToPhoto(f);
+    if (mapped) photos.push(mapped);
+  }
+
+  return {
+    photos,
+    nextPageToken:
+      typeof data.nextPageToken === 'string' && data.nextPageToken
+        ? data.nextPageToken
+        : undefined,
+  };
+}
+
 function parseExifTimeString(raw?: string): { ms: number; label: string } | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();

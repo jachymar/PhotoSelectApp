@@ -4,6 +4,7 @@ import {
   PartialResetScope,
   PersistedDecisionEntry,
   PersistedFolderSummary,
+  WorkflowMode,
   applyPartialResetToEntries,
   resolveEntryStates,
 } from './cullPersistence';
@@ -14,6 +15,12 @@ const STORE_NAME = 'folder_sessions';
 const LS_FALLBACK_PREFIX = 'framecull_local_session_';
 const LS_RESUME_POS_PREFIX = 'selectra_resume_pos_v1:';
 const LS_MANUAL_SERIES_PREFIX = 'selectra_manual_series_v1:';
+const LS_WORKFLOW_ACTIVITY_KEY = 'selectra_folder_workflow_activity_v1';
+
+export interface FolderWorkflowActivity {
+  select?: number;
+  delete?: number;
+}
 
 export interface LocalFolderSessionRecord {
   folderId: string;
@@ -521,4 +528,87 @@ export async function resetLocalFolderByScope(params: {
     lastShotName: session.lastShotName,
   });
 }
+
+export function readAllFolderWorkflowActivities(): Record<
+  string,
+  FolderWorkflowActivity
+> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LS_WORKFLOW_ACTIVITY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, FolderWorkflowActivity>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, FolderWorkflowActivity> = {};
+    for (const [id, val] of Object.entries(parsed)) {
+      if (!id || !val || typeof val !== 'object') continue;
+      const entry: FolderWorkflowActivity = {};
+      if (typeof val.select === 'number' && val.select > 0) {
+        entry.select = val.select;
+      }
+      if (typeof val.delete === 'number' && val.delete > 0) {
+        entry.delete = val.delete;
+      }
+      if (entry.select || entry.delete) {
+        clean[id] = entry;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeAllFolderWorkflowActivities(
+  map: Record<string, FolderWorkflowActivity>
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LS_WORKFLOW_ACTIVITY_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function recordFolderWorkflowActivity(
+  folderId: string,
+  mode: WorkflowMode,
+  timestampMs = Date.now()
+): Record<string, FolderWorkflowActivity> {
+  if (!folderId) return readAllFolderWorkflowActivities();
+  const current = readAllFolderWorkflowActivities();
+  const prev = current[folderId] || {};
+  const next: Record<string, FolderWorkflowActivity> = {
+    ...current,
+    [folderId]: {
+      ...prev,
+      [mode]: Math.max(prev[mode] || 0, timestampMs),
+    },
+  };
+  writeAllFolderWorkflowActivities(next);
+  return next;
+}
+
+export function clearFolderWorkflowActivity(
+  folderId: string,
+  mode?: WorkflowMode
+): Record<string, FolderWorkflowActivity> {
+  const current = readAllFolderWorkflowActivities();
+  if (!folderId || !current[folderId]) return current;
+  const next: Record<string, FolderWorkflowActivity> = { ...current };
+  if (!mode) {
+    delete next[folderId];
+  } else {
+    const updated: FolderWorkflowActivity = { ...next[folderId] };
+    delete updated[mode];
+    if (!updated.select && !updated.delete) {
+      delete next[folderId];
+    } else {
+      next[folderId] = updated;
+    }
+  }
+  writeAllFolderWorkflowActivities(next);
+  return next;
+}
+
 

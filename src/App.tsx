@@ -5,7 +5,6 @@ import {
   useRef,
   startTransition,
 } from 'react';
-import { Cloud, Star, Trash2 } from 'lucide-react';
 import {
   AppAuthUser,
   clearAccessToken,
@@ -42,16 +41,21 @@ import {
   VisualCalibrationExample,
 } from './lib/visualSimilarity';
 import {
+  FolderWorkflowActivity,
+  clearFolderWorkflowActivity,
   loadAllLocalFolderSummaries,
   loadLocalFolderSession,
   loadLocalManualSeries,
   pickNewerResumeTarget,
+  readAllFolderWorkflowActivities,
   readLocalResumePosition,
+  recordFolderWorkflowActivity,
+  removeSavedLocalFolderEntry,
+  resetLocalFolderByScope,
   saveLocalManualSeries,
 } from './lib/localPersistence';
 import {
   FolderResumeTarget,
-  PartialResetScope,
   PersistedDecisionEntry,
   PersistedFolderSummary,
   ShardEntriesMap,
@@ -75,8 +79,8 @@ import {
 import { AppView, Header } from './components/Header';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PhoneStorageHub } from './components/PhoneStorageHub';
-import { LocalFolderExplorer } from './components/LocalFolderExplorer';
 import { FolderBrowser } from './components/FolderBrowser';
+import { InProgressWorkflowHub } from './components/InProgressWorkflowHub';
 import { AppMenuView } from './components/AppMenuView';
 import { SwipeStudio } from './components/SwipeStudio';
 import {
@@ -105,7 +109,15 @@ export default function App() {
     useState<UpdateCheckResult | null>(null);
 
   const [view, setView] = useState<AppView>('phone');
-  const lastHubViewRef = useRef<'phone' | 'drive'>('phone');
+  const [isStudioOpen, setIsStudioOpen] = useState(false);
+  const [studioLaunchSeq, setStudioLaunchSeq] = useState(0);
+  const viewRef = useRef<AppView>(view);
+  viewRef.current = view;
+  const studioReturnViewRef = useRef<AppView>('phone');
+
+  const [workflowActivities, setWorkflowActivities] = useState<
+    Record<string, FolderWorkflowActivity>
+  >(() => readAllFolderWorkflowActivities());
 
   const [activeFolder, setActiveFolder] = useState<DriveFolder | null>(null);
   const [folderPhotos, setFolderPhotos] = useState<DrivePhotoFile[]>([]);
@@ -187,9 +199,6 @@ export default function App() {
 
   const navigateToView = useCallback((nextView: AppView) => {
     markInteractionActive(320);
-    if (nextView === 'phone' || nextView === 'drive') {
-      lastHubViewRef.current = nextView;
-    }
     setView((prev) => {
       if (prev !== nextView) {
         try {
@@ -200,6 +209,38 @@ export default function App() {
       }
       return nextView;
     });
+  }, []);
+
+  const navigateToTab = useCallback(
+    (nextView: AppView) => {
+      setIsStudioOpen(false);
+      navigateToView(nextView);
+    },
+    [navigateToView]
+  );
+
+  const openStudio = useCallback(
+    (mode: WorkflowMode, returnView?: AppView) => {
+      const fallbackReturn = viewRef.current;
+      studioReturnViewRef.current = returnView ?? fallbackReturn;
+      setStudioLaunchSeq((seq) => seq + 1);
+      setIsStudioOpen(true);
+      navigateToView(mode);
+    },
+    [navigateToView]
+  );
+
+  const recordWorkflowActivity = useCallback(
+    (folderId: string, mode: WorkflowMode) => {
+      if (!folderId) return;
+      setWorkflowActivities(recordFolderWorkflowActivity(folderId, mode));
+    },
+    []
+  );
+
+  const refreshLocalSummaries = useCallback(async () => {
+    const summaries = await loadAllLocalFolderSummaries();
+    setLocalFolderSummaries(summaries);
   }, []);
 
   const activeFolderRef = useRef<DriveFolder | null>(null);
@@ -252,8 +293,10 @@ export default function App() {
       if (studioBackHandlerRef.current && studioBackHandlerRef.current()) {
         return;
       }
-      if (view === 'select' || view === 'delete') {
-        setView(lastHubViewRef.current);
+      if (isStudioOpen && (view === 'select' || view === 'delete')) {
+        setIsStudioOpen(false);
+        setView(studioReturnViewRef.current);
+        void refreshLocalSummaries();
         return;
       }
       if (view !== 'phone') {
@@ -268,10 +311,17 @@ export default function App() {
       window.removeEventListener('selectraHardwareBack', handleSystemBack);
       window.removeEventListener('popstate', handleSystemBack);
     };
-  }, [finishState.isOpen, finishTrashState.isOpen, view]);
+  }, [
+    finishState.isOpen,
+    finishTrashState.isOpen,
+    isStudioOpen,
+    refreshLocalSummaries,
+    view,
+  ]);
 
   useEffect(() => {
-    if ((view !== 'select' && view !== 'delete') || activeFolder) return;
+    if (isStudioOpen) return;
+    if (view !== 'phone' && view !== 'select' && view !== 'delete') return;
     let cancelled = false;
     void loadAllLocalFolderSummaries().then((summaries) => {
       if (!cancelled) {
@@ -281,7 +331,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [view, activeFolder]);
+  }, [view, isStudioOpen, activeFolder?.id, pickedShotCount, trashShotCount]);
 
   useEffect(() => {
     let cancelled = false;
@@ -391,6 +441,7 @@ export default function App() {
           abortFolderStream();
           setActiveFolder(null);
           setFolderPhotos([]);
+          setIsStudioOpen(false);
           setView((prev) =>
             prev === 'select' || prev === 'delete' ? 'drive' : prev
           );
@@ -474,6 +525,7 @@ export default function App() {
     setFolderSummaries({});
 
     if (isCurrentDrive) {
+      setIsStudioOpen(false);
       setActiveFolder(null);
       setFolderPhotos([]);
       setMovedOutIds(new Set());
@@ -514,6 +566,7 @@ export default function App() {
         abortFolderStream();
         setIsLoadingPhotos(false);
         setIsLoadingMorePhotos(false);
+        setIsStudioOpen(false);
         setView('drive');
       }
       clearAccessToken();
@@ -532,7 +585,8 @@ export default function App() {
       folder: DriveFolder,
       targetMode: WorkflowMode,
       startPageToken?: string,
-      startPageNumber = 0
+      startPageNumber = 0,
+      returnView?: AppView
     ) => {
       if (!accessToken) {
         handleAuthExpired();
@@ -598,8 +652,8 @@ export default function App() {
               setIsLoadingPhotos(false);
               setLoadingFolderId(null);
               setIsLoadingMorePhotos(meta.hasMore);
-              lastHubViewRef.current = 'drive';
-              navigateToView(targetMode);
+              recordWorkflowActivity(folder.id, targetMode);
+              openStudio(targetMode, returnView ?? 'drive');
               openedStudio = true;
             } else {
               if (batch.length > 0) {
@@ -640,8 +694,8 @@ export default function App() {
             setPickedThumbs({});
             setTrashFilesQueue([]);
             setTrashShotCount(0);
-            lastHubViewRef.current = 'drive';
-            navigateToView(targetMode);
+            recordWorkflowActivity(folder.id, targetMode);
+            openStudio(targetMode, returnView ?? 'drive');
           }
         }
       } catch (err: unknown) {
@@ -675,12 +729,25 @@ export default function App() {
         }
       }
     },
-    [accessToken, abortFolderStream, handleAuthExpired, navigateToView, t]
+    [
+      accessToken,
+      abortFolderStream,
+      handleAuthExpired,
+      openStudio,
+      recordWorkflowActivity,
+      t,
+    ]
   );
 
   const handleSelectFolder = useCallback(
-    (folder: DriveFolder, mode: WorkflowMode) => {
+    (
+      folder: DriveFolder,
+      mode: WorkflowMode,
+      explicitTarget?: FolderResumeTarget
+    ) => {
       markInteractionActive(380);
+      const returnView = viewRef.current;
+
       if (
         activeFolder &&
         activeFolder.id === folder.id &&
@@ -688,8 +755,11 @@ export default function App() {
         folderPhotos.length > 0 &&
         !isLoadingPhotos
       ) {
-        lastHubViewRef.current = 'drive';
-        navigateToView(mode);
+        if (explicitTarget) {
+          setActiveFolderResumeTarget(explicitTarget);
+        }
+        recordWorkflowActivity(folder.id, mode);
+        openStudio(mode, returnView);
         return;
       }
 
@@ -713,7 +783,8 @@ export default function App() {
               updatedAtMs: summary.updatedAtMs || 0,
             }
           : null;
-      const initialResume = pickNewerResumeTarget(localPos, summaryPos);
+      const initialResume =
+        explicitTarget ?? pickNewerResumeTarget(localPos, summaryPos);
       setActiveFolderResumeTarget(initialResume);
 
       const mergeManualLists = (
@@ -750,18 +821,22 @@ export default function App() {
               localManual,
             ]) => {
               if (decisionsLoadSeqRef.current !== loadSeq) return;
-              const cloudPos: FolderResumeTarget | null =
-                lastShotId || lastShotName
-                  ? {
-                      shotId: lastShotId,
-                      fileName: lastShotName,
-                      stem: lastShotName ? getFileStem(lastShotName) : undefined,
-                      updatedAtMs: folderUpdatedAtMs || 0,
-                    }
-                  : null;
-              setActiveFolderResumeTarget(
-                pickNewerResumeTarget(initialResume, cloudPos)
-              );
+              if (!explicitTarget) {
+                const cloudPos: FolderResumeTarget | null =
+                  lastShotId || lastShotName
+                    ? {
+                        shotId: lastShotId,
+                        fileName: lastShotName,
+                        stem: lastShotName
+                          ? getFileStem(lastShotName)
+                          : undefined,
+                        updatedAtMs: folderUpdatedAtMs || 0,
+                      }
+                    : null;
+                setActiveFolderResumeTarget(
+                  pickNewerResumeTarget(initialResume, cloudPos)
+                );
+              }
               setActiveFolderDecisions(entries);
               setActiveFolderShardMap(shardMap);
               setActiveFolderManualSeries(
@@ -778,20 +853,22 @@ export default function App() {
         loadLocalFolderSession(folder.id)
           .then((session) => {
             if (decisionsLoadSeqRef.current !== loadSeq) return;
-            const idbPos: FolderResumeTarget | null =
-              session.lastShotId || session.lastShotName
-                ? {
-                    shotId: session.lastShotId,
-                    fileName: session.lastShotName,
-                    stem: session.lastShotName
-                      ? getFileStem(session.lastShotName)
-                      : undefined,
-                    updatedAtMs: session.updatedAtMs || 0,
-                  }
-                : null;
-            setActiveFolderResumeTarget(
-              pickNewerResumeTarget(initialResume, idbPos)
-            );
+            if (!explicitTarget) {
+              const idbPos: FolderResumeTarget | null =
+                session.lastShotId || session.lastShotName
+                  ? {
+                      shotId: session.lastShotId,
+                      fileName: session.lastShotName,
+                      stem: session.lastShotName
+                        ? getFileStem(session.lastShotName)
+                        : undefined,
+                      updatedAtMs: session.updatedAtMs || 0,
+                    }
+                  : null;
+              setActiveFolderResumeTarget(
+                pickNewerResumeTarget(initialResume, idbPos)
+              );
+            }
             setActiveFolderDecisions(session.entries);
             setActiveFolderShardMap({});
             setActiveFolderManualSeries(session.manualSeries || []);
@@ -803,13 +880,14 @@ export default function App() {
           });
       }
 
-      void startStreamFrom(folder, mode, undefined, 0);
+      void startStreamFrom(folder, mode, undefined, 0, returnView);
     },
     [
       activeFolder,
       folderPhotos.length,
       isLoadingPhotos,
-      navigateToView,
+      openStudio,
+      recordWorkflowActivity,
       startStreamFrom,
       user?.uid,
       user?.isFirebaseSynced,
@@ -818,8 +896,13 @@ export default function App() {
   );
 
   const handleStartLocalStream = useCallback(
-    async (starter: LocalStreamStarter, mode: WorkflowMode) => {
+    async (
+      starter: LocalStreamStarter,
+      mode: WorkflowMode,
+      explicitTarget?: FolderResumeTarget
+    ) => {
       markInteractionActive(380);
+      const returnView = viewRef.current;
       abortFolderStream();
       const controller = new AbortController();
       folderStreamAbortRef.current = controller;
@@ -861,26 +944,28 @@ export default function App() {
             setIsDecisionsLoaded(false);
 
             const localPos = readLocalResumePosition(folder.id);
-            setActiveFolderResumeTarget(localPos);
+            setActiveFolderResumeTarget(explicitTarget ?? localPos);
 
             const loadSeq = ++decisionsLoadSeqRef.current;
             loadLocalFolderSession(folder.id)
               .then((session) => {
                 if (decisionsLoadSeqRef.current !== loadSeq) return;
-                const idbPos: FolderResumeTarget | null =
-                  session.lastShotId || session.lastShotName
-                    ? {
-                        shotId: session.lastShotId,
-                        fileName: session.lastShotName,
-                        stem: session.lastShotName
-                          ? getFileStem(session.lastShotName)
-                          : undefined,
-                        updatedAtMs: session.updatedAtMs || 0,
-                      }
-                    : null;
-                setActiveFolderResumeTarget(
-                  pickNewerResumeTarget(localPos, idbPos)
-                );
+                if (!explicitTarget) {
+                  const idbPos: FolderResumeTarget | null =
+                    session.lastShotId || session.lastShotName
+                      ? {
+                          shotId: session.lastShotId,
+                          fileName: session.lastShotName,
+                          stem: session.lastShotName
+                            ? getFileStem(session.lastShotName)
+                            : undefined,
+                          updatedAtMs: session.updatedAtMs || 0,
+                        }
+                      : null;
+                  setActiveFolderResumeTarget(
+                    pickNewerResumeTarget(localPos, idbPos)
+                  );
+                }
                 setActiveFolderDecisions(session.entries);
                 setActiveFolderShardMap({});
                 setActiveFolderManualSeries(session.manualSeries || []);
@@ -901,8 +986,8 @@ export default function App() {
             setTrashShotCount(0);
             setIsLoadingPhotos(false);
             setIsLoadingMorePhotos(meta.hasMore);
-            lastHubViewRef.current = 'phone';
-            navigateToView(mode);
+            recordWorkflowActivity(folder.id, mode);
+            openStudio(mode, returnView);
             openedStudio = true;
           } else {
             if (batch.length > 0) {
@@ -931,10 +1016,11 @@ export default function App() {
           if (!openedStudio) {
             setActiveFolderDecisions({});
             setActiveFolderShardMap({});
-            setActiveFolderResumeTarget(null);
+            setActiveFolderResumeTarget(explicitTarget ?? null);
             setIsDecisionsLoaded(true);
+            const emptyId = `local-empty:${starter.folderName}`;
             setActiveFolder({
-              id: `local-empty:${starter.folderName}`,
+              id: emptyId,
               name: starter.folderName,
               sourceKind: 'local-file',
               capabilities: {
@@ -952,8 +1038,8 @@ export default function App() {
             setPickedThumbs({});
             setTrashFilesQueue([]);
             setTrashShotCount(0);
-            lastHubViewRef.current = 'phone';
-            navigateToView(mode);
+            recordWorkflowActivity(emptyId, mode);
+            openStudio(mode, returnView);
           }
         }
       } catch (err: unknown) {
@@ -983,7 +1069,110 @@ export default function App() {
         }
       }
     },
-    [abortFolderStream, navigateToView, t]
+    [abortFolderStream, openStudio, recordWorkflowActivity, t]
+  );
+
+  const handleRemoveInProgressFolder = useCallback(
+    async ({
+      folderId,
+      folderName,
+      source,
+      mode,
+      hasOtherModeProgress,
+    }: {
+      folderId: string;
+      folderName: string;
+      source: 'local' | 'drive';
+      mode: WorkflowMode;
+      hasOtherModeProgress: boolean;
+    }) => {
+      const scope = hasOtherModeProgress
+        ? mode === 'delete'
+          ? 'all-delete'
+          : 'all-select'
+        : 'everything';
+
+      setWorkflowActivities(
+        clearFolderWorkflowActivity(
+          folderId,
+          hasOtherModeProgress ? mode : undefined
+        )
+      );
+
+      if (source === 'drive') {
+        if (scope === 'everything') {
+          setFolderSummaries((prev) => {
+            const next = { ...prev };
+            delete next[folderId];
+            return next;
+          });
+        }
+        if (user?.isFirebaseSynced && user.uid) {
+          try {
+            const updated = await resetDriveFolderByScope({
+              userId: user.uid,
+              folderId,
+              folderName,
+              scope,
+            });
+            setFolderSummaries((prev) => {
+              const next = { ...prev };
+              if (updated) {
+                next[folderId] = updated;
+              } else {
+                delete next[folderId];
+              }
+              return next;
+            });
+          } catch {
+            // Ignore background removal error
+          }
+        }
+      } else {
+        if (scope === 'everything') {
+          await Promise.all([
+            removeSavedLocalFolderEntry(folderId),
+            window.FrameCullNative?.forgetPersistedFolder?.(folderId),
+          ]);
+        } else {
+          await resetLocalFolderByScope({ folderId, folderName, scope });
+        }
+        await refreshLocalSummaries();
+      }
+
+      if (activeFolderRef.current?.id === folderId) {
+        if (scope === 'everything') {
+          abortFolderStream();
+          setIsStudioOpen(false);
+          setActiveFolder(null);
+          setFolderPhotos([]);
+          setMovedOutIds(new Set());
+          setPickedFilesQueue([]);
+          setPickedShotCount(0);
+          setPickedThumbs({});
+          setTrashFilesQueue([]);
+          setTrashShotCount(0);
+          setActiveFolderDecisions({});
+          setActiveFolderShardMap({});
+          setActiveFolderResumeTarget(null);
+          setActiveFolderManualSeries([]);
+          setIsDecisionsLoaded(false);
+          resumeStateRef.current = null;
+        } else {
+          setActiveFolderDecisions((prev) =>
+            applyPartialResetToEntries(prev, scope).nextEntries
+          );
+          if (mode === 'select') {
+            setPickedFilesQueue([]);
+            setPickedShotCount(0);
+          } else {
+            setTrashFilesQueue([]);
+            setTrashShotCount(0);
+          }
+        }
+      }
+    },
+    [abortFolderStream, refreshLocalSummaries, user?.isFirebaseSynced, user?.uid]
   );
 
   const handleRetryLoadMore = useCallback(() => {
@@ -1313,7 +1502,9 @@ export default function App() {
       (isAuthenticated && Boolean(accessToken) && Boolean(user)));
 
   const isStudioFullscreen =
-    (view === 'select' || view === 'delete') && hasUsableActiveFolder;
+    isStudioOpen &&
+    (view === 'select' || view === 'delete') &&
+    hasUsableActiveFolder;
 
   return (
     <div
@@ -1328,7 +1519,7 @@ export default function App() {
           activeView={view}
           onNavigate={(nextView) => {
             setFolderLoadError(null);
-            navigateToView(nextView);
+            navigateToTab(nextView);
           }}
         />
       )}
@@ -1362,7 +1553,7 @@ export default function App() {
         activeFolder &&
         (view === 'select' || view === 'delete') ? (
           <SwipeStudio
-            key={`${activeFolder.id}:${view}`}
+            key={`${activeFolder.id}:${view}:${studioLaunchSeq}`}
             workflowMode={view}
             userId={user?.isFirebaseSynced ? user.uid : null}
             folder={activeFolder}
@@ -1376,10 +1567,9 @@ export default function App() {
             loadMoreError={loadMoreError}
             onRetryLoadMore={handleRetryLoadMore}
             onBackToFolders={() => {
-              const targetTab: AppView = isLocalFolderActive
-                ? 'phone'
-                : 'drive';
-              setView(targetTab);
+              setIsStudioOpen(false);
+              setView(studioReturnViewRef.current);
+              void refreshLocalSummaries();
             }}
             onAuthExpired={handleAuthExpired}
             onRequestFinishSelection={handleRequestFinishSelection}
@@ -1390,6 +1580,16 @@ export default function App() {
             onFolderSummaryChange={(summary) => {
               if (!isLocalFolderActive) {
                 setFolderSummaries((prev) => {
+                  const next = { ...prev };
+                  if (summary) {
+                    next[activeFolder.id] = summary;
+                  } else {
+                    delete next[activeFolder.id];
+                  }
+                  return next;
+                });
+              } else {
+                setLocalFolderSummaries((prev) => {
                   const next = { ...prev };
                   if (summary) {
                     next[activeFolder.id] = summary;
@@ -1421,7 +1621,7 @@ export default function App() {
             rememberedEmail={rememberedEmail}
             onReconnectDrive={handleSignIn}
             onSwitchAccount={handleSwitchGoogleAccount}
-            onNavigatePhone={() => navigateToView('phone')}
+            onNavigatePhone={() => navigateToTab('phone')}
             isReconnectingDrive={isSigningIn}
             driveAuthNotice={authError}
             onSelectFolder={handleSelectFolder}
@@ -1441,7 +1641,7 @@ export default function App() {
             onSignIn={handleSignIn}
             onSwitchGoogleAccount={handleSwitchGoogleAccount}
             onSignOut={() => void handleSignOut()}
-            onNavigateDrive={() => navigateToView('drive')}
+            onNavigateDrive={() => navigateToTab('drive')}
             userId={user?.isFirebaseSynced ? user.uid : null}
             driveFolderSummaries={Object.values(folderSummaries)}
             onFolderSummaryUpdated={(folderId, summary, isDrive, scope) => {
@@ -1455,6 +1655,27 @@ export default function App() {
                   }
                   return next;
                 });
+              } else {
+                setLocalFolderSummaries((prev) => {
+                  const next = { ...prev };
+                  if (summary) {
+                    next[folderId] = summary;
+                  } else {
+                    delete next[folderId];
+                  }
+                  return next;
+                });
+              }
+              if (scope === 'everything') {
+                setWorkflowActivities(clearFolderWorkflowActivity(folderId));
+              } else if (scope === 'all-select') {
+                setWorkflowActivities(
+                  clearFolderWorkflowActivity(folderId, 'select')
+                );
+              } else if (scope === 'all-delete') {
+                setWorkflowActivities(
+                  clearFolderWorkflowActivity(folderId, 'delete')
+                );
               }
               if (activeFolder?.id === folderId) {
                 if (scope === 'manual-series' || scope === 'everything') {
@@ -1478,100 +1699,35 @@ export default function App() {
             onUpdateCheckChange={setLatestUpdateCheck}
           />
         ) : view === 'select' || view === 'delete' ? (
-          <main className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 pt-6 pb-24 md:pb-12 space-y-5">
-            <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5 min-w-0">
-                <div
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
-                    view === 'delete'
-                      ? 'bg-rose-500/10 text-rose-400'
-                      : 'bg-amber-500/10 text-amber-400'
-                  }`}
-                >
-                  {view === 'delete' ? (
-                    <Trash2 className="w-5 h-5" aria-hidden="true" />
-                  ) : (
-                    <Star
-                      className="w-5 h-5 fill-current"
-                      aria-hidden="true"
-                    />
-                  )}
-                </div>
-                <div className="space-y-1 min-w-0">
-                  <h1 className="font-display text-xl sm:text-2xl font-bold text-zinc-50">
-                    {view === 'delete'
-                      ? t('Mazání fotek', 'Delete photos')
-                      : t('Výběr nejlepších fotek', 'Pick your best shots')}
-                  </h1>
-                  <p className="text-sm text-zinc-400 leading-relaxed">
-                    {view === 'delete'
-                      ? t(
-                          'Vyberte složku v lokálním úložišti níže pro čisté mazání nepovedených záběrů.',
-                          'Choose a folder in local storage below to cleanly remove bad shots.'
-                        )
-                      : t(
-                          'Vyberte složku v lokálním úložišti níže pro výběr nejlepších záběrů ★ do podsložky Liked.',
-                          'Choose a folder in local storage below to pick your best shots ★ into Liked.'
-                        )}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => navigateToView('drive')}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-100 text-xs font-semibold hover:border-zinc-500 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Cloud
-                  className="w-4 h-4 text-sky-300 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  {t('Otevřít z Google Drive', 'Open from Google Drive')}
-                </span>
-              </button>
-            </div>
-
-            <LocalFolderExplorer
-              fixedMode={view}
-              localSummaries={localFolderSummaries}
-              onStartLocalStream={handleStartLocalStream}
-            />
-          </main>
-        ) : (
-          <PhoneStorageHub
+          <InProgressWorkflowHub
+            mode={view}
             activeFolder={hasUsableActiveFolder ? activeFolder : null}
             activePhotosCount={folderPhotos.length}
             pickedCount={pickedShotCount}
             trashCount={trashShotCount}
-            isAuthenticated={isAuthenticated}
             hasDriveToken={Boolean(accessToken)}
-            userEmail={user?.email}
-            rememberedEmail={rememberedEmail}
+            localFolderSummaries={localFolderSummaries}
             driveFolderSummaries={folderSummaries}
-            onSelectDriveFolder={handleSelectFolder}
-            onRemoveDriveFolderSummary={(folderId, folderName) => {
-              setFolderSummaries((prev) => {
-                const next = { ...prev };
-                delete next[folderId];
-                return next;
-              });
-              if (user?.isFirebaseSynced && user.uid) {
-                void resetDriveFolderByScope({
-                  userId: user.uid,
-                  folderId,
-                  folderName,
-                  scope: 'everything',
-                }).catch(() => {
-                  // Ignore background removal error
-                });
+            workflowActivities={workflowActivities}
+            onResumeActiveFolder={(mode) => {
+              if (activeFolder) {
+                recordWorkflowActivity(activeFolder.id, mode);
               }
+              openStudio(mode, view);
             }}
-            onOpenStudio={(mode) => navigateToView(mode)}
+            onSelectDriveFolder={handleSelectFolder}
+            onStartLocalStream={handleStartLocalStream}
             onOpenFinishSelection={handleOpenFinishSelection}
             onOpenFinishTrash={handleOpenFinishTrash}
+            onRemoveInProgressFolder={handleRemoveInProgressFolder}
+            onNavigatePhone={() => navigateToTab('phone')}
+            onNavigateDrive={() => navigateToTab('drive')}
+          />
+        ) : (
+          <PhoneStorageHub
+            localSummaries={localFolderSummaries}
             onStartLocalStream={handleStartLocalStream}
-            onNavigateDrive={() => navigateToView('drive')}
+            onFolderOpened={() => void refreshLocalSummaries()}
           />
         )}
       </div>
@@ -1584,7 +1740,7 @@ export default function App() {
           hasUpdateAvailable={latestUpdateCheck?.status === 'update_available'}
           onSelectTab={(nextTab) => {
             setFolderLoadError(null);
-            navigateToView(nextTab);
+            navigateToTab(nextTab);
           }}
         />
       )}

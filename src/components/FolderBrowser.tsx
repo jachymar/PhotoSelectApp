@@ -1,11 +1,19 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, {
+  startTransition,
+  useEffect,
+  useRef,
+  useState,
+  useCallback,
+} from 'react';
 import {
   Folder,
   ChevronRight,
   Search,
   RefreshCw,
   ArrowLeft,
+  Image as ImageIcon,
   Images,
+  Loader2,
   Users,
   HardDrive,
   Cloud,
@@ -15,9 +23,18 @@ import {
 import {
   AuthExpiredError,
   DriveFolder,
+  DrivePhotoFile,
+  getFileStem,
   listDriveFolders,
+  listDrivePhotoPreviewsPage,
 } from '../lib/driveApi';
-import { PersistedFolderSummary, WorkflowMode } from '../lib/cullPersistence';
+import { getFastPreviewThumbnailUrl } from '../lib/rawParser';
+import {
+  FolderResumeTarget,
+  PersistedFolderSummary,
+  WorkflowMode,
+} from '../lib/cullPersistence';
+import { triggerHaptic } from '../lib/haptics';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { useI18n } from '../lib/i18n';
 
@@ -25,6 +42,73 @@ interface BreadcrumbItem {
   id: string;
   name: string;
 }
+
+interface DrivePhotoPreviewTileProps {
+  photo: DrivePhotoFile;
+  isOpening: boolean;
+  disabled: boolean;
+  onSelectPhoto: (photo: DrivePhotoFile) => void;
+}
+
+const DrivePhotoPreviewTile = React.memo<DrivePhotoPreviewTileProps>(
+  ({ photo, isOpening, disabled, onSelectPhoto }) => {
+    const [imgFailed, setImgFailed] = useState(false);
+    const thumbUrl = !imgFailed
+      ? getFastPreviewThumbnailUrl(photo.thumbnailLink)
+      : undefined;
+    const ext = (photo.fileExtension || 'IMG').toUpperCase();
+
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => onSelectPhoto(photo)}
+        aria-label={photo.name}
+        className="group relative aspect-square rounded-xl overflow-hidden bg-[#09090B] border border-zinc-800/80 hover:border-amber-500/70 active:scale-[0.98] transition-all text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-500 disabled:cursor-wait [content-visibility:auto] [contain-intrinsic-size:120px_120px]"
+      >
+        {thumbUrl ? (
+          <img
+            src={thumbUrl}
+            alt={photo.name}
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+          />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-2 text-center bg-zinc-900/80">
+            <ImageIcon
+              className="w-5 h-5 text-zinc-500"
+              aria-hidden="true"
+            />
+            <span className="font-mono text-[10px] font-medium text-zinc-400">
+              {ext}
+            </span>
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2 pt-4 pb-1.5 flex items-center justify-between gap-1 text-[10px] text-zinc-200 pointer-events-none">
+          <span className="truncate">{photo.name}</span>
+          {photo.isRaw && (
+            <span className="font-mono text-[9px] text-amber-300 shrink-0">
+              {ext}
+            </span>
+          )}
+        </div>
+        {isOpening && (
+          <div className="absolute inset-0 bg-black/55 backdrop-blur-[1px] flex items-center justify-center">
+            <Loader2
+              className="w-5 h-5 text-amber-400 animate-spin"
+              aria-hidden="true"
+            />
+          </div>
+        )}
+      </button>
+    );
+  }
+);
+DrivePhotoPreviewTile.displayName = 'DrivePhotoPreviewTile';
 
 interface FolderBrowserProps {
   authResolved?: boolean;
@@ -37,7 +121,11 @@ interface FolderBrowserProps {
   onNavigatePhone?: () => void;
   isReconnectingDrive?: boolean;
   driveAuthNotice?: string | null;
-  onSelectFolder: (folder: DriveFolder, mode: WorkflowMode) => void;
+  onSelectFolder: (
+    folder: DriveFolder,
+    mode: WorkflowMode,
+    explicitTarget?: FolderResumeTarget
+  ) => void;
   onAuthExpired: () => void;
   isLoadingPhotos: boolean;
   loadingFolderId: string | null;
@@ -61,7 +149,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   loadingFolderId,
   folderSummaries = {},
 }) => {
-  const { t, locale, formatNumber } = useI18n();
+  const { t, locale, formatNumber, plural } = useI18n();
   const [tab, setTab] = useState<'my-drive' | 'shared'>('my-drive');
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([
     { id: 'root', name: 'Můj disk' },
@@ -71,6 +159,21 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   const [activeSearch, setActiveSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Drive folder photo previews with seamless infinite scroll
+  const [previewPhotos, setPreviewPhotos] = useState<DrivePhotoFile[]>([]);
+  const [previewNextPageToken, setPreviewNextPageToken] = useState<
+    string | undefined
+  >(undefined);
+  const [loadingPreviewsInitial, setLoadingPreviewsInitial] = useState(false);
+  const [loadingPreviewsMore, setLoadingPreviewsMore] = useState(false);
+  const [openingPreviewPhotoId, setOpeningPreviewPhotoId] = useState<
+    string | null
+  >(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewSeqRef = useRef(0);
+  const previewLoadingMoreRef = useRef(false);
+  const previewSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const rootCrumbLabel =
     tab === 'my-drive'
@@ -126,9 +229,188 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     t,
   ]);
 
+  const canPreviewCurrentFolder = Boolean(
+    accessToken && !activeSearch && (tab === 'my-drive' || breadcrumbs.length > 1)
+  );
+
+  const loadInitialPreviews = useCallback(async () => {
+    if (previewAbortRef.current) {
+      previewAbortRef.current.abort();
+      previewAbortRef.current = null;
+    }
+    const seq = ++previewSeqRef.current;
+    previewLoadingMoreRef.current = false;
+
+    if (!canPreviewCurrentFolder || !accessToken) {
+      setPreviewPhotos([]);
+      setPreviewNextPageToken(undefined);
+      setLoadingPreviewsInitial(false);
+      setLoadingPreviewsMore(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setLoadingPreviewsInitial(true);
+    setLoadingPreviewsMore(false);
+    setPreviewPhotos([]);
+    setPreviewNextPageToken(undefined);
+
+    try {
+      const page = await listDrivePhotoPreviewsPage(
+        accessToken,
+        currentFolder.id,
+        { pageSize: 32, signal: controller.signal }
+      );
+      if (previewSeqRef.current !== seq || controller.signal.aborted) return;
+      setPreviewPhotos(page.photos);
+      setPreviewNextPageToken(page.nextPageToken);
+    } catch (err: unknown) {
+      if (previewSeqRef.current !== seq || controller.signal.aborted) return;
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+      }
+    } finally {
+      if (previewSeqRef.current === seq) {
+        setLoadingPreviewsInitial(false);
+      }
+    }
+  }, [accessToken, canPreviewCurrentFolder, currentFolder.id, onAuthExpired]);
+
+  const loadMorePreviews = useCallback(async () => {
+    if (
+      !accessToken ||
+      !canPreviewCurrentFolder ||
+      !previewNextPageToken ||
+      previewLoadingMoreRef.current
+    ) {
+      return;
+    }
+    const seq = previewSeqRef.current;
+    const controller = previewAbortRef.current ?? new AbortController();
+    previewAbortRef.current = controller;
+    previewLoadingMoreRef.current = true;
+    setLoadingPreviewsMore(true);
+
+    try {
+      const page = await listDrivePhotoPreviewsPage(
+        accessToken,
+        currentFolder.id,
+        {
+          pageToken: previewNextPageToken,
+          pageSize: 32,
+          signal: controller.signal,
+        }
+      );
+      if (previewSeqRef.current !== seq || controller.signal.aborted) return;
+      startTransition(() => {
+        setPreviewPhotos((prev) => {
+          if (page.photos.length === 0) return prev;
+          const seen = new Set(prev.map((p) => p.id));
+          const unique = page.photos.filter((p) => !seen.has(p.id));
+          return unique.length > 0 ? [...prev, ...unique] : prev;
+        });
+        setPreviewNextPageToken(page.nextPageToken);
+      });
+    } catch (err: unknown) {
+      if (previewSeqRef.current !== seq || controller.signal.aborted) return;
+      if (err instanceof AuthExpiredError) {
+        onAuthExpired();
+      }
+    } finally {
+      if (previewSeqRef.current === seq) {
+        previewLoadingMoreRef.current = false;
+        setLoadingPreviewsMore(false);
+      }
+    }
+  }, [
+    accessToken,
+    canPreviewCurrentFolder,
+    currentFolder.id,
+    onAuthExpired,
+    previewNextPageToken,
+  ]);
+
   useEffect(() => {
-    loadFolders();
-  }, [loadFolders]);
+    void loadFolders();
+    void loadInitialPreviews();
+    return () => {
+      if (previewAbortRef.current) {
+        previewAbortRef.current.abort();
+        previewAbortRef.current = null;
+      }
+    };
+  }, [loadFolders, loadInitialPreviews]);
+
+  // Clear clicked photo indicator once global folder load completes
+  useEffect(() => {
+    if (!isLoadingPhotos) {
+      setOpeningPreviewPhotoId(null);
+    }
+  }, [isLoadingPhotos]);
+
+  // Seamless automatic infinite scroll for Drive folder previews
+  useEffect(() => {
+    if (
+      !canPreviewCurrentFolder ||
+      !previewNextPageToken ||
+      loadingPreviewsInitial ||
+      loadingPreviewsMore
+    ) {
+      return;
+    }
+    const sentinel = previewSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void loadMorePreviews();
+        }
+      },
+      {
+        rootMargin: '1100px 0px',
+        threshold: 0,
+      }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    canPreviewCurrentFolder,
+    previewNextPageToken,
+    loadingPreviewsInitial,
+    loadingPreviewsMore,
+    loadMorePreviews,
+  ]);
+
+  const handleOpenDrivePreviewPhoto = useCallback(
+    (photo: DrivePhotoFile) => {
+      if (isLoadingPhotos) return;
+      triggerHaptic('selection');
+      setOpeningPreviewPhotoId(photo.id);
+      onSelectFolder(
+        {
+          id: currentFolder.id,
+          name: currentFolderDisplayName,
+          sourceKind: 'drive',
+        },
+        'select',
+        {
+          shotId: photo.id,
+          fileName: photo.name,
+          stem: photo.stem || getFileStem(photo.name),
+          updatedAtMs: Date.now(),
+        }
+      );
+    },
+    [
+      currentFolder.id,
+      currentFolderDisplayName,
+      isLoadingPhotos,
+      onSelectFolder,
+    ]
+  );
 
   const handleEnterFolder = (folder: DriveFolder) => {
     setActiveSearch('');
@@ -414,7 +696,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
               <button
                 type="button"
-                onClick={loadFolders}
+                onClick={() => {
+                  void loadFolders();
+                  void loadInitialPreviews();
+                }}
                 disabled={loading}
                 className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] rounded-lg border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
                 aria-label={t('Obnovit seznam složek', 'Refresh folder list')}
@@ -671,6 +956,59 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               </ul>
             )}
           </div>
+
+          {/* Interactive Photo Preview Grid with Seamless Automatic Infinite Scroll */}
+          {canPreviewCurrentFolder &&
+            !loadingPreviewsInitial &&
+            previewPhotos.length > 0 && (
+              <div className="mt-5 rounded-2xl border border-zinc-800 bg-[#141417] p-4 sm:p-5 space-y-3.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="font-display text-sm sm:text-base font-semibold text-zinc-100">
+                    {t('Fotky v této složce', 'Photos in this folder')}
+                  </h3>
+                  <p className="text-xs text-zinc-400 tabular-nums">
+                    {formatNumber(previewPhotos.length)}
+                    {previewNextPageToken ? '+' : ''}{' '}
+                    {plural(
+                      previewPhotos.length,
+                      ['snímek', 'snímky', 'snímků'],
+                      ['photo', 'photos']
+                    )}{' '}
+                    ·{' '}
+                    {t(
+                      'klepnutím na fotku otevřete výběr přímo na ní',
+                      'tap any photo to open selection at that shot'
+                    )}
+                  </p>
+                </div>
+
+                <div
+                  aria-label={t(
+                    'Fotografie v aktuální složce',
+                    'Photos in current folder'
+                  )}
+                  className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 select-none"
+                >
+                  {previewPhotos.map((photo) => (
+                    <DrivePhotoPreviewTile
+                      key={photo.id}
+                      photo={photo}
+                      isOpening={openingPreviewPhotoId === photo.id}
+                      disabled={isLoadingPhotos}
+                      onSelectPhoto={handleOpenDrivePreviewPhoto}
+                    />
+                  ))}
+                </div>
+
+                {previewNextPageToken && (
+                  <div
+                    ref={previewSentinelRef}
+                    aria-hidden="true"
+                    className="h-2 w-full"
+                  />
+                )}
+              </div>
+            )}
         </>
       )}
     </section>
