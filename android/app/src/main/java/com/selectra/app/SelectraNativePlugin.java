@@ -1517,11 +1517,27 @@ public class SelectraNativePlugin extends Plugin {
         });
     }
 
+    private static long getLongArg(PluginCall call, String name, long defaultValue) {
+        if (call == null || call.getData() == null) return defaultValue;
+        Object raw = call.getData().opt(name);
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return Long.parseLong(((String) raw).trim());
+            } catch (NumberFormatException ignored) {
+                return defaultValue;
+            }
+        }
+        return defaultValue;
+    }
+
     @PluginMethod
     public void readFileSlice(PluginCall call) {
         final String uriStr = call.getString("uri", "");
-        final long start = Math.max(0L, call.getLong("start", 0L));
-        final long end = Math.max(start, call.getLong("end", 0L));
+        final long start = Math.max(0L, getLongArg(call, "start", 0L));
+        final long end = Math.max(start, getLongArg(call, "end", 0L));
 
         if (uriStr == null || uriStr.isEmpty()) {
             call.reject("Chybí URI souboru.");

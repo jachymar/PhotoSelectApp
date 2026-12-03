@@ -433,12 +433,18 @@ export function binaryMetaToParsedExif(
     primary?.subSecTimeOriginal || secondary?.subSecTimeOriginal
   );
 
+  const rawAperture = primary?.aperture ?? secondary?.aperture;
+  const normalizedAperture =
+    rawAperture !== undefined && Number.isFinite(rawAperture) && rawAperture > 0
+      ? Math.round(rawAperture * 100) / 100
+      : undefined;
+
   const out: ParsedExif = {
     make: primary?.make || secondary?.make,
     model: primary?.model || secondary?.model,
     lens: primary?.lens || secondary?.lens,
     iso: primary?.iso ?? secondary?.iso,
-    aperture: primary?.aperture ?? secondary?.aperture,
+    aperture: normalizedAperture,
     exposureTime: primary?.exposureTime ?? secondary?.exposureTime,
     focalLength: primary?.focalLength ?? secondary?.focalLength,
     dateTaken: parsedDate?.dateOnlyLabel,

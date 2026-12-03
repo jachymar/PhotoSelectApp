@@ -9,6 +9,7 @@ import {
   rememberMicroThumbMemoryUrl,
   saveDetailPreview,
   saveMicroThumb,
+  updateDetailPreviewExif,
 } from './previewCacheDb';
 import { waitForBackgroundSlot, withTimeout } from './interactionGate';
 import {
@@ -145,6 +146,19 @@ function rememberOrientationHint(fileId: string, orientation?: number) {
   }
 }
 
+export function hasCameraExifDetails(exif?: ParsedExif): boolean {
+  if (!exif) return false;
+  return Boolean(
+    exif.model ||
+      exif.focalLength ||
+      exif.aperture ||
+      exif.exposureTime ||
+      exif.iso
+  );
+}
+
+const exifBackfillAttemptedIds = new Set<string>();
+
 export async function parseExifSafe(
   input: ArrayBuffer | Uint8Array
 ): Promise<ParsedExif | undefined> {
@@ -156,14 +170,7 @@ export async function parseExifSafe(
   // Fast binary TIFF/JPEG reader (< 0.05 ms, zero heap churn)
   const fastMeta = parseTiffIfdMetadata(bytes, 0);
   const fastParsed = binaryMetaToParsedExif(fastMeta);
-  if (
-    fastParsed &&
-    (fastParsed.orientation !== undefined ||
-      fastParsed.iso !== undefined ||
-      fastParsed.exposureTime !== undefined ||
-      fastParsed.dateTaken !== undefined ||
-      fastParsed.model !== undefined)
-  ) {
+  if (hasCameraExifDetails(fastParsed)) {
     return fastParsed;
   }
 
@@ -173,13 +180,18 @@ export async function parseExifSafe(
       exif: true,
     });
     if (!data) return fastParsed;
+    const rawAperture =
+      typeof data.FNumber === 'number' &&
+      Number.isFinite(data.FNumber) &&
+      data.FNumber > 0
+        ? Math.round(data.FNumber * 100) / 100
+        : fastParsed?.aperture;
     return {
       make: data.Make ? String(data.Make).trim() : fastParsed?.make,
       model: data.Model ? String(data.Model).trim() : fastParsed?.model,
       lens: data.LensModel ? String(data.LensModel).trim() : fastParsed?.lens,
       iso: typeof data.ISO === 'number' ? data.ISO : fastParsed?.iso,
-      aperture:
-        typeof data.FNumber === 'number' ? data.FNumber : fastParsed?.aperture,
+      aperture: rawAperture,
       exposureTime:
         typeof data.ExposureTime === 'number'
           ? data.ExposureTime
@@ -203,6 +215,56 @@ export async function parseExifSafe(
     };
   } catch {
     return fastParsed;
+  }
+}
+
+export async function readLocalFileExifFromHeader(
+  token: string | null | undefined,
+  file: DrivePhotoFile,
+  signal?: AbortSignal
+): Promise<ParsedExif | undefined> {
+  if (!file.sourceKind || file.sourceKind === 'drive') return undefined;
+  if (exifBackfillAttemptedIds.has(file.id)) return undefined;
+  exifBackfillAttemptedIds.add(file.id);
+  if (exifBackfillAttemptedIds.size > 4000) {
+    exifBackfillAttemptedIds.clear();
+    exifBackfillAttemptedIds.add(file.id);
+  }
+
+  try {
+    const headerBuf = await fetchPhotoBytes(
+      token,
+      file,
+      getHeaderRange(file, 262144),
+      signal
+    );
+    if (signal?.aborted) {
+      exifBackfillAttemptedIds.delete(file.id);
+      return undefined;
+    }
+    if (!headerBuf || headerBuf.byteLength < 12) {
+      return undefined;
+    }
+    if (file.fileExtension === 'cr3') {
+      const cr3Hdr = findCanonPrvwOrExifInCr3(headerBuf);
+      const m1 = cr3Hdr.cmt1
+        ? parseTiffIfdMetadata(cr3Hdr.cmt1, 0)
+        : undefined;
+      const m2 = cr3Hdr.cmt2
+        ? parseTiffIfdMetadata(cr3Hdr.cmt2, 0)
+        : undefined;
+      const parsed = binaryMetaToParsedExif(m1, m2);
+      if (hasCameraExifDetails(parsed)) return parsed;
+    }
+    return await parseExifSafe(headerBuf);
+  } catch (err: unknown) {
+    if (
+      signal?.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError')
+    ) {
+      exifBackfillAttemptedIds.delete(file.id);
+    }
+    return undefined;
   }
 }
 
@@ -1671,11 +1733,28 @@ export async function resolvePhotoMedia(
       ? await getCachedDetailPreview(`${file.id}:full`)
       : null);
   if (idbCached && !options.signal?.aborted) {
+    let resolvedExif = mergeExifWithDrive(file, idbCached.exif);
+    if (isLocal && !hasCameraExifDetails(resolvedExif)) {
+      const freshExif = await readLocalFileExifFromHeader(
+        token,
+        file,
+        options.signal
+      );
+      if (freshExif && !options.signal?.aborted) {
+        resolvedExif = mergeExifWithDrive(file, {
+          ...idbCached.exif,
+          ...freshExif,
+        });
+        if (resolvedExif) {
+          void updateDetailPreviewExif(idbCached.cacheKey, resolvedExif);
+        }
+      }
+    }
     const url = URL.createObjectURL(idbCached.blob);
     const resolved: ResolvedPhotoMedia = {
       url,
       source: idbCached.source,
-      exif: mergeExifWithDrive(file, idbCached.exif),
+      exif: resolvedExif,
       isObjectUrl: true,
     };
     setCacheEntry(cacheKey, resolved, pinInMemory);
@@ -1697,7 +1776,7 @@ export async function resolvePhotoMedia(
         const headerSlice = await fetchPhotoBytes(
           token,
           file,
-          getHeaderRange(file, 131072),
+          getHeaderRange(file, 262144),
           options.signal
         ).catch(() => null);
         const exif = headerSlice ? await parseExifSafe(headerSlice) : undefined;

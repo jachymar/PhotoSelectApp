@@ -348,6 +348,34 @@ export async function saveDetailPreview(params: {
   }
 }
 
+export async function updateDetailPreviewExif(
+  cacheKey: string,
+  exif: ParsedExif
+): Promise<void> {
+  if (!cacheKey || !exif) return;
+  try {
+    const db = await openCacheDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(DETAIL_STORE, 'readwrite');
+      const store = tx.objectStore(DETAIL_STORE);
+      const getReq = store.get(cacheKey);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as CachedDetailPreviewRecord | undefined;
+        if (!existing) return;
+        store.put({
+          ...existing,
+          exif: { ...existing.exif, ...exif },
+          lastAccessedAtMs: Date.now(),
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore IDB write errors cleanly
+  }
+}
+
 export async function getCachedMicroThumbBlob(
   fileId: string
 ): Promise<Blob | null> {

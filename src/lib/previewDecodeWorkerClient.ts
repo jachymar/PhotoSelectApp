@@ -8,6 +8,7 @@ import {
   getCachedDetailPreview,
   saveDetailPreview,
   saveMicroThumb,
+  updateDetailPreviewExif,
 } from './previewCacheDb';
 import type {
   WorkerDecodePayload,
@@ -16,7 +17,9 @@ import type {
 } from './previewDecodeWorker';
 import {
   getCachedPhotoMedia,
+  hasCameraExifDetails,
   predecodeAndRetainImage,
+  readLocalFileExifFromHeader,
   registerWorkerDecodedMedia,
   resolvePhotoMedia,
   type ResolvedPhotoMedia,
@@ -440,7 +443,22 @@ class PreviewDecodeWorkerManager {
       if (idbCached?.blob && idbCached.blob.size > 0) {
         payload.cachedBlob = idbCached.blob;
         payload.cachedSource = idbCached.source;
-        payload.cachedExif = idbCached.exif;
+        let cachedExif = idbCached.exif;
+        if (sourceKind !== 'drive' && !hasCameraExifDetails(cachedExif)) {
+          const freshExif = await readLocalFileExifFromHeader(
+            item.accessToken,
+            item.file,
+            controller.signal
+          );
+          if (controller.signal.aborted || !this.desiredFileIds.has(item.file.id)) {
+            return;
+          }
+          if (freshExif) {
+            cachedExif = { ...cachedExif, ...freshExif };
+            void updateDetailPreviewExif(idbCached.cacheKey, cachedExif);
+          }
+        }
+        payload.cachedExif = cachedExif;
       } else if (sourceKind === 'local-file' && item.file.localFile) {
         payload.localFile = item.file.localFile;
       } else if (sourceKind === 'android-saf') {
@@ -504,13 +522,35 @@ class PreviewDecodeWorkerManager {
         return;
       }
 
+      let finalExif = workerResponse.exif;
+      if (sourceKind !== 'drive' && !hasCameraExifDetails(finalExif)) {
+        const fallbackExif = await readLocalFileExifFromHeader(
+          item.accessToken,
+          item.file,
+          controller.signal
+        );
+        if (controller.signal.aborted || !this.desiredFileIds.has(item.file.id)) {
+          if (workerResponse.bitmap) {
+            try {
+              workerResponse.bitmap.close();
+            } catch {
+              // Ignore close error
+            }
+          }
+          return;
+        }
+        if (fallbackExif) {
+          finalExif = { ...finalExif, ...fallbackExif };
+        }
+      }
+
       const registered = registerWorkerDecodedMedia({
         file: item.file,
         blob: workerResponse.blob,
         bitmap: workerResponse.bitmap,
         fallbackUrl: workerResponse.fallbackUrl,
         source: workerResponse.source,
-        exif: workerResponse.exif,
+        exif: finalExif,
         folderId: item.folderId,
         variant: item.variant,
         isCulled: item.isCulled,
@@ -564,7 +604,7 @@ class PreviewDecodeWorkerManager {
     if (!file.isRaw && file.nativeUri && nativeBridge?.getFullMediaUrl) {
       const [nativeUrl, headerBuf] = await Promise.all([
         nativeBridge.getFullMediaUrl(file.nativeUri).catch(() => null),
-        readLocalFileBytes(file, { start: 0, end: 131_071 }, signal).catch(
+        readLocalFileBytes(file, { start: 0, end: 262_143 }, signal).catch(
           () => null
         ),
       ]);
