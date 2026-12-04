@@ -3542,11 +3542,32 @@ public class SelectraNativePlugin extends Plugin {
         return dir;
     }
 
+    private interface ShareProgressCallback {
+        void onProgress(double fraction);
+    }
+
+    private void emitSharePhotoProgress(double progress) {
+        double clamped = Math.max(0.0, Math.min(1.0, progress));
+        JSObject payload = new JSObject();
+        payload.put("progress", clamped);
+        notifyListeners("sharePhotoProgress", payload);
+    }
+
     private File preparePhotoFileInShareCache(
         String uriStr,
         String driveFileId,
         String accessToken,
         String desiredFileName
+    ) throws Exception {
+        return preparePhotoFileInShareCache(uriStr, driveFileId, accessToken, desiredFileName, null);
+    }
+
+    private File preparePhotoFileInShareCache(
+        String uriStr,
+        String driveFileId,
+        String accessToken,
+        String desiredFileName,
+        ShareProgressCallback progressCallback
     ) throws Exception {
         File cacheDir = getSharedPhotosCacheDir();
         String safeName = sanitizeSharedFileName(desiredFileName, "jpg");
@@ -3560,17 +3581,39 @@ public class SelectraNativePlugin extends Plugin {
                     if (src == null || !src.exists() || !src.isFile()) {
                         throw new Exception("Zdrojový soubor nebyl nalezen v úložišti.");
                     }
+                    long totalBytes = Math.max(0L, src.length());
+                    long copied = 0L;
+                    long lastEmitMs = 0L;
                     try (FileInputStream in = new FileInputStream(src);
                          FileOutputStream out = new FileOutputStream(tmpFile)) {
                         byte[] buf = new byte[65536];
                         int n;
                         while ((n = in.read(buf)) != -1) {
                             out.write(buf, 0, n);
+                            copied += n;
+                            if (progressCallback != null && totalBytes > 0L) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastEmitMs >= 50L || copied >= totalBytes) {
+                                    lastEmitMs = now;
+                                    progressCallback.onProgress(Math.min(1.0, (double) copied / (double) totalBytes));
+                                }
+                            }
                         }
                         out.flush();
                     }
                 } else {
                     Uri srcUri = Uri.parse(uriStr);
+                    long totalBytes = -1L;
+                    try (android.content.res.AssetFileDescriptor afd =
+                             getContext().getContentResolver().openAssetFileDescriptor(srcUri, "r")) {
+                        if (afd != null && afd.getLength() > 0L) {
+                            totalBytes = afd.getLength();
+                        }
+                    } catch (Exception ignored) {
+                        // Content provider may not expose length
+                    }
+                    long copied = 0L;
+                    long lastEmitMs = 0L;
                     try (InputStream in = getContext().getContentResolver().openInputStream(srcUri);
                          FileOutputStream out = new FileOutputStream(tmpFile)) {
                         if (in == null) {
@@ -3580,6 +3623,19 @@ public class SelectraNativePlugin extends Plugin {
                         int n;
                         while ((n = in.read(buf)) != -1) {
                             out.write(buf, 0, n);
+                            copied += n;
+                            if (progressCallback != null) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastEmitMs >= 50L) {
+                                    lastEmitMs = now;
+                                    if (totalBytes > 0L) {
+                                        progressCallback.onProgress(Math.min(1.0, (double) copied / (double) totalBytes));
+                                    } else {
+                                        double approx = 1.0 - Math.exp(-(double) copied / (18.0 * 1024.0 * 1024.0));
+                                        progressCallback.onProgress(Math.min(0.95, approx));
+                                    }
+                                }
+                            }
                         }
                         out.flush();
                     }
@@ -3600,12 +3656,28 @@ public class SelectraNativePlugin extends Plugin {
                     conn.disconnect();
                     throw new Exception("Chyba stahování z Google Disku (HTTP " + status + ").");
                 }
+                long totalBytes = conn.getContentLengthLong();
+                long downloaded = 0L;
+                long lastEmitMs = 0L;
                 try (InputStream in = conn.getInputStream();
                      FileOutputStream out = new FileOutputStream(tmpFile)) {
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) != -1) {
                         out.write(buf, 0, n);
+                        downloaded += n;
+                        if (progressCallback != null) {
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmitMs >= 50L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                lastEmitMs = now;
+                                if (totalBytes > 0L) {
+                                    progressCallback.onProgress(Math.min(1.0, (double) downloaded / (double) totalBytes));
+                                } else {
+                                    double approx = 1.0 - Math.exp(-(double) downloaded / (18.0 * 1024.0 * 1024.0));
+                                    progressCallback.onProgress(Math.min(0.95, approx));
+                                }
+                            }
+                        }
                     }
                     out.flush();
                 } finally {
@@ -3620,6 +3692,9 @@ public class SelectraNativePlugin extends Plugin {
             }
             if (!tmpFile.renameTo(outFile)) {
                 outFile = tmpFile;
+            }
+            if (progressCallback != null) {
+                progressCallback.onProgress(1.0);
             }
             return outFile;
         } catch (Exception e) {
@@ -3854,14 +3929,24 @@ public class SelectraNativePlugin extends Plugin {
         ioExecutor.execute(() -> {
             File rawTempFile = null;
             try {
-                File preparedFile = preparePhotoFileInShareCache(uriStr, driveFileId, accessToken, fileName);
+                emitSharePhotoProgress(0.06);
+                final double prepEnd = convertRawToJpg ? 0.68 : 0.94;
+                File preparedFile = preparePhotoFileInShareCache(
+                    uriStr,
+                    driveFileId,
+                    accessToken,
+                    fileName,
+                    fraction -> emitSharePhotoProgress(0.06 + (prepEnd - 0.06) * fraction)
+                );
                 File shareFile = preparedFile;
                 String finalName = preparedFile.getName();
                 String finalMime;
 
                 if (convertRawToJpg) {
+                    emitSharePhotoProgress(0.72);
                     rawTempFile = preparedFile;
                     shareFile = convertRawFileToJpgWithExif(preparedFile, fileName, exifHints);
+                    emitSharePhotoProgress(0.95);
                     finalName = shareFile.getName();
                     finalMime = "image/jpeg";
                     // Clean up the temporary RAW copy once JPG is generated
@@ -3872,6 +3957,7 @@ public class SelectraNativePlugin extends Plugin {
                     finalMime = guessShareMimeType(finalName, explicitMime);
                 }
 
+                emitSharePhotoProgress(1.0);
                 final File readyFile = shareFile;
                 final String readyName = finalName;
                 final String readyMime = finalMime;

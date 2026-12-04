@@ -133,6 +133,7 @@ import type { NativePhotoExifHints } from '../lib/localMedia';
 import {
   downloadWebPhotoFile,
   prepareWebPhotoFileForShare,
+  tryWebShareDriveLink,
   tryWebShareFile,
 } from '../lib/webPhotoShare';
 import {
@@ -480,6 +481,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   );
   const [pendingWebShare, setPendingWebShare] = useState<{
     file: File;
+    candidates?: File[];
+    sourcePhoto: DrivePhotoFile;
     canShareFiles: boolean;
     isRawOriginal: boolean;
   } | null>(null);
@@ -494,6 +497,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const [photoActionBusy, setPhotoActionBusy] = useState<
     'share' | 'edit' | null
   >(null);
+  const [shareProgress, setShareProgress] = useState<number>(0);
+  const shareProgressTimerRef = useRef<number | null>(null);
+  const shareProgressNativeUnsubRef = useRef<(() => void) | null>(null);
   const [photoActionNotice, setPhotoActionNotice] = useState<{
     tone: 'info' | 'error';
     text: string;
@@ -501,6 +507,42 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const photoActionNoticeTimerRef = useRef<number | null>(null);
   const pencilLongPressTimerRef = useRef<number | null>(null);
   const pencilLongPressTriggeredRef = useRef(false);
+
+  const stopShareProgressTracking = useCallback(() => {
+    if (shareProgressTimerRef.current !== null) {
+      window.clearInterval(shareProgressTimerRef.current);
+      shareProgressTimerRef.current = null;
+    }
+    if (shareProgressNativeUnsubRef.current) {
+      try {
+        shareProgressNativeUnsubRef.current();
+      } catch {
+        // Ignore unsubscribe cleanup errors
+      }
+      shareProgressNativeUnsubRef.current = null;
+    }
+    setShareProgress(0);
+  }, []);
+
+  const updateShareProgress = useCallback((value: number) => {
+    if (!Number.isFinite(value)) return;
+    const clamped = Math.max(0.08, Math.min(1, value));
+    setShareProgress((prev) => (clamped > prev ? clamped : prev));
+  }, []);
+
+  const startShareProgressTracking = useCallback(() => {
+    if (shareProgressTimerRef.current !== null) {
+      window.clearInterval(shareProgressTimerRef.current);
+    }
+    setShareProgress(0.08);
+    // Gentle asymptotic advance when a conversion/download step does not report byte counts yet
+    shareProgressTimerRef.current = window.setInterval(() => {
+      setShareProgress((prev) => {
+        if (prev >= 0.9) return prev;
+        return prev + (0.9 - prev) * 0.075;
+      });
+    }, 140);
+  }, []);
 
   const showPhotoActionNotice = useCallback(
     (text: string, tone: 'info' | 'error' = 'info', durationMs = 3200) => {
@@ -525,6 +567,16 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       }
       if (pencilLongPressTimerRef.current !== null) {
         window.clearTimeout(pencilLongPressTimerRef.current);
+      }
+      if (shareProgressTimerRef.current !== null) {
+        window.clearInterval(shareProgressTimerRef.current);
+      }
+      if (shareProgressNativeUnsubRef.current) {
+        try {
+          shareProgressNativeUnsubRef.current();
+        } catch {
+          // Ignore unmount cleanup errors
+        }
       }
     };
   }, []);
@@ -6336,23 +6388,22 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const executeShareFile = useCallback(
     async (file: DrivePhotoFile, convertRawToJpg: boolean) => {
       if (photoActionBusy) return;
+      setPhotoActionNotice(null);
+
       if (window.FrameCullNative?.sharePhoto) {
         setPhotoActionBusy('share');
-        if (convertRawToJpg) {
-          showPhotoActionNotice(
-            t(
-              'Převádím RAW na JPG se zachováním EXIF…',
-              'Converting RAW to JPG while preserving EXIF…'
-            ),
-            'info',
-            0
-          );
-        } else if (!file.nativeUri) {
-          showPhotoActionNotice(
-            t('Připravuji fotografii ke sdílení…', 'Preparing photo for sharing…'),
-            'info',
-            0
-          );
+        startShareProgressTracking();
+        if (window.FrameCullNative.onSharePhotoProgress) {
+          try {
+            const unsub = await window.FrameCullNative.onSharePhotoProgress(
+              ({ progress }) => {
+                updateShareProgress(progress);
+              }
+            );
+            shareProgressNativeUnsubRef.current = unsub;
+          } catch {
+            // Fall back to smooth timer progress on older native builds
+          }
         }
         try {
           const isDriveFile = !file.sourceKind || file.sourceKind === 'drive';
@@ -6366,7 +6417,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             exifHints: convertRawToJpg ? buildExifHintsForFile(file) : null,
             chooserTitle: t('Sdílet fotografii', 'Share photo'),
           });
-          setPhotoActionNotice(null);
+          updateShareProgress(1);
         } catch (err) {
           showPhotoActionNotice(
             err instanceof Error
@@ -6375,6 +6426,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             'error'
           );
         } finally {
+          stopShareProgressTracking();
           setPhotoActionBusy(null);
         }
         return;
@@ -6382,44 +6434,30 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
       // PWA / Web sharing path (supports iOS/iPadOS Share Sheet + Safari gesture fallback)
       setPhotoActionBusy('share');
-      if (convertRawToJpg && file.isRaw) {
-        showPhotoActionNotice(
-          t(
-            'Vytvářím JPG náhled z RAW…',
-            'Preparing JPG preview from RAW…'
-          ),
-          'info',
-          0
-        );
-      } else if (file.isRaw && !file.localFile) {
-        showPhotoActionNotice(
-          t(
-            'Stahuji originální RAW ke sdílení…',
-            'Downloading original RAW for sharing…'
-          ),
-          'info',
-          0
-        );
-      } else if (!file.localFile) {
-        showPhotoActionNotice(
-          t('Připravuji fotografii ke sdílení…', 'Preparing photo for sharing…'),
-          'info',
-          0
-        );
-      }
+      startShareProgressTracking();
 
       try {
         const preparedFile = await prepareWebPhotoFileForShare({
           file,
           convertRawToJpg,
           accessToken,
+          onProgress: updateShareProgress,
         });
+        updateShareProgress(1);
         const result = await tryWebShareFile(preparedFile);
-        setPhotoActionNotice(null);
-        if (result.status === 'needs-gesture' || result.status === 'unsupported') {
+        if (result.status === 'needs-gesture') {
           setPendingWebShare({
             file: result.file,
-            canShareFiles: result.canShareFiles,
+            candidates: result.candidates,
+            sourcePhoto: file,
+            canShareFiles: true,
+            isRawOriginal: file.isRaw && !convertRawToJpg,
+          });
+        } else if (result.status === 'unsupported') {
+          setPendingWebShare({
+            file: result.file,
+            sourcePhoto: file,
+            canShareFiles: false,
             isRawOriginal: file.isRaw && !convertRawToJpg,
           });
         }
@@ -6427,14 +6465,27 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         showPhotoActionNotice(
           err instanceof Error
             ? err.message
-            : t('Nepodařilo se připravit fotografii ke sdílení.', 'Failed to prepare photo for sharing.'),
+            : t(
+                'Nepodařilo se připravit fotografii ke sdílení.',
+                'Failed to prepare photo for sharing.'
+              ),
           'error'
         );
       } finally {
+        stopShareProgressTracking();
         setPhotoActionBusy(null);
       }
     },
-    [photoActionBusy, accessToken, buildExifHintsForFile, showPhotoActionNotice, t]
+    [
+      photoActionBusy,
+      accessToken,
+      buildExifHintsForFile,
+      showPhotoActionNotice,
+      startShareProgressTracking,
+      updateShareProgress,
+      stopShareProgressTracking,
+      t,
+    ]
   );
 
   const handleShareCurrentPhoto = useCallback(() => {
@@ -6791,15 +6842,60 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 : t('Sdílet fotografii (JPG / RAW)', 'Share photo (JPG / RAW)')
             }
             aria-label={
-              hasNativePhotoEditor
-                ? t('Sdílet fotografii', 'Share photo')
-                : t('Sdílet fotografii (JPG / RAW)', 'Share photo (JPG / RAW)')
+              photoActionBusy === 'share'
+                ? t(
+                    `Připravuji sdílení (${Math.round(shareProgress * 100)} %)`,
+                    `Preparing share (${Math.round(shareProgress * 100)}%)`
+                  )
+                : hasNativePhotoEditor
+                  ? t('Sdílet fotografii', 'Share photo')
+                  : t('Sdílet fotografii (JPG / RAW)', 'Share photo (JPG / RAW)')
             }
-            className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
+            className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors ${
+              photoActionBusy === 'share'
+                ? 'border-amber-500/50 bg-amber-500/12 text-amber-400 cursor-wait'
+                : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 cursor-pointer disabled:opacity-50'
+            }`}
           >
-            {photoActionBusy === 'share' ? (
-              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-            ) : (
+            {photoActionBusy === 'share' ? (() => {
+              const radius = 9;
+              const circumference = 2 * Math.PI * radius;
+              const clamped = Math.max(0.08, Math.min(1, shareProgress));
+              const dashOffset = circumference * (1 - clamped);
+              return (
+                <svg
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(clamped * 100)}
+                  viewBox="0 0 24 24"
+                  className="w-[18px] h-[18px] shrink-0"
+                >
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r={radius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.6"
+                    className="text-zinc-700/80"
+                  />
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r={radius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.6"
+                    strokeLinecap="round"
+                    strokeDasharray={circumference}
+                    strokeDashoffset={dashOffset}
+                    transform="rotate(-90 12 12)"
+                    className="text-amber-400 transition-[stroke-dashoffset] duration-150 ease-out"
+                  />
+                </svg>
+              );
+            })() : (
               <Share2 className="w-4 h-4" />
             )}
           </button>
@@ -8752,6 +8848,13 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           pendingWebShare.file.name.split('.').pop() ||
           (pendingWebShare.isRawOriginal ? 'RAW' : 'JPG')
         ).toUpperCase();
+        const isDriveSource =
+          !pendingWebShare.sourcePhoto.sourceKind ||
+          pendingWebShare.sourcePhoto.sourceKind === 'drive';
+        const canShareLink =
+          isDriveSource &&
+          typeof navigator !== 'undefined' &&
+          typeof navigator.share === 'function';
         return (
           <div
             className="fixed inset-0 z-[112] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
@@ -8773,7 +8876,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   <span>
                     {pendingWebShare.canShareFiles
                       ? t('Soubor je připraven ke sdílení', 'File ready to share')
-                      : t('Uložit fotografii do zařízení', 'Save photo to device')}
+                      : pendingWebShare.isRawOriginal
+                        ? t('Sdílení RAW v prohlížeči', 'Sharing RAW in browser')
+                        : t('Uložit fotografii do zařízení', 'Save photo to device')}
                   </span>
                 </div>
                 <button
@@ -8807,10 +8912,15 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       'Stahování dokončeno. Klepnutím níže otevřete systémovou nabídku sdílení (AirDrop, Lightroom, Fotky, Soubory…).',
                       'Download complete. Tap below to open the system share sheet (AirDrop, Lightroom, Photos, Files…).'
                     )
-                  : t(
-                      'Tento prohlížeč nepodporuje přímé sdílení tohoto formátu. Uložte soubor do zařízení (např. do aplikace Soubory) a otevřete jej v editoru.',
-                      'This browser does not support direct sharing for this format. Save the file to your device (e.g. Files app) and open it in your editor.'
-                    )}
+                  : pendingWebShare.isRawOriginal
+                    ? t(
+                        'Tento prohlížeč z bezpečnostních důvodů blokuje přímé sdílení přípony RAW. Můžete uložit originální RAW do zařízení, nebo nasdílet plný JPG náhled.',
+                        'This browser blocks direct sharing of RAW file extensions for security reasons. You can save the original RAW to your device or share the full JPG preview.'
+                      )
+                    : t(
+                        'Tento prohlížeč nepodporuje přímé sdílení tohoto formátu. Uložte soubor do zařízení a otevřete jej v editoru.',
+                        'This browser does not support direct sharing for this format. Save the file to your device and open it in your editor.'
+                      )}
               </p>
 
               <div className="space-y-2">
@@ -8821,9 +8931,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     onClick={async () => {
                       const current = pendingWebShare;
                       if (!current || isTriggeringPendingShare) return;
+                      // Call navigator.share synchronously before React state updates so iOS/Safari user activation is preserved
+                      const sharePromise = tryWebShareFile(current.file, {
+                        fromDirectUserGesture: true,
+                        precomputedCandidates: current.candidates,
+                      });
                       setIsTriggeringPendingShare(true);
                       try {
-                        const res = await tryWebShareFile(current.file);
+                        const res = await sharePromise;
                         if (res.status === 'shared' || res.status === 'cancelled') {
                           setPendingWebShare(null);
                         } else if (res.status === 'unsupported') {
@@ -8854,13 +8969,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     const fileToSave = pendingWebShare.file;
                     downloadWebPhotoFile(fileToSave);
                     setPendingWebShare(null);
-                    showPhotoActionNotice(
-                      t(
-                        `Soubor ${fileToSave.name} byl uložen.`,
-                        `Saved ${fileToSave.name}.`
-                      ),
-                      'info'
-                    );
                   }}
                   className={
                     pendingWebShare.canShareFiles
@@ -8869,8 +8977,56 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   }
                 >
                   <Download className="w-4 h-4 shrink-0" />
-                  <span>{t('Uložit soubor do zařízení', 'Save file to device')}</span>
+                  <span>
+                    {pendingWebShare.isRawOriginal
+                      ? t('Uložit originální RAW do zařízení', 'Save original RAW to device')
+                      : t('Uložit soubor do zařízení', 'Save file to device')}
+                  </span>
                 </button>
+
+                {!pendingWebShare.canShareFiles && pendingWebShare.isRawOriginal && (
+                  <button
+                    type="button"
+                    disabled={isTriggeringPendingShare}
+                    onClick={() => {
+                      const rawPhoto = pendingWebShare.sourcePhoto;
+                      setPendingWebShare(null);
+                      void executeShareFile(rawPhoto, true);
+                    }}
+                    className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-zinc-800 bg-zinc-900/70 text-zinc-200 font-medium text-xs hover:bg-zinc-900 hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Share2 className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>{t('Sdílet JPG náhled', 'Share JPG preview')}</span>
+                  </button>
+                )}
+
+                {!pendingWebShare.canShareFiles &&
+                  pendingWebShare.isRawOriginal &&
+                  canShareLink && (
+                    <button
+                      type="button"
+                      disabled={isTriggeringPendingShare}
+                      onClick={async () => {
+                        const rawPhoto = pendingWebShare.sourcePhoto;
+                        const linkPromise = tryWebShareDriveLink(rawPhoto);
+                        setIsTriggeringPendingShare(true);
+                        try {
+                          const res = await linkPromise;
+                          if (res === 'shared' || res === 'cancelled') {
+                            setPendingWebShare(null);
+                          }
+                        } finally {
+                          setIsTriggeringPendingShare(false);
+                        }
+                      }}
+                      className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-zinc-800 bg-zinc-900/70 text-zinc-300 font-medium text-xs hover:bg-zinc-900 hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Share2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        {t('Sdílet odkaz na Google Disk', 'Share Google Drive link')}
+                      </span>
+                    </button>
+                  )}
               </div>
             </div>
           </div>

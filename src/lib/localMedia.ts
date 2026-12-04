@@ -86,6 +86,10 @@ export interface NativePhotoExifHints {
   orientation?: number;
 }
 
+export interface NativeSharePhotoProgress {
+  progress: number;
+}
+
 export interface NativeSharePhotoOptions {
   uri?: string | null;
   driveFileId?: string | null;
@@ -251,6 +255,9 @@ export interface FrameCullNativeBridge {
   }>;
   onApkDownloadProgress?(
     listener: (progress: NativeApkDownloadProgress) => void
+  ): Promise<() => void>;
+  onSharePhotoProgress?(
+    listener: (progress: NativeSharePhotoProgress) => void
   ): Promise<() => void>;
 }
 
@@ -1037,16 +1044,12 @@ export async function exportPickedLocalPhotos(
   ) {
     try {
       await navigator.share({
-        title: tr(
-          `Selectra — Vybrané snímky (${actualFiles.length})`,
-          `Selectra — Picked photos (${actualFiles.length})`
-        ),
         files: actualFiles,
       });
       onProgress?.(actualFiles.length, actualFiles.length);
       return { method: 'share', count: actualFiles.length };
     } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if ((err as { name?: string })?.name === 'AbortError') {
         return { method: 'share', count: 0 };
       }
     }

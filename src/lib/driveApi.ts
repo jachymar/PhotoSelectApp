@@ -537,7 +537,9 @@ export async function fetchDriveFileBytes(
   token: string,
   fileId: string,
   range?: { start: number; end: number },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (loadedBytes: number, totalBytes: number) => void,
+  expectedTotalBytes?: number
 ): Promise<ArrayBuffer> {
   const headers: Record<string, string> = {};
   if (range) {
@@ -559,7 +561,52 @@ export async function fetchDriveFileBytes(
     );
   }
 
-  return await res.arrayBuffer();
+  if (onProgress && res.body && typeof res.body.getReader === 'function') {
+    const contentLengthHeader = Number(res.headers.get('content-length') || 0);
+    const totalBytes =
+      Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
+        ? contentLengthHeader
+        : expectedTotalBytes && expectedTotalBytes > 0
+          ? expectedTotalBytes
+          : 0;
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loadedBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          loadedBytes += value.byteLength;
+          onProgress(loadedBytes, totalBytes);
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore reader lock cleanup errors
+      }
+    }
+
+    const merged = new Uint8Array(loadedBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    onProgress(loadedBytes, Math.max(totalBytes, loadedBytes));
+    return merged.buffer;
+  }
+
+  const buffer = await res.arrayBuffer();
+  if (onProgress) {
+    onProgress(buffer.byteLength, buffer.byteLength);
+  }
+  return buffer;
 }
 
 export const LIKED_SUBFOLDER_NAME = 'Liked';

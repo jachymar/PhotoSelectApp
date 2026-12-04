@@ -47,16 +47,27 @@ const STANDARD_IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
 
 function resolveMimeTypeForShare(file: DrivePhotoFile): string {
   const ext = (file.fileExtension || getExtension(file.name)).toLowerCase();
-  if (file.mimeType && file.mimeType.trim().length > 0) {
-    return file.mimeType.trim();
-  }
   if (!file.isRaw && STANDARD_IMAGE_MIME_BY_EXTENSION[ext]) {
     return STANDARD_IMAGE_MIME_BY_EXTENSION[ext];
   }
   if (file.isRaw && RAW_MIME_BY_EXTENSION[ext]) {
     return RAW_MIME_BY_EXTENSION[ext];
   }
+  if (file.mimeType && file.mimeType.trim().length > 0) {
+    return file.mimeType.trim();
+  }
   return file.isRaw ? 'application/octet-stream' : 'image/jpeg';
+}
+
+function clampProgress(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function getErrorName(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const name = (err as { name?: unknown }).name;
+  return typeof name === 'string' ? name : '';
 }
 
 export async function prepareWebPhotoFileForShare(params: {
@@ -64,8 +75,14 @@ export async function prepareWebPhotoFileForShare(params: {
   convertRawToJpg: boolean;
   accessToken?: string | null;
   signal?: AbortSignal;
+  onProgress?: (progress: number) => void;
 }): Promise<File> {
-  const { file, convertRawToJpg, accessToken, signal } = params;
+  const { file, convertRawToJpg, accessToken, signal, onProgress } = params;
+  const emit = (p: number) => {
+    onProgress?.(clampProgress(p));
+  };
+
+  emit(0.06);
 
   if (convertRawToJpg && file.isRaw) {
     let previewBlob: Blob | null = null;
@@ -73,9 +90,11 @@ export async function prepareWebPhotoFileForShare(params: {
     const fullCached = await getCachedDetailPreview(`${file.id}:full`);
     if (fullCached?.blob && fullCached.blob.size > 0) {
       previewBlob = fullCached.blob;
+      emit(0.85);
     }
 
     if (!previewBlob) {
+      emit(0.18);
       const extracted = await extractRawEmbeddedPreviewBlob(
         accessToken,
         file,
@@ -83,10 +102,12 @@ export async function prepareWebPhotoFileForShare(params: {
       );
       if (extracted?.blob && extracted.blob.size > 0) {
         previewBlob = extracted.blob;
+        emit(0.88);
       }
     }
 
     if (!previewBlob) {
+      emit(0.9);
       const autoCached = await getCachedDetailPreview(`${file.id}:auto`);
       if (autoCached?.blob && autoCached.blob.size > 0) {
         previewBlob = autoCached.blob;
@@ -103,29 +124,49 @@ export async function prepareWebPhotoFileForShare(params: {
     }
 
     const jpgFileName = `${getFileStem(file.name)}.jpg`;
-    return new File([previewBlob], jpgFileName, {
+    const jpgFile = new File([previewBlob], jpgFileName, {
       type: 'image/jpeg',
       lastModified: Date.now(),
     });
+    emit(1);
+    return jpgFile;
   }
+
+  const resolvedMime = resolveMimeTypeForShare(file);
 
   // Original JPG or original RAW: reuse browser File directly when available
   if (file.localFile) {
-    return file.localFile;
+    emit(0.5);
+    const localFile = file.localFile;
+    // Local RAW files selected via <input type="file"> or FS Access often have empty MIME type (""),
+    // which causes iOS/iPadOS Safari share sheet to fail UTI detection. Wrap with the proper RAW MIME.
+    const prepared =
+      (!localFile.type || localFile.type === 'application/octet-stream') &&
+      resolvedMime &&
+      resolvedMime !== localFile.type
+        ? new File([localFile], file.name || localFile.name, {
+            type: resolvedMime,
+            lastModified: localFile.lastModified || Date.now(),
+          })
+        : localFile;
+    emit(1);
+    return prepared;
   }
 
-  const mimeType = resolveMimeTypeForShare(file);
-
   if (file.sourceKind && file.sourceKind !== 'drive') {
+    emit(0.2);
     const bytes = await withTimeout(
       readLocalFileBytes(file, undefined, signal),
       FULL_SHARE_DOWNLOAD_TIMEOUT_MS,
       tr(`Načítání ${file.name}`, `Reading ${file.name}`)
     );
-    return new File([bytes], file.name, {
-      type: mimeType,
+    emit(0.92);
+    const ready = new File([bytes], file.name, {
+      type: resolvedMime,
       lastModified: Date.now(),
     });
+    emit(1);
+    return ready;
   }
 
   if (!accessToken) {
@@ -138,21 +179,44 @@ export async function prepareWebPhotoFileForShare(params: {
   }
 
   const bytes = await withTimeout(
-    fetchDriveFileBytes(accessToken, file.id, undefined, signal),
+    fetchDriveFileBytes(
+      accessToken,
+      file.id,
+      undefined,
+      signal,
+      (loadedBytes, totalBytes) => {
+        if (totalBytes > 0) {
+          emit(0.08 + 0.87 * Math.min(1, loadedBytes / totalBytes));
+        } else if (loadedBytes > 0) {
+          // Smooth asymptotic progress when Content-Length is unavailable
+          const approx = 1 - Math.exp(-loadedBytes / (18 * 1024 * 1024));
+          emit(0.08 + 0.8 * approx);
+        }
+      },
+      file.sizeBytes > 0 ? file.sizeBytes : undefined
+    ),
     FULL_SHARE_DOWNLOAD_TIMEOUT_MS,
     tr(`Stahování ${file.name}`, `Downloading ${file.name}`)
   );
 
-  return new File([bytes], file.name, {
-    type: mimeType,
+  emit(0.96);
+  const ready = new File([bytes], file.name, {
+    type: resolvedMime,
     lastModified: Date.now(),
   });
+  emit(1);
+  return ready;
 }
 
 export type WebShareAttemptResult =
   | { status: 'shared' }
   | { status: 'cancelled' }
-  | { status: 'needs-gesture'; file: File; canShareFiles: true }
+  | {
+      status: 'needs-gesture';
+      file: File;
+      candidates: File[];
+      canShareFiles: true;
+    }
   | { status: 'unsupported'; file: File; canShareFiles: false };
 
 function safeCanShareFiles(
@@ -169,38 +233,78 @@ function safeCanShareFiles(
   }
 }
 
-function resolveShareableFileCandidate(
-  nav: Navigator & { canShare?: (data: ShareData) => boolean },
-  file: File
-): File | null {
-  if (typeof nav.canShare !== 'function') {
-    // Some older Safari versions expose navigator.share without canShare; let share attempt decide
-    return file;
+function buildShareFileCandidates(file: File): File[] {
+  const ext = getExtension(file.name).toLowerCase();
+  const isRawExt = Boolean(RAW_MIME_BY_EXTENSION[ext]);
+  const standardMime = STANDARD_IMAGE_MIME_BY_EXTENSION[ext];
+  const vendorRawMime = RAW_MIME_BY_EXTENSION[ext];
+
+  const desiredTypes: string[] = [];
+  const pushType = (mime: string | undefined | null) => {
+    if (mime === undefined || mime === null) return;
+    if (!desiredTypes.includes(mime)) {
+      desiredTypes.push(mime);
+    }
+  };
+
+  if (isRawExt) {
+    // Prefer vendor RAW MIME (maps cleanly to Apple UTType on iOS/iPadOS), then original type,
+    // then standard image/tiff (TIFF-based RAW container), then generic binary / empty MIME.
+    pushType(vendorRawMime);
+    if (file.type) pushType(file.type);
+    pushType('image/tiff');
+    pushType('image/x-adobe-dng');
+    pushType('application/octet-stream');
+    pushType('');
+  } else {
+    if (file.type) pushType(file.type);
+    if (standardMime) pushType(standardMime);
+    pushType('image/jpeg');
   }
 
-  if (safeCanShareFiles(nav, [file])) {
-    return file;
-  }
-
-  // Safari sometimes rejects vendor-specific RAW MIME types in canShare(),
-  // while accepting generic binary or empty MIME with the original filename extension.
-  const fallbackTypes = ['application/octet-stream', ''];
-  for (const fallbackType of fallbackTypes) {
-    if (file.type === fallbackType) continue;
-    const altFile = new File([file], file.name, {
-      type: fallbackType,
-      lastModified: file.lastModified,
-    });
-    if (safeCanShareFiles(nav, [altFile])) {
-      return altFile;
+  const candidates: File[] = [];
+  for (const mime of desiredTypes) {
+    if (mime === file.type) {
+      candidates.push(file);
+    } else {
+      candidates.push(
+        new File([file], file.name, {
+          type: mime,
+          lastModified: file.lastModified,
+        })
+      );
     }
   }
+  return candidates;
+}
 
-  return null;
+export function resolveShareableFileCandidates(file: File): File[] {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return [];
+  }
+
+  const nav = navigator as Navigator & {
+    canShare?: (data: ShareData) => boolean;
+  };
+  const allCandidates = buildShareFileCandidates(file);
+
+  if (typeof nav.canShare !== 'function') {
+    // Older Safari versions expose navigator.share without canShare; let share attempt decide
+    return allCandidates;
+  }
+
+  const accepted = allCandidates.filter((candidate) =>
+    safeCanShareFiles(nav, [candidate])
+  );
+  return accepted;
 }
 
 export async function tryWebShareFile(
-  file: File
+  file: File,
+  options?: {
+    fromDirectUserGesture?: boolean;
+    precomputedCandidates?: File[];
+  }
 ): Promise<WebShareAttemptResult> {
   if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
     return { status: 'unsupported', file, canShareFiles: false };
@@ -210,25 +314,71 @@ export async function tryWebShareFile(
     canShare?: (data: ShareData) => boolean;
   };
 
-  const candidate = resolveShareableFileCandidate(nav, file);
-  if (!candidate) {
+  const candidates =
+    options?.precomputedCandidates && options.precomputedCandidates.length > 0
+      ? options.precomputedCandidates
+      : resolveShareableFileCandidates(file);
+
+  if (candidates.length === 0) {
     return { status: 'unsupported', file, canShareFiles: false };
   }
 
+  const fromDirectGesture = Boolean(options?.fromDirectUserGesture);
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    try {
+      // IMPORTANT: Pass ONLY `{ files }` without `title` or `text`.
+      // On iOS/iPadOS Safari PWA, combining `title` with `files` frequently breaks RAW/file sharing.
+      await nav.share({
+        files: [candidate],
+      });
+      return { status: 'shared' };
+    } catch (err: unknown) {
+      const errName = getErrorName(err);
+      if (errName === 'AbortError') {
+        return { status: 'cancelled' };
+      }
+      if (errName === 'NotAllowedError') {
+        if (!fromDirectGesture) {
+          // Download/conversion likely exceeded transient user activation window — prompt a single tap.
+          return {
+            status: 'needs-gesture',
+            file: candidate,
+            candidates: candidates.slice(i),
+            canShareFiles: true,
+          };
+        }
+        // Inside a direct click handler, NotAllowedError may mean this MIME candidate was rejected;
+        // try remaining candidates before reporting unsupported.
+        continue;
+      }
+      // TypeError / DataError / InvalidStateError on a specific MIME candidate: try next fallback MIME
+      continue;
+    }
+  }
+
+  return { status: 'unsupported', file, canShareFiles: false };
+}
+
+export async function tryWebShareDriveLink(
+  file: DrivePhotoFile
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  const url = `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/view`;
   try {
-    await nav.share({
-      files: [candidate],
-      title: candidate.name,
+    await navigator.share({
+      title: file.name,
+      url,
     });
-    return { status: 'shared' };
+    return 'shared';
   } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      return { status: 'cancelled' };
+    if (getErrorName(err) === 'AbortError') {
+      return 'cancelled';
     }
-    if (err instanceof DOMException && err.name === 'NotAllowedError') {
-      return { status: 'needs-gesture', file: candidate, canShareFiles: true };
-    }
-    return { status: 'unsupported', file, canShareFiles: false };
+    return 'unsupported';
   }
 }
 

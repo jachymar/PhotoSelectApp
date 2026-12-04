@@ -16,6 +16,7 @@ import type {
   NativePhotoEditorApp,
   NativePickResult,
   NativeSharePhotoOptions,
+  NativeSharePhotoProgress,
 } from './localMedia';
 
 interface SelectraNativePluginContract {
@@ -125,6 +126,10 @@ interface SelectraNativePluginContract {
   addListener(
     eventName: 'apkDownloadProgress',
     listenerFunc: (progress: NativeApkDownloadProgress) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'sharePhotoProgress',
+    listenerFunc: (progress: NativeSharePhotoProgress) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -442,6 +447,16 @@ export function initAndroidNativeBridge(): void {
     async onApkDownloadProgress(listener) {
       const handle = await SelectraNative.addListener(
         'apkDownloadProgress',
+        listener
+      );
+      return () => {
+        void handle.remove();
+      };
+    },
+
+    async onSharePhotoProgress(listener) {
+      const handle = await SelectraNative.addListener(
+        'sharePhotoProgress',
         listener
       );
       return () => {
