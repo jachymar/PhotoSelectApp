@@ -4138,7 +4138,15 @@ public class SelectraNativePlugin extends Plugin {
                     return;
                 }
 
-                File readyFile = preparePhotoFileInShareCache(uriStr, driveFileId, accessToken, fileName);
+                emitSharePhotoProgress(0.06);
+                File readyFile = preparePhotoFileInShareCache(
+                    uriStr,
+                    driveFileId,
+                    accessToken,
+                    fileName,
+                    fraction -> emitSharePhotoProgress(0.06 + (0.94 - 0.06) * fraction)
+                );
+                emitSharePhotoProgress(1.0);
                 final boolean isRaw = isRawFileName(readyFile.getName());
                 final String exactMime = guessShareMimeType(readyFile.getName(), explicitMime);
 

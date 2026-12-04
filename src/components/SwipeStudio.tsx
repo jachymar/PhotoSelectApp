@@ -524,8 +524,12 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     setShareProgress(0);
   }, []);
 
-  const updateShareProgress = useCallback((value: number) => {
+  const updateShareProgress = useCallback((value: number, fromNative = false) => {
     if (!Number.isFinite(value)) return;
+    if (fromNative && value > 0.08 && shareProgressTimerRef.current !== null) {
+      window.clearInterval(shareProgressTimerRef.current);
+      shareProgressTimerRef.current = null;
+    }
     const clamped = Math.max(0.08, Math.min(1, value));
     setShareProgress((prev) => (clamped > prev ? clamped : prev));
   }, []);
@@ -539,9 +543,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     shareProgressTimerRef.current = window.setInterval(() => {
       setShareProgress((prev) => {
         if (prev >= 0.9) return prev;
-        return prev + (0.9 - prev) * 0.075;
+        return prev + (0.9 - prev) * 0.04;
       });
-    }, 140);
+    }, 180);
   }, []);
 
   const showPhotoActionNotice = useCallback(
@@ -6397,7 +6401,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           try {
             const unsub = await window.FrameCullNative.onSharePhotoProgress(
               ({ progress }) => {
-                updateShareProgress(progress);
+                updateShareProgress(progress, true);
               }
             );
             shareProgressNativeUnsubRef.current = unsub;
@@ -6514,6 +6518,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const launchFileInEditor = useCallback(
     async (file: DrivePhotoFile, editor: PreferredPhotoEditor) => {
       if (photoActionBusy) return;
+      setPhotoActionNotice(null);
       if (!window.FrameCullNative?.openPhotoInEditor) {
         showPhotoActionNotice(
           t(
@@ -6525,15 +6530,20 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         return;
       }
       setPhotoActionBusy('edit');
+      startShareProgressTracking();
+      if (window.FrameCullNative.onSharePhotoProgress) {
+        try {
+          const unsub = await window.FrameCullNative.onSharePhotoProgress(
+            ({ progress }) => {
+              updateShareProgress(progress, true);
+            }
+          );
+          shareProgressNativeUnsubRef.current = unsub;
+        } catch {
+          // Fall back to smooth timer progress on older native builds
+        }
+      }
       const isDriveFile = !file.sourceKind || file.sourceKind === 'drive';
-      showPhotoActionNotice(
-        t(
-          `Otevírám ${file.isRaw ? 'RAW' : 'JPG'} v aplikaci ${editor.label}…`,
-          `Opening ${file.isRaw ? 'RAW' : 'JPG'} in ${editor.label}…`
-        ),
-        'info',
-        0
-      );
       try {
         await window.FrameCullNative.openPhotoInEditor({
           packageName: editor.packageName,
@@ -6543,7 +6553,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           fileName: file.name,
           mimeType: file.mimeType || null,
         });
-        setPhotoActionNotice(null);
+        updateShareProgress(1, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (
@@ -6570,10 +6580,19 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           );
         }
       } finally {
+        stopShareProgressTracking();
         setPhotoActionBusy(null);
       }
     },
-    [photoActionBusy, accessToken, showPhotoActionNotice, t]
+    [
+      photoActionBusy,
+      accessToken,
+      showPhotoActionNotice,
+      startShareProgressTracking,
+      updateShareProgress,
+      stopShareProgressTracking,
+      t,
+    ]
   );
 
   const getEditTargetFileForShot = useCallback(
@@ -6911,6 +6930,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 handleEditCurrentPhoto(false);
               }}
               onPointerDown={() => {
+                if (photoActionBusy !== null) return;
                 pencilLongPressTriggeredRef.current = false;
                 if (pencilLongPressTimerRef.current !== null) {
                   window.clearTimeout(pencilLongPressTimerRef.current);
@@ -6935,6 +6955,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
+                if (photoActionBusy !== null) return;
                 handleEditCurrentPhoto(true);
               }}
               disabled={photoActionBusy !== null}
@@ -6949,12 +6970,64 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       'Edit photo (choose default editor)'
                     )
               }
-              aria-label={t('Upravit fotografii', 'Edit photo')}
-              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-amber-300 hover:border-amber-500/50 transition-colors cursor-pointer disabled:opacity-50"
+              aria-label={
+                photoActionBusy === 'edit'
+                  ? t(
+                      `Připravuji úpravu (${Math.round(shareProgress * 100)} %)`,
+                      `Preparing editor (${Math.round(shareProgress * 100)}%)`
+                    )
+                  : preferredEditor
+                    ? t(
+                        `Upravit v ${preferredEditor.label}`,
+                        `Edit in ${preferredEditor.label}`
+                      )
+                    : t('Upravit fotografii', 'Edit photo')
+              }
+              className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors ${
+                photoActionBusy === 'edit'
+                  ? 'border-amber-500/50 bg-amber-500/12 text-amber-400 cursor-wait'
+                  : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:text-amber-300 hover:border-amber-500/50 cursor-pointer disabled:opacity-50'
+              }`}
             >
-              {photoActionBusy === 'edit' ? (
-                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-              ) : (
+              {photoActionBusy === 'edit' ? (() => {
+                const radius = 9;
+                const circumference = 2 * Math.PI * radius;
+                const clamped = Math.max(0.08, Math.min(1, shareProgress));
+                const dashOffset = circumference * (1 - clamped);
+                return (
+                  <svg
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(clamped * 100)}
+                    viewBox="0 0 24 24"
+                    className="w-[18px] h-[18px] shrink-0"
+                  >
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r={radius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.6"
+                      className="text-zinc-700/80"
+                    />
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r={radius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.6"
+                      strokeLinecap="round"
+                      strokeDasharray={circumference}
+                      strokeDashoffset={dashOffset}
+                      transform="rotate(-90 12 12)"
+                      className="text-amber-400 transition-[stroke-dashoffset] duration-150 ease-out"
+                    />
+                  </svg>
+                );
+              })() : (
                 <Pencil className="w-4 h-4" />
               )}
             </button>

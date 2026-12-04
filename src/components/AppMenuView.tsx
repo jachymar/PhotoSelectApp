@@ -12,7 +12,6 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
-  Settings2,
   Trash2,
   UserCheck,
   Vibrate,
@@ -49,13 +48,8 @@ import {
   completePendingApkInstall,
   formatApkSizeMb,
   formatCzechReleaseDate,
-  getBakedGitHubRepo,
-  getConfiguredGitHubRepo,
   getInstalledVersionInfo,
-  getSavedGitHubToken,
   openReleaseUrlExternally,
-  saveCustomGitHubRepo,
-  saveGitHubToken,
   startUpdateDownloadAndInstall,
 } from '../lib/appUpdater';
 import { APP_VERSION } from '../lib/version';
@@ -139,15 +133,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [needsInstallPermission, setNeedsInstallPermission] = useState(false);
   const [installNotice, setInstallNotice] = useState<string | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
-
-  const [showRepoSettings, setShowRepoSettings] = useState(false);
-  const [repoInput, setRepoInput] = useState<string>(() =>
-    getConfiguredGitHubRepo()
-  );
-  const [tokenInput, setTokenInput] = useState<string>(() =>
-    getSavedGitHubToken()
-  );
-  const bakedRepo = getBakedGitHubRepo();
 
   const [cacheStats, setCacheStats] = useState<CacheStorageStats | null>(null);
   const [isLoadingCacheStats, setIsLoadingCacheStats] = useState(true);
@@ -331,6 +316,26 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     }
   }, [initialUpdateCheck]);
 
+  useEffect(() => {
+    if (initialUpdateCheck !== null) return;
+    let active = true;
+    setIsCheckingUpdate(true);
+    void checkForAppUpdate()
+      .then((res) => {
+        if (!active) return;
+        setUpdateCheck(res);
+        onUpdateCheckChange?.(res);
+      })
+      .finally(() => {
+        if (active) {
+          setIsCheckingUpdate(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [initialUpdateCheck, onUpdateCheckChange]);
+
   const handleCheckUpdates = async () => {
     setIsCheckingUpdate(true);
     setInstallError(null);
@@ -339,24 +344,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       const res = await checkForAppUpdate();
       setUpdateCheck(res);
       onUpdateCheckChange?.(res);
-      if (
-        res.status === 'repo_not_configured' ||
-        res.status === 'private_or_no_release'
-      ) {
-        setShowRepoSettings(true);
-      }
     } finally {
       setIsCheckingUpdate(false);
     }
-  };
-
-  const handleSaveSourceSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized = saveCustomGitHubRepo(repoInput);
-    setRepoInput(normalized || bakedRepo);
-    saveGitHubToken(tokenInput);
-    setShowRepoSettings(false);
-    await handleCheckUpdates();
   };
 
   const handleDownloadAndInstall = async () => {
@@ -511,8 +501,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     }
   };
 
-  const activeRepo = getConfiguredGitHubRepo();
-
   return (
     <main className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:pb-12 space-y-6">
       <div className="pb-5 border-b border-zinc-800/80">
@@ -583,47 +571,26 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         </div>
       </section>
 
-      {/* 1. In-App APK Updates (GitHub Releases) */}
+      {/* 1. In-App APK Updates */}
       <section
         aria-label={t('Aktualizace aplikace', 'App updates')}
         className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
       >
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <h2 className="font-display text-lg font-semibold text-zinc-100">
-              {t('Aktualizace aplikace', 'App updates')}
-            </h2>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 tabular-nums">
-              <span>
-                {t('Nainstalováno', 'Installed')} {installedLabel}
-              </span>
-              {installedCode !== null && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>Build {installedCode}</span>
-                </>
-              )}
-              {activeRepo && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate max-w-[220px]">{activeRepo}</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowRepoSettings((prev) => !prev)}
-            aria-expanded={showRepoSettings}
-            aria-label={t(
-              'Nastavení zdroje aktualizací na GitHubu',
-              'GitHub update source settings'
+        <div className="space-y-1 min-w-0">
+          <h2 className="font-display text-lg font-semibold text-zinc-100">
+            {t('Aktualizace aplikace', 'App updates')}
+          </h2>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 tabular-nums">
+            <span>
+              {t('Nainstalováno', 'Installed')} {installedLabel}
+            </span>
+            {installedCode !== null && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Build {installedCode}</span>
+              </>
             )}
-            className="min-h-[44px] min-w-[44px] rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
-          >
-            <Settings2 className="w-4 h-4" aria-hidden="true" />
-          </button>
+          </div>
         </div>
 
         {updateCheck?.status === 'update_available' && (
@@ -668,36 +635,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </p>
         )}
 
-        {updateCheck?.status === 'repo_not_configured' && (
+        {updateCheck?.status === 'no_release' && (
           <p className="text-xs text-zinc-400 leading-relaxed">
-            {isEn ? (
-              <>
-                Enter your GitHub repository as{' '}
-                <span className="text-zinc-200 font-mono">owner/repo</span>.
-                Builds created via GitHub Actions fill this automatically.
-              </>
-            ) : (
-              <>
-                Zadejte název svého GitHub repozitáře ve tvaru{' '}
-                <span className="text-zinc-200 font-mono">
-                  uzivatel/repozitar
-                </span>
-                . U balíčků sestavených přes GitHub Actions se vyplní
-                automaticky.
-              </>
+            {t(
+              'Zatím není k dispozici žádné publikované vydání aktualizace.',
+              'No published update is available yet.'
             )}
-          </p>
-        )}
-
-        {updateCheck?.status === 'private_or_no_release' && (
-          <p className="text-xs text-amber-300/90 leading-relaxed">
-            {updateCheck.hasToken
-              ? isEn
-                ? `No published release was found in ${updateCheck.repo} yet (or the token lacks Contents: Read-only permission).`
-                : `V repozitáři ${updateCheck.repo} zatím nebyl nalezen publikovaný Release (nebo token nemá oprávnění Contents: Read-only).`
-              : isEn
-                ? `Repository ${updateCheck.repo} is either private or has no GitHub Release yet. For a private repo, enter a read-only GitHub Token below (Contents: Read-only).`
-                : `Repozitář ${updateCheck.repo} je buď soukromý, nebo v něm zatím neproběhl nový build s GitHub Release. U soukromého repozitáře vložte níže čtecí GitHub Token (Contents: Read-only).`}
           </p>
         )}
 
@@ -789,10 +732,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               />
               <span>
                 {isCheckingUpdate
-                  ? t(
-                      'Kontroluji GitHub Releases…',
-                      'Checking GitHub Releases…'
-                    )
+                  ? t('Kontroluji aktualizace…', 'Checking for updates…')
                   : t('Zkontrolovat aktualizace', 'Check for updates')}
               </span>
             </button>
@@ -823,78 +763,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           )}
         </div>
 
-        {showRepoSettings && (
-          <form
-            onSubmit={(e) => void handleSaveSourceSettings(e)}
-            className="pt-4 border-t border-zinc-800/80 space-y-3"
-          >
-            <div className="space-y-1.5">
-              <label
-                htmlFor="selectra-gh-repo"
-                className="block text-xs font-medium text-zinc-300"
-              >
-                {t(
-                  'GitHub repozitář pro aktualizace (vlastník/název)',
-                  'GitHub repository for updates (owner/name)'
-                )}
-              </label>
-              <input
-                id="selectra-gh-repo"
-                type="text"
-                value={repoInput}
-                onChange={(e) => setRepoInput(e.target.value)}
-                placeholder={bakedRepo || t('např. jachym/selectra', 'e.g. owner/selectra')}
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="selectra-gh-token"
-                className="block text-xs font-medium text-zinc-300"
-              >
-                {t(
-                  'Čtecí GitHub Token (pouze pokud máte repozitář Private)',
-                  'Read-only GitHub Token (only for Private repositories)'
-                )}
-              </label>
-              <input
-                id="selectra-gh-token"
-                type="password"
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                placeholder={t(
-                  'Volitelné — github_pat_... (Contents: Read-only)',
-                  'Optional — github_pat_... (Contents: Read-only)'
-                )}
-                autoComplete="off"
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
-              />
-              <p className="text-[11px] text-zinc-500 leading-relaxed">
-                {t(
-                  'U veřejného (Public) repozitáře nechte pole tokenu prázdné.',
-                  'Leave the token field empty for Public repositories.'
-                )}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2.5 pt-1">
-              <button
-                type="submit"
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {t('Uložit a zkontrolovat', 'Save & check')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowRepoSettings(false)}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-xs font-medium hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {t('Zavřít', 'Close')}
-              </button>
-            </div>
-          </form>
-        )}
       </section>
 
       {/* 2. Google Account & Remembered Login */}

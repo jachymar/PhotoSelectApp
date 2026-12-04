@@ -6,8 +6,7 @@ import type {
   NativeAppBuildInfo,
 } from './localMedia';
 
-const STORAGE_REPO_KEY = 'selectra_update_repo_v1';
-const STORAGE_TOKEN_KEY = 'selectra_update_gh_token_v1';
+const DEFAULT_UPDATE_REPO = 'jachymar/PhotoSelectApp';
 
 interface GitHubReleaseAsset {
   id: number;
@@ -56,32 +55,23 @@ export type UpdateCheckResult =
       status: 'update_available';
       installed: InstalledVersionInfo;
       release: ReleaseUpdateInfo;
-      repo: string;
     }
   | {
       status: 'up_to_date';
       installed: InstalledVersionInfo;
       latestTag: string;
-      repo: string;
     }
   | {
-      status: 'repo_not_configured';
+      status: 'no_release';
       installed: InstalledVersionInfo;
-    }
-  | {
-      status: 'private_or_no_release';
-      installed: InstalledVersionInfo;
-      repo: string;
-      hasToken: boolean;
     }
   | {
       status: 'error';
       installed: InstalledVersionInfo;
-      repo: string;
       message: string;
     };
 
-export function normalizeGitHubRepoSlug(input: string): string {
+function normalizeUpdateRepoSlug(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return '';
   const withoutProtocol = trimmed
@@ -95,60 +85,12 @@ export function normalizeGitHubRepoSlug(input: string): string {
   return '';
 }
 
-export function getBakedGitHubRepo(): string {
-  const raw = (
+function getUpdateSourceRepo(): string {
+  const envRaw = (
     import.meta as unknown as { env?: Record<string, string | undefined> }
   ).env?.VITE_GITHUB_REPO;
-  return raw ? normalizeGitHubRepoSlug(raw) : '';
-}
-
-export function getConfiguredGitHubRepo(): string {
-  try {
-    const custom = window.localStorage.getItem(STORAGE_REPO_KEY);
-    if (custom && custom.trim()) {
-      const normalized = normalizeGitHubRepoSlug(custom);
-      if (normalized) return normalized;
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return getBakedGitHubRepo();
-}
-
-export function saveCustomGitHubRepo(repoInput: string): string {
-  const normalized = normalizeGitHubRepoSlug(repoInput);
-  try {
-    if (normalized) {
-      window.localStorage.setItem(STORAGE_REPO_KEY, normalized);
-    } else {
-      window.localStorage.removeItem(STORAGE_REPO_KEY);
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return normalized;
-}
-
-export function getSavedGitHubToken(): string {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_TOKEN_KEY);
-    return raw && raw.trim() ? raw.trim() : '';
-  } catch {
-    return '';
-  }
-}
-
-export function saveGitHubToken(token: string): void {
-  try {
-    const trimmed = token.trim();
-    if (trimmed) {
-      window.localStorage.setItem(STORAGE_TOKEN_KEY, trimmed);
-    } else {
-      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
-    }
-  } catch {
-    // Ignore storage errors
-  }
+  const normalizedEnv = envRaw ? normalizeUpdateRepoSlug(envRaw) : '';
+  return normalizedEnv || DEFAULT_UPDATE_REPO;
 }
 
 function parseVersionSegments(versionStr: string): number[] {
@@ -222,39 +164,24 @@ export async function getInstalledVersionInfo(): Promise<InstalledVersionInfo> {
 
 export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
   const installed = await getInstalledVersionInfo();
-  const repo = getConfiguredGitHubRepo();
-
-  if (!repo) {
-    return {
-      status: 'repo_not_configured',
-      installed,
-    };
-  }
-
-  const token = getSavedGitHubToken();
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-  };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  const repo = getUpdateSourceRepo();
 
   try {
     const response = await fetch(
       `https://api.github.com/repos/${repo}/releases/latest`,
       {
         method: 'GET',
-        headers,
+        headers: {
+          Accept: 'application/vnd.github+json',
+        },
         cache: 'no-store',
       }
     );
 
-    if (response.status === 404 || response.status === 401) {
+    if (response.status === 404) {
       return {
-        status: 'private_or_no_release',
+        status: 'no_release',
         installed,
-        repo,
-        hasToken: Boolean(token),
       };
     }
 
@@ -262,10 +189,9 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
       return {
         status: 'error',
         installed,
-        repo,
         message: tr(
-          `GitHub API vrátilo stav ${response.status}. Zkuste to za chvíli znovu.`,
-          `GitHub API returned status ${response.status}. Please try again shortly.`
+          `Nepodařilo se ověřit aktualizace (stav ${response.status}). Zkuste to za chvíli znovu.`,
+          `Could not check for updates (status ${response.status}). Please try again shortly.`
         ),
       };
     }
@@ -282,10 +208,9 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
       return {
         status: 'error',
         installed,
-        repo,
         message: tr(
-          'Nejnovější GitHub Release neobsahuje přiložený soubor Selectra.apk.',
-          'The latest GitHub Release does not include an attached Selectra.apk file.'
+          'Nejnovější vydání zatím neobsahuje instalační balíček Selectra.apk.',
+          'The latest release does not include the Selectra.apk installer yet.'
         ),
       };
     }
@@ -311,18 +236,17 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
         status: 'up_to_date',
         installed,
         latestTag: remoteTag,
-        repo,
       };
     }
 
     const cleanedNotes = (data.body || '')
       .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/^\s*versionCode[:\s`]*\d+\s*$/gim, '')
       .trim();
 
     return {
       status: 'update_available',
       installed,
-      repo,
       release: {
         tagName: remoteTag,
         releaseTitle: data.name || `Selectra ${remoteTag}`,
@@ -340,10 +264,9 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
     return {
       status: 'error',
       installed,
-      repo,
       message: tr(
-        'Nepodařilo se spojit se serverem GitHub. Zkontrolujte připojení k internetu.',
-        'Could not connect to GitHub. Check your internet connection.'
+        'Nepodařilo se zkontrolovat aktualizace. Zkontrolujte připojení k internetu.',
+        'Could not check for updates. Check your internet connection.'
       ),
     };
   }
@@ -353,7 +276,6 @@ export async function startUpdateDownloadAndInstall(
   release: ReleaseUpdateInfo,
   onProgress?: (progress: NativeApkDownloadProgress) => void
 ): Promise<NativeApkInstallResult | { status: 'opened_browser' }> {
-  const token = getSavedGitHubToken();
   const nativeDownload = window.FrameCullNative?.downloadAndInstallApk;
 
   if (nativeDownload) {
@@ -364,12 +286,9 @@ export async function startUpdateDownloadAndInstall(
       );
     }
     try {
-      const targetUrl = token
-        ? release.apiAssetUrl
-        : release.browserDownloadUrl;
       return await nativeDownload({
-        apkUrl: targetUrl,
-        githubToken: token || null,
+        apkUrl: release.browserDownloadUrl,
+        githubToken: null,
         versionTag: release.tagName,
       });
     } finally {

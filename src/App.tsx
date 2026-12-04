@@ -70,12 +70,7 @@ import {
   saveGlobalCalibrationPreference,
   testFirestoreConnection,
 } from './lib/cullPersistence';
-import { isCapacitorNativeApp } from './lib/androidNativeBridge';
-import {
-  UpdateCheckResult,
-  checkForAppUpdate,
-  getConfiguredGitHubRepo,
-} from './lib/appUpdater';
+import { UpdateCheckResult, checkForAppUpdate } from './lib/appUpdater';
 import { AppView, Header } from './components/Header';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PhoneStorageHub } from './components/PhoneStorageHub';
@@ -335,27 +330,44 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    let lastUpdateSyncAtMs = 0;
+    const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+
+    const runAutoUpdateSync = () => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (now - lastUpdateSyncAtMs < AUTO_SYNC_INTERVAL_MS) return;
+      lastUpdateSyncAtMs = now;
+      void checkForAppUpdate().then((res) => {
+        if (!cancelled) {
+          setLatestUpdateCheck(res);
+        }
+      });
+    };
+
     const sweepTimer = window.setTimeout(() => {
       if (!cancelled) {
         void runCacheExpirySweep();
       }
     }, 9500);
-    const updateTimer =
-      isCapacitorNativeApp() || getConfiguredGitHubRepo()
-        ? window.setTimeout(() => {
-            void checkForAppUpdate().then((res) => {
-              if (!cancelled) {
-                setLatestUpdateCheck(res);
-              }
-            });
-          }, 3200)
-        : null;
+
+    const updateTimer = window.setTimeout(() => {
+      runAutoUpdateSync();
+    }, 2500);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        runAutoUpdateSync();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       cancelled = true;
       window.clearTimeout(sweepTimer);
-      if (updateTimer !== null) {
-        window.clearTimeout(updateTimer);
-      }
+      window.clearTimeout(updateTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 
