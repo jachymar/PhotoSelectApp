@@ -80,6 +80,7 @@ const cleanMainActivityJava = `package com.selectra.app;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.Window;
+import android.webkit.WebSettings;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -91,6 +92,13 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(SelectraNativePlugin.class);
         super.onCreate(savedInstanceState);
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            WebSettings webSettings = getBridge().getWebView().getSettings();
+            webSettings.setSupportZoom(false);
+            webSettings.setBuiltInZoomControls(false);
+            webSettings.setDisplayZoomControls(false);
+        }
 
         Window window = getWindow();
         if (window != null) {

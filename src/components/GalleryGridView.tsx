@@ -936,7 +936,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="relative flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin"
+        className="relative flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y scrollbar-thin"
       >
         {seriesEnabled && onlySeriesFilter && seriesHeaders.length === 0 ? (
           <div className="h-full w-full flex flex-col items-center justify-center gap-3 px-6 text-center">
@@ -1151,7 +1151,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
                                 )}: ${shot.primary.name}`
                         }
                         aria-pressed={isEditingSeries ? isInActiveGroup : isActive}
-                        className={`relative h-full w-full overflow-hidden rounded-lg bg-zinc-900 touch-manipulation transition-transform duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                        className={`relative h-full w-full overflow-hidden rounded-lg bg-zinc-900 touch-pan-y transition-transform duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
                           isEditingSeries
                             ? isInActiveGroup
                               ? 'border-2 border-amber-400 opacity-100 shadow-[0_0_12px_rgba(245,158,11,0.28)]'

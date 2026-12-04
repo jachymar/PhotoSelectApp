@@ -10,6 +10,55 @@ import './index.css';
 
 initAndroidNativeBridge();
 
+// Block native full-page / viewport zooming across Android WebView, mobile browsers,
+// iOS Safari, and desktop browsers (while keeping in-app photo & gallery grid zoom working).
+const preventNativePageZoom = (event: Event) => {
+  event.preventDefault();
+};
+
+document.addEventListener(
+  'touchmove',
+  (event) => {
+    if (event.touches.length > 1) {
+      event.preventDefault();
+    }
+  },
+  { passive: false }
+);
+
+document.addEventListener('gesturestart', preventNativePageZoom, {
+  passive: false,
+});
+document.addEventListener('gesturechange', preventNativePageZoom, {
+  passive: false,
+});
+document.addEventListener('gestureend', preventNativePageZoom, {
+  passive: false,
+});
+
+window.addEventListener(
+  'wheel',
+  (event) => {
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+    }
+  },
+  { passive: false }
+);
+
+window.addEventListener('keydown', (event) => {
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    (event.key === '+' ||
+      event.key === '-' ||
+      event.key === '=' ||
+      event.key === '_' ||
+      event.key === '0')
+  ) {
+    event.preventDefault();
+  }
+});
+
 if (!isCapacitorNativeApp() && 'serviceWorker' in navigator) {
   if (import.meta.env.DEV) {
     void navigator.serviceWorker.getRegistrations().then((regs) => {
