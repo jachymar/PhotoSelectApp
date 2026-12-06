@@ -25,6 +25,7 @@ export interface FolderWorkflowActivity {
 export interface LocalFolderSessionRecord {
   folderId: string;
   folderName: string;
+  folderPath?: string;
   keepCount: number;
   trashCount: number;
   lastShotId?: string;
@@ -155,6 +156,7 @@ export async function loadAllLocalFolderSummaries(): Promise<
           map[rec.folderId] = {
             folderId: rec.folderId,
             folderName: rec.folderName || 'Lokální složka',
+            ...(rec.folderPath ? { folderPath: rec.folderPath } : {}),
             keepCount: Number(rec.keepCount) || 0,
             trashCount: Number(rec.trashCount) || 0,
             lastShotId: rec.lastShotId,
@@ -179,6 +181,7 @@ export async function loadAllLocalFolderSummaries(): Promise<
         map[rec.folderId] = {
           folderId: rec.folderId,
           folderName: rec.folderName || 'Lokální složka',
+          ...(rec.folderPath ? { folderPath: rec.folderPath } : {}),
           keepCount: Number(rec.keepCount) || 0,
           trashCount: Number(rec.trashCount) || 0,
           lastShotId: rec.lastShotId,
@@ -253,9 +256,10 @@ export async function loadLocalManualSeries(
 export async function saveLocalManualSeries(params: {
   folderId: string;
   folderName: string;
+  folderPath?: string;
   manualSeries: ManualLockedSeries[];
 }): Promise<void> {
-  const { folderId, folderName, manualSeries } = params;
+  const { folderId, folderName, folderPath, manualSeries } = params;
   const clean = normalizeManualSeriesList(manualSeries);
   try {
     if (clean.length === 0) {
@@ -272,6 +276,8 @@ export async function saveLocalManualSeries(params: {
 
   try {
     const existing = await loadLocalFolderSession(folderId);
+    const resolvedFolderPath =
+      (folderPath && folderPath.trim()) || existing.folderPath;
     const db = await openLocalDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -279,6 +285,7 @@ export async function saveLocalManualSeries(params: {
       const record: LocalFolderSessionRecord = {
         folderId,
         folderName: folderName || 'Složka',
+        ...(resolvedFolderPath ? { folderPath: resolvedFolderPath } : {}),
         keepCount: 0,
         trashCount: 0,
         ...(existing.lastShotId ? { lastShotId: existing.lastShotId } : {}),
@@ -305,6 +312,7 @@ export async function saveLocalManualSeries(params: {
 
 export async function loadLocalFolderSession(folderId: string): Promise<{
   entries: Record<string, PersistedDecisionEntry>;
+  folderPath?: string;
   manualSeries?: ManualLockedSeries[];
   lastShotId?: string;
   lastShotName?: string;
@@ -331,6 +339,7 @@ export async function loadLocalFolderSession(folderId: string): Promise<{
         const manualSeries = dbManual.length > 0 ? dbManual : lsManual;
         resolve({
           entries: normalizeEntriesMap(record?.entries),
+          ...(record?.folderPath ? { folderPath: record.folderPath } : {}),
           ...(manualSeries.length > 0 ? { manualSeries } : {}),
           lastShotId: record?.lastShotId,
           lastShotName: record?.lastShotName,
@@ -359,6 +368,7 @@ export async function loadLocalFolderSession(folderId: string): Promise<{
       const manualSeries = parsedManual.length > 0 ? parsedManual : lsManual;
       return {
         entries: normalizeEntriesMap(parsed.entries),
+        ...(parsed.folderPath ? { folderPath: parsed.folderPath } : {}),
         ...(manualSeries.length > 0 ? { manualSeries } : {}),
         lastShotId: parsed.lastShotId,
         lastShotName: parsed.lastShotName,
@@ -384,11 +394,12 @@ export async function loadLocalFolderDecisions(
 export async function saveLocalFolderDecisions(params: {
   folderId: string;
   folderName: string;
+  folderPath?: string;
   entries: Record<string, PersistedDecisionEntry>;
   lastShotId?: string;
   lastShotName?: string;
 }): Promise<PersistedFolderSummary | null> {
-  const { folderId, folderName, entries, lastShotId, lastShotName } = params;
+  const { folderId, folderName, folderPath, entries, lastShotId, lastShotName } = params;
   let keepCount = 0;
   let trashCount = 0;
   for (const e of Object.values(entries)) {
@@ -406,9 +417,20 @@ export async function saveLocalFolderDecisions(params: {
       ? lastShotName.trim().slice(0, 256)
       : undefined;
 
-  const existingManualSeries = await loadLocalManualSeries(folderId).catch(
-    () => []
-  );
+  const existingSession = await loadLocalFolderSession(folderId).catch(() => ({
+    entries: {},
+    manualSeries: [],
+    updatedAtMs: 0,
+    folderPath: undefined,
+  }));
+  const existingManualSeries =
+    existingSession.manualSeries && existingSession.manualSeries.length > 0
+      ? existingSession.manualSeries
+      : await loadLocalManualSeries(folderId).catch(() => []);
+  const cleanFolderPath =
+    typeof folderPath === 'string' && folderPath.trim()
+      ? folderPath.trim().slice(0, 1024)
+      : existingSession.folderPath;
 
   if (
     Object.keys(entries).length === 0 &&
@@ -422,6 +444,7 @@ export async function saveLocalFolderDecisions(params: {
   const record: LocalFolderSessionRecord = {
     folderId,
     folderName,
+    ...(cleanFolderPath ? { folderPath: cleanFolderPath } : {}),
     keepCount,
     trashCount,
     ...(cleanLastShotId ? { lastShotId: cleanLastShotId } : {}),
@@ -456,6 +479,7 @@ export async function saveLocalFolderDecisions(params: {
   return {
     folderId,
     folderName,
+    ...(cleanFolderPath ? { folderPath: cleanFolderPath } : {}),
     keepCount,
     trashCount,
     ...(cleanLastShotId ? { lastShotId: cleanLastShotId } : {}),
@@ -508,11 +532,13 @@ export async function resetLocalFolderByScope(params: {
     await saveLocalManualSeries({
       folderId,
       folderName: folderName || 'Lokální složka',
+      folderPath: session.folderPath,
       manualSeries: [],
     });
     return await saveLocalFolderDecisions({
       folderId,
       folderName: folderName || 'Lokální složka',
+      folderPath: session.folderPath,
       entries: session.entries,
       lastShotId: session.lastShotId,
       lastShotName: session.lastShotName,
@@ -523,6 +549,7 @@ export async function resetLocalFolderByScope(params: {
   return await saveLocalFolderDecisions({
     folderId,
     folderName: folderName || 'Lokální složka',
+    folderPath: session.folderPath,
     entries: nextEntries,
     lastShotId: session.lastShotId,
     lastShotName: session.lastShotName,

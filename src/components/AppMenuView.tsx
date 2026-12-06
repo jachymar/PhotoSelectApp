@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Cloud,
@@ -16,7 +16,7 @@ import {
   UserCheck,
   Vibrate,
 } from 'lucide-react';
-import { formatBytes } from '../lib/driveApi';
+import { formatBytes, resolveDriveFolderPath } from '../lib/driveApi';
 import {
   PartialResetScope,
   PersistedFolderSummary,
@@ -27,6 +27,8 @@ import {
   loadAllLocalFolderSummaries,
   resetLocalFolderByScope,
 } from '../lib/localPersistence';
+import { NativePersistedFolderInfo } from '../lib/localMedia';
+import { resolveMeaningfulFolderPath } from '../lib/folderPath';
 import { clearMediaCache } from '../lib/rawParser';
 import {
   CacheStorageStats,
@@ -66,6 +68,7 @@ import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
 interface AppMenuViewProps {
   isAuthenticated: boolean;
   hasDriveToken: boolean;
+  accessToken?: string | null;
   userEmail?: string | null;
   rememberedEmail?: string | null;
   isSigningIn: boolean;
@@ -76,6 +79,8 @@ interface AppMenuViewProps {
   onNavigateDrive: () => void;
   userId?: string | null;
   driveFolderSummaries?: PersistedFolderSummary[];
+  cachedFolderPaths?: Record<string, string>;
+  onFolderPathResolved?: (folderId: string, folderPath: string) => void;
   onFolderSummaryUpdated?: (
     folderId: string,
     summary: PersistedFolderSummary | null,
@@ -89,6 +94,7 @@ interface AppMenuViewProps {
 export const AppMenuView: React.FC<AppMenuViewProps> = ({
   isAuthenticated,
   hasDriveToken,
+  accessToken = null,
   userEmail,
   rememberedEmail,
   isSigningIn,
@@ -99,6 +105,8 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onNavigateDrive,
   userId = null,
   driveFolderSummaries = [],
+  cachedFolderPaths = {},
+  onFolderPathResolved,
   onFolderSummaryUpdated,
   initialUpdateCheck = null,
   onUpdateCheckChange,
@@ -146,6 +154,13 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [localSummaries, setLocalSummaries] = useState<
     PersistedFolderSummary[]
   >([]);
+  const [nativeFolders, setNativeFolders] = useState<
+    Record<string, NativePersistedFolderInfo>
+  >({});
+  const [resolvedDrivePaths, setResolvedDrivePaths] = useState<
+    Record<string, string>
+  >({});
+  const attemptedDrivePathIdsRef = useRef<Set<string>>(new Set());
   const [selectedResetFolderKey, setSelectedResetFolderKey] =
     useState<string>('');
   const [isResettingFolderScope, setIsResettingFolderScope] = useState(false);
@@ -163,6 +178,22 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       .catch(() => {
         // Ignore read failure
       });
+    if (window.FrameCullNative?.listPersistedFolders) {
+      void window.FrameCullNative.listPersistedFolders()
+        .then((list) => {
+          if (!active) return;
+          const map: Record<string, NativePersistedFolderInfo> = {};
+          for (const item of list) {
+            if (item?.folderId) {
+              map[item.folderId] = item;
+            }
+          }
+          setNativeFolders(map);
+        })
+        .catch(() => {
+          // Ignore native read failure
+        });
+    }
     return () => {
       active = false;
     };
@@ -173,6 +204,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       key: string;
       folderId: string;
       folderName: string;
+      folderPath?: string;
       isDrive: boolean;
       keepCount: number;
       trashCount: number;
@@ -182,10 +214,20 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     for (const s of localSummaries) {
       const key = `local:${s.folderId}`;
       seen.add(key);
+      const nativeRec = nativeFolders[s.folderId];
       items.push({
         key,
         folderId: s.folderId,
         folderName: s.folderName,
+        folderPath: resolveMeaningfulFolderPath({
+          folderName: s.folderName,
+          explicitPath: s.folderPath,
+          nativePath: nativeRec?.folderPath,
+          nativeDocId: nativeRec?.docId,
+          nativeTreeUri: nativeRec?.treeUri,
+          cachedPath: cachedFolderPaths[s.folderId],
+          lang,
+        }),
         isDrive: false,
         keepCount: s.keepCount,
         trashCount: s.trashCount,
@@ -203,6 +245,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         key,
         folderId: s.folderId,
         folderName: s.folderName,
+        folderPath: resolveMeaningfulFolderPath({
+          folderName: s.folderName,
+          explicitPath: s.folderPath || resolvedDrivePaths[s.folderId],
+          cachedPath: cachedFolderPaths[s.folderId],
+          lang,
+        }),
         isDrive: true,
         keepCount: s.keepCount,
         trashCount: s.trashCount,
@@ -210,7 +258,71 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       });
     }
     return items.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-  }, [localSummaries, driveFolderSummaries]);
+  }, [
+    localSummaries,
+    driveFolderSummaries,
+    nativeFolders,
+    cachedFolderPaths,
+    resolvedDrivePaths,
+    lang,
+  ]);
+
+  useEffect(() => {
+    if (!accessToken) return;
+    const missingDriveFolders = combinedResettableFolders.filter(
+      (f) =>
+        f.isDrive &&
+        !f.folderPath &&
+        !attemptedDrivePathIdsRef.current.has(f.folderId)
+    );
+    if (missingDriveFolders.length === 0) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+    for (const f of missingDriveFolders) {
+      attemptedDrivePathIdsRef.current.add(f.folderId);
+    }
+
+    void (async () => {
+      for (const f of missingDriveFolders) {
+        if (cancelled || controller.signal.aborted) break;
+        const resolved = await resolveDriveFolderPath(
+          accessToken,
+          f.folderId,
+          controller.signal
+        );
+        if (cancelled || controller.signal.aborted || !resolved) continue;
+        setResolvedDrivePaths((prev) =>
+          prev[f.folderId] === resolved
+            ? prev
+            : { ...prev, [f.folderId]: resolved }
+        );
+        onFolderPathResolved?.(f.folderId, resolved);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [accessToken, combinedResettableFolders, onFolderPathResolved]);
+
+  const selectedResetFolder = React.useMemo(
+    () =>
+      combinedResettableFolders.find((f) => f.key === selectedResetFolderKey) ||
+      null,
+    [combinedResettableFolders, selectedResetFolderKey]
+  );
+
+  const folderPathById = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const item of combinedResettableFolders) {
+      if (item.folderPath) {
+        map[item.folderId] = item.folderPath;
+      }
+    }
+    return map;
+  }, [combinedResettableFolders]);
 
   useEffect(() => {
     if (
@@ -1105,12 +1217,21 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               >
                 {combinedResettableFolders.map((f) => (
                   <option key={f.key} value={f.key}>
-                    {f.folderName} (
+                    {f.folderName}
+                    {f.folderPath ? ` — ${f.folderPath}` : ''} (
                     {f.isDrive ? 'Google Drive' : t('Lokální úložiště', 'Local storage')} · ★{' '}
                     {f.keepCount} · {t('Smazat', 'Delete')} {f.trashCount})
                   </option>
                 ))}
               </select>
+              {selectedResetFolder?.folderPath && (
+                <p
+                  title={selectedResetFolder.folderPath}
+                  className="text-xs text-zinc-400 leading-snug break-words pt-0.5"
+                >
+                  {selectedResetFolder.folderPath}
+                </p>
+              )}
             </div>
 
             {resetFolderNotice && (
@@ -1359,16 +1480,40 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               {cacheStats.folders.slice(0, 6).map((f) => {
                 const folderTotal =
                   f.detailBytes + f.microThumbBytes + f.seriesMemoryBytes;
+                const nativeRec = nativeFolders[f.folderId];
+                const folderPath =
+                  folderPathById[f.folderId] ||
+                  resolveMeaningfulFolderPath({
+                    folderName: f.folderName,
+                    explicitPath: resolvedDrivePaths[f.folderId],
+                    nativePath: nativeRec?.folderPath,
+                    nativeDocId: nativeRec?.docId,
+                    nativeTreeUri: nativeRec?.treeUri,
+                    cachedPath: cachedFolderPaths[f.folderId],
+                    lang,
+                  });
                 return (
                   <div
                     key={f.folderId}
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                    className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="font-medium text-zinc-200 truncate">
                         {f.folderName}
                       </p>
-                      <p className="text-[11px] text-zinc-400 tabular-nums">
+                      {folderPath && (
+                        <p
+                          title={folderPath}
+                          className="text-[11px] text-zinc-400 leading-snug break-words mt-0.5"
+                        >
+                          {folderPath}
+                        </p>
+                      )}
+                      <p
+                        className={`text-[11px] tabular-nums ${
+                          folderPath ? 'text-zinc-500 mt-0.5' : 'text-zinc-400'
+                        }`}
+                      >
                         {f.isFolderCulled
                           ? t('Dotříděno (7d paměť)', 'Culled (7d cache)')
                           : t('Rozpracovaná', 'In progress')}

@@ -19,8 +19,14 @@ import {
   DriveFolder,
   DrivePhotoFile,
   getFileStem,
+  resolveDriveFolderPath,
   streamPhotosInFolder,
 } from './lib/driveApi';
+import {
+  readCachedFolderPaths,
+  removeCachedFolderPath,
+  writeCachedFolderPath,
+} from './lib/folderPath';
 import { clearMediaCache } from './lib/rawParser';
 import { runCacheExpirySweep } from './lib/previewCacheDb';
 import { markInteractionActive } from './lib/interactionGate';
@@ -114,6 +120,11 @@ export default function App() {
   const [workflowActivities, setWorkflowActivities] = useState<
     Record<string, FolderWorkflowActivity>
   >(() => readAllFolderWorkflowActivities());
+  const [folderPathsCache, setFolderPathsCache] = useState<
+    Record<string, string>
+  >(() => readCachedFolderPaths());
+  const folderPathsCacheRef = useRef<Record<string, string>>(folderPathsCache);
+  folderPathsCacheRef.current = folderPathsCache;
 
   const [activeFolder, setActiveFolder] = useState<DriveFolder | null>(null);
   const [folderPhotos, setFolderPhotos] = useState<DrivePhotoFile[]>([]);
@@ -230,6 +241,16 @@ export default function App() {
     (folderId: string, mode: WorkflowMode) => {
       if (!folderId) return;
       setWorkflowActivities(recordFolderWorkflowActivity(folderId, mode));
+    },
+    []
+  );
+
+  const rememberFolderPath = useCallback(
+    (folderId: string, folderPath?: string | null) => {
+      if (!folderId || !folderPath || !folderPath.trim()) return;
+      const next = writeCachedFolderPath(folderId, folderPath);
+      folderPathsCacheRef.current = next;
+      setFolderPathsCache(next);
     },
     []
   );
@@ -770,6 +791,39 @@ export default function App() {
       markInteractionActive(380);
       const returnView = viewRef.current;
 
+      const knownPath =
+        folder.folderPath ||
+        folderSummaries[folder.id]?.folderPath ||
+        folderPathsCacheRef.current[folder.id];
+      const enrichedFolder: DriveFolder = knownPath
+        ? { ...folder, folderPath: knownPath }
+        : folder;
+      if (knownPath) {
+        rememberFolderPath(folder.id, knownPath);
+      } else if (accessToken) {
+        void resolveDriveFolderPath(accessToken, folder.id)
+          .then((resolvedPath) => {
+            if (!resolvedPath) return;
+            rememberFolderPath(folder.id, resolvedPath);
+            setActiveFolder((prev) =>
+              prev && prev.id === folder.id && !prev.folderPath
+                ? { ...prev, folderPath: resolvedPath }
+                : prev
+            );
+            setFolderSummaries((prev) => {
+              const existing = prev[folder.id];
+              if (!existing || existing.folderPath) return prev;
+              return {
+                ...prev,
+                [folder.id]: { ...existing, folderPath: resolvedPath },
+              };
+            });
+          })
+          .catch(() => {
+            // Non-fatal path lookup failure
+          });
+      }
+
       if (
         activeFolder &&
         activeFolder.id === folder.id &&
@@ -777,6 +831,13 @@ export default function App() {
         folderPhotos.length > 0 &&
         !isLoadingPhotos
       ) {
+        if (knownPath && !activeFolder.folderPath) {
+          setActiveFolder((prev) =>
+            prev && prev.id === folder.id
+              ? { ...prev, folderPath: knownPath }
+              : prev
+          );
+        }
         if (explicitTarget) {
           setActiveFolderResumeTarget(explicitTarget);
         } else {
@@ -909,14 +970,16 @@ export default function App() {
           });
       }
 
-      void startStreamFrom(folder, mode, undefined, 0, returnView);
+      void startStreamFrom(enrichedFolder, mode, undefined, 0, returnView);
     },
     [
+      accessToken,
       activeFolder,
       folderPhotos.length,
       isLoadingPhotos,
       openStudio,
       recordWorkflowActivity,
+      rememberFolderPath,
       startStreamFrom,
       user?.uid,
       user?.isFirebaseSynced,
@@ -1005,7 +1068,16 @@ export default function App() {
                 setIsDecisionsLoaded(true);
               });
 
-            setActiveFolder(folder);
+            const resolvedLocalPath =
+              folder.folderPath || folderPathsCacheRef.current[folder.id];
+            const folderWithPath = resolvedLocalPath
+              ? { ...folder, folderPath: resolvedLocalPath }
+              : folder;
+            if (resolvedLocalPath) {
+              rememberFolderPath(folder.id, resolvedLocalPath);
+            }
+
+            setActiveFolder(folderWithPath);
             setFolderPhotos(batch);
             setMovedOutIds(new Set());
             setPickedFilesQueue([]);
@@ -1098,7 +1170,13 @@ export default function App() {
         }
       }
     },
-    [abortFolderStream, openStudio, recordWorkflowActivity, t]
+    [
+      abortFolderStream,
+      openStudio,
+      recordWorkflowActivity,
+      rememberFolderPath,
+      t,
+    ]
   );
 
   const handleRemoveInProgressFolder = useCallback(
@@ -1127,6 +1205,11 @@ export default function App() {
           hasOtherModeProgress ? mode : undefined
         )
       );
+      if (scope === 'everything') {
+        const nextPaths = removeCachedFolderPath(folderId);
+        folderPathsCacheRef.current = nextPaths;
+        setFolderPathsCache(nextPaths);
+      }
 
       if (source === 'drive') {
         if (scope === 'everything') {
@@ -1504,6 +1587,7 @@ export default function App() {
       void saveLocalManualSeries({
         folderId: current.id,
         folderName: current.name,
+        folderPath: current.folderPath,
         manualSeries: nextSeries,
       });
       const isDrive = !current.sourceKind || current.sourceKind === 'drive';
@@ -1512,6 +1596,7 @@ export default function App() {
           userId: user.uid,
           folderId: current.id,
           folderName: current.name,
+          folderPath: current.folderPath,
           manualSeries: nextSeries,
         }).catch(() => {
           // Local copy already persisted
@@ -1663,6 +1748,7 @@ export default function App() {
           <AppMenuView
             isAuthenticated={isAuthenticated}
             hasDriveToken={Boolean(accessToken)}
+            accessToken={accessToken}
             userEmail={user?.email}
             rememberedEmail={rememberedEmail}
             isSigningIn={isSigningIn}
@@ -1673,6 +1759,8 @@ export default function App() {
             onNavigateDrive={() => navigateToTab('drive')}
             userId={user?.isFirebaseSynced ? user.uid : null}
             driveFolderSummaries={Object.values(folderSummaries)}
+            cachedFolderPaths={folderPathsCache}
+            onFolderPathResolved={rememberFolderPath}
             onFolderSummaryUpdated={(folderId, summary, isDrive, scope) => {
               if (isDrive) {
                 setFolderSummaries((prev) => {
@@ -1697,6 +1785,9 @@ export default function App() {
               }
               if (scope === 'everything') {
                 setWorkflowActivities(clearFolderWorkflowActivity(folderId));
+                const nextPaths = removeCachedFolderPath(folderId);
+                folderPathsCacheRef.current = nextPaths;
+                setFolderPathsCache(nextPaths);
               } else if (scope === 'all-select') {
                 setWorkflowActivities(
                   clearFolderWorkflowActivity(folderId, 'select')
@@ -1735,9 +1826,12 @@ export default function App() {
             pickedCount={pickedShotCount}
             trashCount={trashShotCount}
             hasDriveToken={Boolean(accessToken)}
+            accessToken={accessToken}
             localFolderSummaries={localFolderSummaries}
             driveFolderSummaries={folderSummaries}
+            cachedFolderPaths={folderPathsCache}
             workflowActivities={workflowActivities}
+            onFolderPathResolved={rememberFolderPath}
             onResumeActiveFolder={(mode) => {
               if (activeFolder) {
                 const latestPos = readLocalResumePosition(activeFolder.id);

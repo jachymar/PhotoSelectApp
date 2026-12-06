@@ -37,6 +37,7 @@ interface SelectraNativePluginContract {
     treeId?: string;
     docId?: string;
     folderName?: string;
+    folderPath?: string;
   }): Promise<NativePickResult & { cancelled?: boolean }>;
   pickDirectoryTree(): Promise<NativePickResult & { cancelled?: boolean }>;
   listPersistedFolders(): Promise<{ folders: NativePersistedFolderInfo[] }>;
@@ -210,6 +211,9 @@ export function initAndroidNativeBridge(): void {
           res.folderName ||
           params.folderName ||
           tr('Lokální složka', 'Local folder'),
+        ...(res.folderPath || params.folderPath
+          ? { folderPath: res.folderPath || params.folderPath }
+          : {}),
         files: Array.isArray(res.files) ? res.files : [],
       };
     },
@@ -220,6 +224,7 @@ export function initAndroidNativeBridge(): void {
       return {
         folderId: res.folderId,
         folderName: res.folderName || tr('Lokální složka', 'Local folder'),
+        ...(res.folderPath ? { folderPath: res.folderPath } : {}),
         files: Array.isArray(res.files) ? res.files : [],
       };
     },
@@ -239,6 +244,7 @@ export function initAndroidNativeBridge(): void {
       return {
         folderId: res.folderId,
         folderName: res.folderName || tr('Lokální složka', 'Local folder'),
+        ...(res.folderPath ? { folderPath: res.folderPath } : {}),
         files: Array.isArray(res.files) ? res.files : [],
       };
     },

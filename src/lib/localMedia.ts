@@ -21,6 +21,7 @@ export interface NativePhotoDescriptor {
 export interface NativePickResult {
   folderId: string;
   folderName: string;
+  folderPath?: string;
   files: NativePhotoDescriptor[];
 }
 
@@ -32,6 +33,8 @@ export interface NativeBatchOpResult {
 export interface NativePersistedFolderInfo {
   folderId: string;
   folderName: string;
+  folderPath?: string;
+  docId?: string;
   treeUri: string;
   updatedAtMs: number;
 }
@@ -188,6 +191,7 @@ export interface FrameCullNativeBridge {
     treeId?: string;
     docId?: string;
     folderName?: string;
+    folderPath?: string;
   }): Promise<NativePickResult | null>;
   pickDirectoryTree(): Promise<NativePickResult | null>;
   listPersistedFolders?(): Promise<NativePersistedFolderInfo[]>;
@@ -605,6 +609,7 @@ export async function streamAndroidNativePickResult(
   const folder: DriveFolder = {
     id: res.folderId,
     name: res.folderName || tr('SD karta / Složka', 'SD Card / Folder'),
+    ...(res.folderPath ? { folderPath: res.folderPath } : {}),
     sourceKind: 'android-saf',
     capabilities,
   };
@@ -738,6 +743,7 @@ export async function openAndroidNativeDirectorySession(): Promise<LocalSessionB
     folder: capturedFolder || {
       id: res.folderId,
       name: res.folderName || tr('SD karta / Složka', 'SD Card / Folder'),
+      ...(res.folderPath ? { folderPath: res.folderPath } : {}),
       sourceKind: 'android-saf',
       capabilities: {
         sourceKind: 'android-saf',

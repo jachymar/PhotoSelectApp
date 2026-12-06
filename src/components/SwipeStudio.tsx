@@ -907,6 +907,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           const summary = await saveLocalFolderDecisions({
             folderId: folder.id,
             folderName: folder.name,
+            folderPath: folder.folderPath,
             entries: target,
             lastShotId: cursorToSave?.shotId,
             lastShotName: cursorToSave?.fileName,
@@ -924,6 +925,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           userId,
           folderId: folder.id,
           folderName: folder.name,
+          folderPath: folder.folderPath,
           shardMap: shardMapRef.current,
           upserts,
           removals,
@@ -955,6 +957,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             ? {
                 folderId: folder.id,
                 folderName: folder.name,
+                ...(folder.folderPath ? { folderPath: folder.folderPath } : {}),
                 keepCount: pickCount,
                 trashCount,
                 ...(cursorToSave?.shotId
@@ -980,6 +983,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     userId,
     folder.id,
     folder.name,
+    folder.folderPath,
     onFolderSummaryChange,
     onPersistedStateChange,
   ]);

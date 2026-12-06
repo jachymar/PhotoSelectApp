@@ -16,6 +16,7 @@ export interface SourceCapabilities {
 export interface DriveFolder {
   id: string;
   name: string;
+  folderPath?: string;
   modifiedTime?: string;
   shared?: boolean;
   sourceKind?: MediaSourceKind;
@@ -286,6 +287,82 @@ export async function listDriveFolders(
 
   const data = await res.json();
   return (data.files || []) as DriveFolder[];
+}
+
+/**
+ * Walks parent folder metadata on Google Drive to reconstruct the full folder path
+ * (e.g., "Můj disk / Akce 2026 / Svatba / 100Canon" or "Sdílené se mnou / Klient / 100Canon").
+ */
+export async function resolveDriveFolderPath(
+  token: string,
+  folderId: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (!token || !folderId || folderId === 'root') {
+    return folderId === 'root' ? tr('Můj disk', 'My Drive') : null;
+  }
+
+  const segments: string[] = [];
+  const visited = new Set<string>();
+  let currentId: string | undefined = folderId;
+  let sawSharedTop = false;
+  let reachedMyDriveRoot = false;
+
+  for (let depth = 0; depth < 15 && currentId; depth++) {
+    if (visited.has(currentId)) break;
+    visited.add(currentId);
+
+    const params = new URLSearchParams({
+      fields: 'id,name,parents,shared,ownedByMe',
+      supportsAllDrives: 'true',
+    });
+    const res = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(currentId)}?${params.toString()}`,
+      token,
+      { signal },
+      1,
+      8_000
+    );
+    if (!res.ok) break;
+
+    const meta = (await res.json()) as {
+      id?: string;
+      name?: string;
+      parents?: string[];
+      shared?: boolean;
+      ownedByMe?: boolean;
+    };
+    const name = typeof meta.name === 'string' ? meta.name.trim() : '';
+    const parents = Array.isArray(meta.parents) ? meta.parents : [];
+
+    if (parents.length === 0) {
+      const lowerName = name.toLowerCase();
+      if (lowerName === 'my drive' || lowerName === 'můj disk') {
+        reachedMyDriveRoot = true;
+      } else {
+        if (name) segments.unshift(name);
+        if (meta.shared || meta.ownedByMe === false) {
+          sawSharedTop = true;
+        }
+      }
+      break;
+    }
+
+    if (name) {
+      segments.unshift(name);
+    }
+    currentId = parents[0];
+  }
+
+  if (segments.length === 0) return null;
+
+  if (reachedMyDriveRoot) {
+    return [tr('Můj disk', 'My Drive'), ...segments].join(' / ');
+  }
+  if (sawSharedTop) {
+    return [tr('Sdílené se mnou', 'Shared with me'), ...segments].join(' / ');
+  }
+  return segments.join(' / ');
 }
 
 export interface DrivePhotoPreviewsPage {

@@ -49,6 +49,7 @@ import {
   removeWebStorageRoot,
 } from '../lib/webLocalExplorer';
 import { triggerHaptic } from '../lib/haptics';
+import { buildBreadcrumbPath } from '../lib/folderPath';
 import { useI18n } from '../lib/i18n';
 
 interface BreadcrumbNode {
@@ -862,6 +863,20 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
     void loadDirectoryNode(activeRoot, breadcrumbs[breadcrumbs.length - 1]);
   };
 
+  const breadcrumbLabels = useMemo(() => {
+    if (!activeRoot) return [];
+    return breadcrumbs.map((crumb, idx) =>
+      idx === 0 && activeRoot.volumeType === 'internal'
+        ? t('Interní úložiště', 'Internal Storage')
+        : crumb.label
+    );
+  }, [activeRoot, breadcrumbs, t]);
+
+  const currentBreadcrumbPath = useMemo(
+    () => buildBreadcrumbPath(breadcrumbLabels),
+    [breadcrumbLabels]
+  );
+
   const handleLaunchFolder = useCallback(
     async (
       target: {
@@ -869,6 +884,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
         name: string;
         kind: LocalStorageRoot['kind'];
         path?: string;
+        folderPath?: string;
         treeId?: string;
         docId?: string;
         relPathParts?: string[];
@@ -884,14 +900,19 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
           (target.kind === 'file' || target.kind === 'saf') &&
           window.FrameCullNative?.openLocalDirectory
         ) {
+          const explicitFolderPath = target.folderPath || target.path;
           const res = await window.FrameCullNative.openLocalDirectory({
             kind: target.kind,
             path: target.path,
             treeId: target.treeId,
             docId: target.docId,
             folderName: target.name,
+            folderPath: explicitFolderPath,
           });
           if (!res) return;
+          if (!res.folderPath && explicitFolderPath) {
+            res.folderPath = explicitFolderPath;
+          }
           if (res.files.length === 0) {
             setExplorerError(
               t(
@@ -958,6 +979,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
           name: listing.name,
           kind: listing.kind,
           path: listing.path,
+          folderPath: listing.path || currentBreadcrumbPath,
           treeId: listing.treeId || activeRoot.treeId,
           docId: listing.docId,
           relPathParts: node?.relPathParts,
@@ -969,6 +991,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
     [
       activeRoot,
       breadcrumbs,
+      currentBreadcrumbPath,
       fixedMode,
       handleLaunchFolder,
       listing,
@@ -1462,6 +1485,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                           name: listing.name,
                           kind: listing.kind,
                           path: listing.path,
+                          folderPath: listing.path || currentBreadcrumbPath,
                           treeId: listing.treeId || activeRoot.treeId,
                           docId: listing.docId,
                           relPathParts: currentNode.relPathParts,
@@ -1496,6 +1520,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                           name: listing.name,
                           kind: listing.kind,
                           path: listing.path,
+                          folderPath: listing.path || currentBreadcrumbPath,
                           treeId: listing.treeId || activeRoot.treeId,
                           docId: listing.docId,
                           relPathParts: currentNode.relPathParts,
@@ -1654,6 +1679,12 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                                   name: sub.name,
                                   kind: activeRoot.kind,
                                   path: sub.path,
+                                  folderPath:
+                                    sub.path ||
+                                    buildBreadcrumbPath(
+                                      breadcrumbLabels,
+                                      sub.name
+                                    ),
                                   treeId: sub.treeId || activeRoot.treeId,
                                   docId: sub.docId,
                                   relPathParts: sub.relPathParts,
@@ -1686,6 +1717,12 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                                   name: sub.name,
                                   kind: activeRoot.kind,
                                   path: sub.path,
+                                  folderPath:
+                                    sub.path ||
+                                    buildBreadcrumbPath(
+                                      breadcrumbLabels,
+                                      sub.name
+                                    ),
                                   treeId: sub.treeId || activeRoot.treeId,
                                   docId: sub.docId,
                                   relPathParts: sub.relPathParts,

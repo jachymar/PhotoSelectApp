@@ -33,7 +33,7 @@ service cloud.firestore {
 
     function isValidFolderProgress(data, userId, folderId) {
       return data.keys().hasAll(['ownerId', 'folderId', 'folderName', 'keepCount', 'trashCount', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'folderId', 'folderName', 'keepCount', 'trashCount', 'lastShotId', 'lastShotName', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'folderId', 'folderName', 'folderPath', 'keepCount', 'trashCount', 'lastShotId', 'lastShotName', 'updatedAt'])
         && data.ownerId is string
         && data.ownerId.size() >= 1
         && data.ownerId.size() <= 128
@@ -45,6 +45,7 @@ service cloud.firestore {
         && data.folderName is string
         && data.folderName.size() >= 1
         && data.folderName.size() <= 256
+        && (!('folderPath' in data) || (data.folderPath is string && data.folderPath.size() >= 1 && data.folderPath.size() <= 1024))
         && data.keepCount is int
         && data.keepCount >= 0
         && data.keepCount <= 500000
@@ -158,7 +159,7 @@ service cloud.firestore {
         && isValidFolderProgress(incoming(), userId, folderId)
         && incoming().ownerId == existing().ownerId
         && incoming().folderId == existing().folderId
-        && incoming().diff(existing()).affectedKeys().hasOnly(['folderName', 'keepCount', 'trashCount', 'lastShotId', 'lastShotName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['folderName', 'folderPath', 'keepCount', 'trashCount', 'lastShotId', 'lastShotName', 'updatedAt']);
       allow delete: if isVerified() && isValidId(userId) && isValidId(folderId) && isOwner(userId) && existing().ownerId == request.auth.uid;
 
       match /chunks/{chunkId} {

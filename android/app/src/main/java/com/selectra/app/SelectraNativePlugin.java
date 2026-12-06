@@ -268,7 +268,8 @@ public class SelectraNativePlugin extends Plugin {
     }
 
     private void savePersistedTree(String folderId, String folderName, Uri treeUri) {
-        savePersistedSafEntry(folderId, folderName, treeUri, DocumentsContract.getTreeDocumentId(treeUri), true, true);
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        savePersistedSafEntry(folderId, folderName, treeUri, rootDocId, true, true, null);
     }
 
     private void savePersistedSafEntry(
@@ -278,7 +279,7 @@ public class SelectraNativePlugin extends Plugin {
         String docId,
         boolean markAsRoot
     ) {
-        savePersistedSafEntry(folderId, folderName, treeUri, docId, markAsRoot, true);
+        savePersistedSafEntry(folderId, folderName, treeUri, docId, markAsRoot, true, null);
     }
 
     private void savePersistedSafEntry(
@@ -289,10 +290,23 @@ public class SelectraNativePlugin extends Plugin {
         boolean markAsRoot,
         boolean markOpenedForCulling
     ) {
+        savePersistedSafEntry(folderId, folderName, treeUri, docId, markAsRoot, markOpenedForCulling, null);
+    }
+
+    private void savePersistedSafEntry(
+        String folderId,
+        String folderName,
+        Uri treeUri,
+        String docId,
+        boolean markAsRoot,
+        boolean markOpenedForCulling,
+        String folderPath
+    ) {
         try {
             SharedPreferences prefs = getContext().getSharedPreferences(PREFS_SAF, Context.MODE_PRIVATE);
             boolean keepRoot = markAsRoot;
             boolean keepCulled = markOpenedForCulling;
+            String keepFolderPath = (folderPath != null && !folderPath.trim().isEmpty()) ? folderPath.trim() : null;
             String existingRaw = prefs.getString(folderId, null);
             if (existingRaw != null) {
                 try {
@@ -303,6 +317,12 @@ public class SelectraNativePlugin extends Plugin {
                     if (!keepCulled && prev.optBoolean("openedForCulling", true)) {
                         keepCulled = true;
                     }
+                    if (keepFolderPath == null) {
+                        String prevPath = prev.optString("folderPath", "");
+                        if (!prevPath.isEmpty()) {
+                            keepFolderPath = prevPath;
+                        }
+                    }
                 } catch (Exception ignored) {
                 }
             }
@@ -312,6 +332,9 @@ public class SelectraNativePlugin extends Plugin {
             obj.put("treeUri", treeUri.toString());
             if (docId != null && !docId.isEmpty()) {
                 obj.put("docId", docId);
+            }
+            if (keepFolderPath != null && !keepFolderPath.isEmpty()) {
+                obj.put("folderPath", keepFolderPath);
             }
             obj.put("isRoot", keepRoot);
             obj.put("openedForCulling", keepCulled);
@@ -1076,6 +1099,7 @@ public class SelectraNativePlugin extends Plugin {
         final String treeId = call.getString("treeId", "");
         final String docIdArg = call.getString("docId", "");
         final String customName = call.getString("folderName", "");
+        final String customFolderPath = call.getString("folderPath", "");
 
         ioExecutor.execute(() -> {
             try {
@@ -1092,8 +1116,19 @@ public class SelectraNativePlugin extends Plugin {
                     String folderName = (customName != null && !customName.trim().isEmpty())
                         ? customName.trim()
                         : extractDocumentDisplayName(resolver, treeUri, targetDocId, "Lokální složka");
+                    String resolvedFolderPath = (customFolderPath != null && !customFolderPath.trim().isEmpty())
+                        ? customFolderPath.trim()
+                        : targetDocId;
 
-                    savePersistedSafEntry(folderId, folderName, treeUri, targetDocId, targetDocId.equals(rootDocId));
+                    savePersistedSafEntry(
+                        folderId,
+                        folderName,
+                        treeUri,
+                        targetDocId,
+                        targetDocId.equals(rootDocId),
+                        true,
+                        resolvedFolderPath
+                    );
 
                     JSArray files = new JSArray();
                     scanDirectoryRecursive(resolver, treeUri, folderId, targetDocId, "", 0, files);
@@ -1101,6 +1136,9 @@ public class SelectraNativePlugin extends Plugin {
                     JSObject ret = new JSObject();
                     ret.put("folderId", folderId);
                     ret.put("folderName", folderName);
+                    if (resolvedFolderPath != null && !resolvedFolderPath.isEmpty()) {
+                        ret.put("folderPath", resolvedFolderPath);
+                    }
                     ret.put("files", files);
                     call.resolve(ret);
                     return;
@@ -1138,6 +1176,7 @@ public class SelectraNativePlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("folderId", folderId);
                 ret.put("folderName", folderName);
+                ret.put("folderPath", canonicalPath);
                 ret.put("files", files);
                 call.resolve(ret);
             } catch (Exception e) {
@@ -1196,15 +1235,18 @@ public class SelectraNativePlugin extends Plugin {
 
                 String folderId = computeFolderId(treeUri);
                 String folderName = extractFolderDisplayName(resolver, treeUri);
-                savePersistedTree(folderId, folderName, treeUri);
-
                 String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                savePersistedSafEntry(folderId, folderName, treeUri, rootDocId, true, true, rootDocId);
+
                 JSArray files = new JSArray();
                 scanDirectoryRecursive(resolver, treeUri, folderId, rootDocId, "", 0, files);
 
                 JSObject ret = new JSObject();
                 ret.put("folderId", folderId);
                 ret.put("folderName", folderName);
+                if (rootDocId != null && !rootDocId.isEmpty()) {
+                    ret.put("folderPath", rootDocId);
+                }
                 ret.put("files", files);
                 call.resolve(ret);
             } catch (Exception e) {
@@ -1233,6 +1275,7 @@ public class SelectraNativePlugin extends Plugin {
                             JSObject item = new JSObject();
                             item.put("folderId", obj.optString("folderId", entry.getKey()));
                             item.put("folderName", obj.optString("folderName", dir.getName()));
+                            item.put("folderPath", path);
                             item.put("treeUri", Uri.fromFile(dir).toString());
                             item.put("updatedAtMs", obj.optLong("updatedAtMs", 0L));
                             folders.put(item);
@@ -1260,10 +1303,23 @@ public class SelectraNativePlugin extends Plugin {
                         if (!hasValidPersistedPermission(resolver, treeUri)) {
                             continue;
                         }
+                        String docId = obj.optString("docId", "");
+                        if (docId.isEmpty()) {
+                            docId = DocumentsContract.getTreeDocumentId(treeUri);
+                        }
+                        String storedPath = obj.optString("folderPath", "");
                         JSObject item = new JSObject();
                         item.put("folderId", obj.optString("folderId", entry.getKey()));
                         item.put("folderName", obj.optString("folderName", "Lokální složka"));
                         item.put("treeUri", uriStr);
+                        if (docId != null && !docId.isEmpty()) {
+                            item.put("docId", docId);
+                        }
+                        if (!storedPath.isEmpty()) {
+                            item.put("folderPath", storedPath);
+                        } else if (docId != null && !docId.isEmpty()) {
+                            item.put("folderPath", docId);
+                        }
                         item.put("updatedAtMs", obj.optLong("updatedAtMs", 0L));
                         folders.put(item);
                     } catch (Exception ignored) {
@@ -1308,6 +1364,7 @@ public class SelectraNativePlugin extends Plugin {
                     JSObject ret = new JSObject();
                     ret.put("folderId", folderId);
                     ret.put("folderName", folderName);
+                    ret.put("folderPath", fsPath);
                     ret.put("files", files);
                     call.resolve(ret);
                     return;
@@ -1315,6 +1372,7 @@ public class SelectraNativePlugin extends Plugin {
 
                 // 2. Fall back to persisted SAF tree / subfolder
                 ContentResolver resolver = getContext().getContentResolver();
+                JSONObject safRec = getPersistedSafRecord(folderId);
                 Uri treeUri = getPersistedTreeUri(folderId);
                 if (treeUri == null || !hasValidPersistedPermission(resolver, treeUri)) {
                     call.reject("Oprávnění k uložené složce vypršelo.");
@@ -1322,12 +1380,16 @@ public class SelectraNativePlugin extends Plugin {
                 }
                 String docId = getPersistedSafDocId(folderId, treeUri);
                 String folderName = extractDocumentDisplayName(resolver, treeUri, docId, "Lokální složka");
+                String storedPath = safRec != null ? safRec.optString("folderPath", "") : "";
+                String resolvedPath = !storedPath.isEmpty() ? storedPath : docId;
                 savePersistedSafEntry(
                     folderId,
                     folderName,
                     treeUri,
                     docId,
-                    docId.equals(DocumentsContract.getTreeDocumentId(treeUri))
+                    docId.equals(DocumentsContract.getTreeDocumentId(treeUri)),
+                    true,
+                    resolvedPath
                 );
 
                 JSArray files = new JSArray();
@@ -1336,6 +1398,9 @@ public class SelectraNativePlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("folderId", folderId);
                 ret.put("folderName", folderName);
+                if (resolvedPath != null && !resolvedPath.isEmpty()) {
+                    ret.put("folderPath", resolvedPath);
+                }
                 ret.put("files", files);
                 call.resolve(ret);
             } catch (Exception e) {

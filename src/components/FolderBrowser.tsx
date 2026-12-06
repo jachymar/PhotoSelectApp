@@ -35,6 +35,7 @@ import {
   WorkflowMode,
 } from '../lib/cullPersistence';
 import { triggerHaptic } from '../lib/haptics';
+import { buildBreadcrumbPath } from '../lib/folderPath';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { useI18n } from '../lib/i18n';
 
@@ -181,11 +182,15 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       : t('Sdílené se mnou', 'Shared with me');
   const getCrumbDisplayName = (crumb: BreadcrumbItem, idx: number) =>
     idx === 0 && crumb.id === 'root' ? rootCrumbLabel : crumb.name;
+  const breadcrumbLabels = breadcrumbs.map((crumb, idx) =>
+    getCrumbDisplayName(crumb, idx)
+  );
   const currentFolder = breadcrumbs[breadcrumbs.length - 1];
   const currentFolderDisplayName = getCrumbDisplayName(
     currentFolder,
     breadcrumbs.length - 1
   );
+  const currentFolderPath = buildBreadcrumbPath(breadcrumbLabels);
   const knownEmail = userEmail || rememberedEmail;
 
   const loadFolders = useCallback(async () => {
@@ -394,6 +399,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           id: currentFolder.id,
           name: currentFolderDisplayName,
           sourceKind: 'drive',
+          folderPath: currentFolderPath,
         },
         'select',
         {
@@ -407,6 +413,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     [
       currentFolder.id,
       currentFolderDisplayName,
+      currentFolderPath,
       isLoadingPhotos,
       onSelectFolder,
     ]
@@ -767,6 +774,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       {
                         id: currentFolder.id,
                         name: currentFolderDisplayName,
+                        folderPath: currentFolderPath,
                       },
                       'select'
                     )
@@ -792,6 +800,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       {
                         id: currentFolder.id,
                         name: currentFolderDisplayName,
+                        folderPath: currentFolderPath,
                       },
                       'delete'
                     )
@@ -924,7 +933,20 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         <button
                           type="button"
                           disabled={isLoadingPhotos}
-                          onClick={() => onSelectFolder(folder, 'select')}
+                          onClick={() =>
+                            onSelectFolder(
+                              activeSearch
+                                ? folder
+                                : {
+                                    ...folder,
+                                    folderPath: buildBreadcrumbPath(
+                                      breadcrumbLabels,
+                                      folder.name
+                                    ),
+                                  },
+                              'select'
+                            )
+                          }
                           className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                         >
                           <Star
@@ -940,7 +962,20 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         <button
                           type="button"
                           disabled={isLoadingPhotos}
-                          onClick={() => onSelectFolder(folder, 'delete')}
+                          onClick={() =>
+                            onSelectFolder(
+                              activeSearch
+                                ? folder
+                                : {
+                                    ...folder,
+                                    folderPath: buildBreadcrumbPath(
+                                      breadcrumbLabels,
+                                      folder.name
+                                    ),
+                                  },
+                              'delete'
+                            )
+                          }
                           className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                         >
                           <Trash2

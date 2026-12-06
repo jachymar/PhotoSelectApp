@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cloud,
   Folder,
@@ -7,7 +7,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { DriveFolder } from '../lib/driveApi';
+import { DriveFolder, resolveDriveFolderPath } from '../lib/driveApi';
 import {
   FolderResumeTarget,
   PersistedFolderSummary,
@@ -20,6 +20,7 @@ import {
   streamAndroidNativePickResult,
 } from '../lib/localMedia';
 import { FolderWorkflowActivity } from '../lib/localPersistence';
+import { resolveMeaningfulFolderPath } from '../lib/folderPath';
 import { triggerHaptic } from '../lib/haptics';
 import { useI18n } from '../lib/i18n';
 
@@ -30,9 +31,12 @@ interface InProgressWorkflowHubProps {
   pickedCount: number;
   trashCount: number;
   hasDriveToken: boolean;
+  accessToken?: string | null;
   localFolderSummaries: Record<string, PersistedFolderSummary>;
   driveFolderSummaries: Record<string, PersistedFolderSummary>;
+  cachedFolderPaths?: Record<string, string>;
   workflowActivities: Record<string, FolderWorkflowActivity>;
+  onFolderPathResolved?: (folderId: string, folderPath: string) => void;
   onResumeActiveFolder: (mode: WorkflowMode) => void;
   onSelectDriveFolder: (
     folder: DriveFolder,
@@ -60,6 +64,7 @@ interface InProgressWorkflowHubProps {
 interface WorkflowFolderItem {
   folderId: string;
   folderName: string;
+  folderPath?: string;
   source: 'local' | 'drive';
   keepCount: number;
   trashCount: number;
@@ -77,9 +82,12 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
   pickedCount,
   trashCount,
   hasDriveToken,
+  accessToken = null,
   localFolderSummaries,
   driveFolderSummaries,
+  cachedFolderPaths = {},
   workflowActivities,
+  onFolderPathResolved,
   onResumeActiveFolder,
   onSelectDriveFolder,
   onStartLocalStream,
@@ -89,10 +97,14 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
   onNavigatePhone,
   onNavigateDrive,
 }) => {
-  const { t, locale, formatNumber, plural } = useI18n();
+  const { lang, t, locale, formatNumber, plural } = useI18n();
   const [nativeFolders, setNativeFolders] = useState<
     Record<string, NativePersistedFolderInfo>
   >({});
+  const [resolvedDrivePaths, setResolvedDrivePaths] = useState<
+    Record<string, string>
+  >({});
+  const attemptedDrivePathIdsRef = useRef<Set<string>>(new Set());
   const [reopeningId, setReopeningId] = useState<string | null>(null);
   const [reopenNotice, setReopenNotice] = useState<string | null>(null);
 
@@ -135,6 +147,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
       {
         folderId: string;
         folderName: string;
+        folderPath?: string;
         source: 'local' | 'drive';
         keepCount: number;
         trashCount: number;
@@ -168,6 +181,15 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
         summary?.folderName ||
         nativeRec?.folderName ||
         t('Lokální složka', 'Local folder');
+      const folderPath = resolveMeaningfulFolderPath({
+        folderName,
+        explicitPath: summary?.folderPath,
+        nativePath: nativeRec?.folderPath,
+        nativeDocId: nativeRec?.docId,
+        nativeTreeUri: nativeRec?.treeUri,
+        cachedPath: cachedFolderPaths[id],
+        lang,
+      });
       const updatedAtMs = Math.max(
         summary?.updatedAtMs || 0,
         nativeRec?.updatedAtMs || 0
@@ -175,6 +197,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
       candidates.set(id, {
         folderId: id,
         folderName,
+        folderPath,
         source: 'local',
         keepCount: summary?.keepCount || 0,
         trashCount: summary?.trashCount || 0,
@@ -188,11 +211,19 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
     // 2. Drive summaries
     for (const [id, driveSum] of Object.entries(driveFolderSummaries)) {
       if (!driveSum) continue;
+      const folderName =
+        driveSum.folderName ||
+        t('Složka na Google Drive', 'Google Drive folder');
+      const folderPath = resolveMeaningfulFolderPath({
+        folderName,
+        explicitPath: driveSum.folderPath || resolvedDrivePaths[id],
+        cachedPath: cachedFolderPaths[id],
+        lang,
+      });
       candidates.set(id, {
         folderId: id,
-        folderName:
-          driveSum.folderName ||
-          t('Složka na Google Drive', 'Google Drive folder'),
+        folderName,
+        folderPath,
         source: 'drive',
         keepCount: driveSum.keepCount || 0,
         trashCount: driveSum.trashCount || 0,
@@ -208,16 +239,31 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
         activeFolder.sourceKind && activeFolder.sourceKind !== 'drive'
       );
       const existing = candidates.get(activeFolder.id);
+      const nativeRec = existing?.nativeFolder ?? nativeFolders[activeFolder.id];
+      const folderName = activeFolder.name || existing?.folderName || 'Složka';
+      const folderPath = resolveMeaningfulFolderPath({
+        folderName,
+        explicitPath:
+          activeFolder.folderPath ||
+          existing?.folderPath ||
+          resolvedDrivePaths[activeFolder.id],
+        nativePath: nativeRec?.folderPath,
+        nativeDocId: nativeRec?.docId,
+        nativeTreeUri: nativeRec?.treeUri,
+        cachedPath: cachedFolderPaths[activeFolder.id],
+        lang,
+      });
       candidates.set(activeFolder.id, {
         folderId: activeFolder.id,
-        folderName: activeFolder.name || existing?.folderName || 'Složka',
+        folderName,
+        folderPath,
         source: isLocal ? 'local' : 'drive',
         keepCount: Math.max(pickedCount, existing?.keepCount || 0),
         trashCount: Math.max(trashCount, existing?.trashCount || 0),
         lastShotName: existing?.lastShotName,
         updatedAtMs: Math.max(existing?.updatedAtMs || 0, Date.now()),
         hasSavedSummary: existing?.hasSavedSummary ?? false,
-        nativeFolder: existing?.nativeFolder ?? nativeFolders[activeFolder.id],
+        nativeFolder: nativeRec,
       });
     }
 
@@ -247,6 +293,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
       filtered.push({
         folderId: c.folderId,
         folderName: c.folderName,
+        folderPath: c.folderPath,
         source: c.source,
         keepCount: c.keepCount,
         trashCount: c.trashCount,
@@ -267,9 +314,54 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
     pickedCount,
     trashCount,
     workflowActivities,
+    cachedFolderPaths,
+    resolvedDrivePaths,
     isDeleteMode,
+    lang,
     t,
   ]);
+
+  // Resolve full parent path on-the-fly for legacy Google Drive folders that lack a stored path
+  useEffect(() => {
+    if (!accessToken) return;
+    const missingDriveItems = items.filter(
+      (item) =>
+        item.source === 'drive' &&
+        !item.folderPath &&
+        !attemptedDrivePathIdsRef.current.has(item.folderId)
+    );
+    if (missingDriveItems.length === 0) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    for (const item of missingDriveItems) {
+      attemptedDrivePathIdsRef.current.add(item.folderId);
+    }
+
+    void (async () => {
+      for (const item of missingDriveItems) {
+        if (cancelled || controller.signal.aborted) break;
+        const resolved = await resolveDriveFolderPath(
+          accessToken,
+          item.folderId,
+          controller.signal
+        );
+        if (cancelled || controller.signal.aborted || !resolved) continue;
+        setResolvedDrivePaths((prev) =>
+          prev[item.folderId] === resolved
+            ? prev
+            : { ...prev, [item.folderId]: resolved }
+        );
+        onFolderPathResolved?.(item.folderId, resolved);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [accessToken, items, onFolderPathResolved]);
 
   const handleOpenItem = async (item: WorkflowFolderItem) => {
     if (reopeningId) return;
@@ -294,6 +386,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
         {
           id: item.folderId,
           name: item.folderName,
+          folderPath: item.folderPath,
           sourceKind: 'drive',
         },
         mode
@@ -316,6 +409,9 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
           item.folderId
         );
         if (res) {
+          if (!res.folderPath && item.folderPath) {
+            res.folderPath = item.folderPath;
+          }
           onStartLocalStream(
             {
               folderName: res.folderName || item.folderName,
@@ -543,10 +639,10 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                       type="button"
                       disabled={isReopening}
                       onClick={() => void handleOpenItem(item)}
-                      className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg disabled:opacity-60"
+                      className="flex items-start gap-3.5 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg disabled:opacity-60"
                     >
                       <div
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl mt-0.5 ${
                           isDriveItem
                             ? 'bg-sky-500/10 text-sky-300'
                             : 'bg-zinc-800/90 text-zinc-200'
@@ -562,7 +658,21 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                         <p className="text-sm font-medium text-zinc-100 truncate">
                           {item.folderName}
                         </p>
-                        <p className="text-xs text-zinc-400 tabular-nums truncate mt-0.5">
+                        {item.folderPath && (
+                          <p
+                            title={item.folderPath}
+                            className="text-xs text-zinc-400 leading-snug break-words mt-0.5"
+                          >
+                            {item.folderPath}
+                          </p>
+                        )}
+                        <p
+                          className={`tabular-nums truncate ${
+                            item.folderPath
+                              ? 'text-[11px] text-zinc-500 mt-1'
+                              : 'text-xs text-zinc-400 mt-0.5'
+                          }`}
+                        >
                           {metaParts.join(' · ')}
                         </p>
                       </div>

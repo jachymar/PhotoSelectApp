@@ -201,6 +201,7 @@ export interface PersistedDecisionEntry {
 export interface PersistedFolderSummary {
   folderId: string;
   folderName: string;
+  folderPath?: string;
   keepCount: number;
   trashCount: number;
   lastShotId?: string;
@@ -306,9 +307,14 @@ export async function loadAllFolderSummaries(
         typeof data.lastShotName === 'string' && data.lastShotName.trim()
           ? data.lastShotName.trim()
           : undefined;
+      const folderPath =
+        typeof data.folderPath === 'string' && data.folderPath.trim()
+          ? data.folderPath.trim()
+          : undefined;
       summaries[d.id] = {
         folderId: String(data.folderId || d.id),
         folderName: String(data.folderName || d.id),
+        ...(folderPath ? { folderPath } : {}),
         keepCount: Number(data.keepCount || 0),
         trashCount: Number(data.trashCount || 0),
         ...(lastShotId ? { lastShotId } : {}),
@@ -334,6 +340,7 @@ export async function loadFolderDecisions(
 ): Promise<{
   entries: Record<string, PersistedDecisionEntry>;
   shardMap: ShardEntriesMap;
+  folderPath?: string;
   lastShotId?: string;
   lastShotName?: string;
   folderUpdatedAtMs: number;
@@ -370,12 +377,16 @@ export async function loadFolderDecisions(
       }
     });
 
+    let folderPathVal: string | undefined;
     let lastShotId: string | undefined;
     let lastShotName: string | undefined;
     let folderUpdatedAtMs = 0;
 
     if (folderSnap && folderSnap.exists()) {
       const data = folderSnap.data();
+      if (typeof data.folderPath === 'string' && data.folderPath.trim()) {
+        folderPathVal = data.folderPath.trim();
+      }
       if (typeof data.lastShotId === 'string' && data.lastShotId.trim()) {
         lastShotId = data.lastShotId.trim();
       }
@@ -390,7 +401,14 @@ export async function loadFolderDecisions(
       }
     }
 
-    return { entries, shardMap, lastShotId, lastShotName, folderUpdatedAtMs };
+    return {
+      entries,
+      shardMap,
+      ...(folderPathVal ? { folderPath: folderPathVal } : {}),
+      lastShotId,
+      lastShotName,
+      folderUpdatedAtMs,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, chunksPath);
   }
@@ -403,6 +421,7 @@ export async function saveFolderDecisionDeltas(params: {
   userId: string;
   folderId: string;
   folderName: string;
+  folderPath?: string;
   shardMap: ShardEntriesMap;
   upserts: Record<string, PersistedDecisionEntry>;
   removals: string[];
@@ -414,6 +433,7 @@ export async function saveFolderDecisionDeltas(params: {
     userId,
     folderId,
     folderName,
+    folderPath: rawFolderPath,
     shardMap,
     upserts,
     removals,
@@ -466,6 +486,8 @@ export async function saveFolderDecisionDeltas(params: {
     typeof lastShotId === 'string' ? lastShotId.trim().slice(0, 256) : '';
   const cleanLastShotName =
     typeof lastShotName === 'string' ? lastShotName.trim().slice(0, 256) : '';
+  const cleanFolderPath =
+    typeof rawFolderPath === 'string' ? rawFolderPath.trim().slice(0, 1024) : '';
 
   const folderPayload: Record<string, unknown> = {
     ownerId: userId,
@@ -475,6 +497,9 @@ export async function saveFolderDecisionDeltas(params: {
     trashCount,
     updatedAt: serverTimestamp(),
   };
+  if (cleanFolderPath) {
+    folderPayload.folderPath = cleanFolderPath;
+  }
   if (cleanLastShotId) {
     folderPayload.lastShotId = cleanLastShotId;
   }
@@ -801,6 +826,7 @@ export async function resetDriveFolderByScope(params: {
     return {
       folderId,
       folderName,
+      ...(loaded.folderPath ? { folderPath: loaded.folderPath } : {}),
       keepCount,
       trashCount,
       lastShotId: loaded.lastShotId,
@@ -818,6 +844,7 @@ export async function resetDriveFolderByScope(params: {
     userId,
     folderId,
     folderName,
+    folderPath: loaded.folderPath,
     shardMap: loaded.shardMap,
     upserts,
     removals,
@@ -837,6 +864,7 @@ export async function resetDriveFolderByScope(params: {
   return {
     folderId,
     folderName,
+    ...(loaded.folderPath ? { folderPath: loaded.folderPath } : {}),
     keepCount,
     trashCount,
     lastShotId: loaded.lastShotId,
@@ -999,9 +1027,10 @@ export async function saveFolderManualSeries(params: {
   userId: string;
   folderId: string;
   folderName: string;
+  folderPath?: string;
   manualSeries: ManualLockedSeries[];
 }): Promise<void> {
-  const { userId, folderId, folderName, manualSeries } = params;
+  const { userId, folderId, folderName, folderPath: rawFolderPath, manualSeries } = params;
   const folderPath = `users/${userId}/folders/${folderId}`;
   const colPath = `${folderPath}/manualSeries`;
   try {
@@ -1013,10 +1042,13 @@ export async function saveFolderManualSeries(params: {
 
     const batch = writeBatch(db);
     if (!existingSnap.exists()) {
+      const cleanFolderPath =
+        typeof rawFolderPath === 'string' ? rawFolderPath.trim().slice(0, 1024) : '';
       batch.set(folderRef, {
         ownerId: userId,
         folderId,
         folderName: (folderName || 'Složka').slice(0, 256),
+        ...(cleanFolderPath ? { folderPath: cleanFolderPath } : {}),
         keepCount: 0,
         trashCount: 0,
         updatedAt: serverTimestamp(),
