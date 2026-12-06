@@ -21,6 +21,41 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
 
+      - name: Resolve current app version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_RUN_NUMBER=""
+          for attempt in 1 2 3; do
+            APK_RUN_NUMBER=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build-android-apk.yml/runs?head_sha=${GITHUB_SHA}&per_page=1" --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)
+            if [ -n "$APK_RUN_NUMBER" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          if [ -z "$APK_RUN_NUMBER" ]; then
+            APK_RUN_NUMBER=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build-android-apk.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)
+          fi
+
+          if [[ "$APK_RUN_NUMBER" =~ ^[0-9]+$ ]]; then
+            RELEASE_TAG="v2.15.${APK_RUN_NUMBER}"
+            BUILD_NUMBER="$APK_RUN_NUMBER"
+          else
+            LATEST_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name // empty' 2>/dev/null || true)
+            if [ -n "$LATEST_TAG" ]; then
+              RELEASE_TAG="$LATEST_TAG"
+            else
+              RELEASE_TAG="v2.15.${GITHUB_RUN_NUMBER}"
+            fi
+            BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          fi
+
+          echo "VITE_APP_VERSION=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "VITE_APP_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "VITE_GITHUB_REPO=${GITHUB_REPOSITORY}" >> "$GITHUB_ENV"
+          echo "Building PWA with version $RELEASE_TAG (build $BUILD_NUMBER)"
+
       - name: Build production bundle
         run: npm run build
 

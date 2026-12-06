@@ -53,6 +53,7 @@ import {
   startUpdateDownloadAndInstall,
 } from '../lib/appUpdater';
 import { APP_VERSION } from '../lib/version';
+import { isCapacitorNativeApp } from '../lib/androidNativeBridge';
 import { AppLanguage, useI18n } from '../lib/i18n';
 import {
   PreferredPhotoEditor,
@@ -117,8 +118,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [installedLabel, setInstalledLabel] = useState<string>(APP_VERSION);
   const [installedCode, setInstalledCode] = useState<number | null>(null);
   const [isNativeAndroid, setIsNativeAndroid] = useState<boolean>(() =>
+    isCapacitorNativeApp() ||
     Boolean(
-      typeof window !== 'undefined' && window.FrameCullNative?.openPhotoInEditor
+      typeof window !== 'undefined' && window.FrameCullNative?.isAvailable?.()
     )
   );
   const [apkSha1, setApkSha1] = useState<string | null>(null);
@@ -317,6 +319,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   }, [initialUpdateCheck]);
 
   useEffect(() => {
+    if (!isNativeAndroid) return;
     if (initialUpdateCheck !== null) return;
     let active = true;
     setIsCheckingUpdate(true);
@@ -334,7 +337,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     return () => {
       active = false;
     };
-  }, [initialUpdateCheck, onUpdateCheckChange]);
+  }, [initialUpdateCheck, isNativeAndroid, onUpdateCheckChange]);
 
   const handleCheckUpdates = async () => {
     setIsCheckingUpdate(true);
@@ -508,10 +511,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           {t('Menu a nastavení', 'Menu & Settings')}
         </h1>
         <p className="mt-1 text-sm text-zinc-400">
-          {t(
-            'Správa jazyka, aktualizací, Google účtu a nastavení zařízení.',
-            'Manage language, updates, Google account, and device preferences.'
-          )}
+          {isNativeAndroid
+            ? t(
+                'Správa jazyka, aktualizací, Google účtu a nastavení zařízení.',
+                'Manage language, updates, Google account, and device preferences.'
+              )
+            : t(
+                'Správa jazyka, Google účtu a nastavení aplikace.',
+                'Manage language, Google account, and app settings.'
+              )}
         </p>
       </div>
 
@@ -571,7 +579,8 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         </div>
       </section>
 
-      {/* 1. In-App APK Updates */}
+      {/* 1. In-App APK Updates (Android APK) / Current Version Only (PWA) */}
+      {isNativeAndroid ? (
       <section
         aria-label={t('Aktualizace aplikace', 'App updates')}
         className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
@@ -764,6 +773,24 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         </div>
 
       </section>
+      ) : (
+        <section
+          aria-label={t('Verze aplikace', 'App version')}
+          className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 flex items-center justify-between gap-4"
+        >
+          <div className="space-y-0.5 min-w-0">
+            <h2 className="font-display text-lg font-semibold text-zinc-100">
+              {t('Verze aplikace', 'App version')}
+            </h2>
+            <p className="text-xs text-zinc-400">
+              {t('Aktuální verze', 'Current version')}
+            </p>
+          </div>
+          <span className="font-mono text-sm font-semibold text-zinc-100 tabular-nums shrink-0">
+            {installedLabel}
+          </span>
+        </section>
+      )}
 
       {/* 2. Google Account & Remembered Login */}
       <section

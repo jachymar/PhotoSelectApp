@@ -5827,32 +5827,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               (s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'
             ));
 
-  const renderExifLine = (
-    shot: PhotoShotItem,
-    media?: ResolvedPhotoMedia,
-    tempOnly?: boolean
-  ) => {
-    const exif = media?.exif;
-    const parts: string[] = [
-      shot.formatSummary,
-      formatBytes(shot.totalBytes),
-    ];
-    if (exif?.model) parts.push(exif.model);
-    if (exif?.focalLength) parts.push(`${Math.round(exif.focalLength)}mm`);
-    if (exif?.aperture) parts.push(`f/${exif.aperture}`);
-    const shutter = formatShutterSpeed(exif?.exposureTime);
-    if (shutter) parts.push(shutter);
-    if (exif?.iso) parts.push(`ISO ${exif.iso}`);
-    if (tempOnly) {
-      parts.push(
-        t('Dočasný náhled · doostřuji', 'Temp preview · sharpening')
-      );
-    } else if (media?.source === 'raw-embedded') {
-      parts.push(t('RAW náhled', 'RAW preview'));
-    }
-    return parts.join(' · ');
-  };
-
   const visiblePickedFiles = pickedFiles.slice(0, pickedVisibleLimit);
   const hiddenPickedCount = Math.max(
     0,
@@ -6178,13 +6152,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                         <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
                         {t('Pár', 'Pair')}: {displayedShot.formatSummary}
                       </span>
-                    )}
-                  </p>
-                  <p className="font-mono text-[11px] sm:text-xs text-zinc-300/90 truncate tabular-nums">
-                    {renderExifLine(
-                      displayedShot,
-                      currentSharp,
-                      isShowingTempOnly
                     )}
                   </p>
                 </div>

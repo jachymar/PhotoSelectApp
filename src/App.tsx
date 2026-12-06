@@ -71,6 +71,7 @@ import {
   testFirestoreConnection,
 } from './lib/cullPersistence';
 import { UpdateCheckResult, checkForAppUpdate } from './lib/appUpdater';
+import { isCapacitorNativeApp } from './lib/androidNativeBridge';
 import { AppView, Header } from './components/Header';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PhoneStorageHub } from './components/PhoneStorageHub';
@@ -330,11 +331,12 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const isNativeApp = isCapacitorNativeApp();
     let lastUpdateSyncAtMs = 0;
     const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 
     const runAutoUpdateSync = () => {
-      if (cancelled) return;
+      if (cancelled || !isNativeApp) return;
       const now = Date.now();
       if (now - lastUpdateSyncAtMs < AUTO_SYNC_INTERVAL_MS) return;
       lastUpdateSyncAtMs = now;
@@ -351,9 +353,11 @@ export default function App() {
       }
     }, 9500);
 
-    const updateTimer = window.setTimeout(() => {
-      runAutoUpdateSync();
-    }, 2500);
+    const updateTimer = isNativeApp
+      ? window.setTimeout(() => {
+          runAutoUpdateSync();
+        }, 2500)
+      : null;
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -361,13 +365,19 @@ export default function App() {
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (isNativeApp) {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     return () => {
       cancelled = true;
       window.clearTimeout(sweepTimer);
-      window.clearTimeout(updateTimer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (updateTimer !== null) {
+        window.clearTimeout(updateTimer);
+      }
+      if (isNativeApp) {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, []);
 
