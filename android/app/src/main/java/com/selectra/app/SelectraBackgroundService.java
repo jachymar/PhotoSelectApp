@@ -1273,8 +1273,9 @@ public class SelectraBackgroundService extends Service {
                         preparedFile = copyUriToTempFile(uriStr, finalName);
                     } else if (!driveFileId.isEmpty()) {
                         final File[] dlHolder = new File[1];
+                        final String downloadFileName = finalName;
                         String updatedDriveTok = executeWithNetworkAndRetry(job, isEn, DRIVE_OAUTH_SCOPE, "drive", accountEmail, driveToken, (tok) -> {
-                            dlHolder[0] = downloadDriveFileToTemp(driveFileId, tok, finalName);
+                            dlHolder[0] = downloadDriveFileToTemp(driveFileId, tok, downloadFileName);
                             return null;
                         });
                         if (updatedDriveTok != null) driveToken = updatedDriveTok;
