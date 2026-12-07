@@ -113,6 +113,37 @@ export interface NativeOpenInEditorOptions {
   mimeType?: string | null;
 }
 
+export interface NativeGooglePhotosAuthResult {
+  available?: boolean;
+  cancelled?: boolean;
+  accessToken?: string;
+  email?: string | null;
+}
+
+export interface NativeGooglePhotosApiResponse {
+  status: number;
+  ok: boolean;
+  body: string;
+}
+
+export interface NativeGooglePhotosUploadOptions {
+  photosAccessToken: string;
+  uri?: string | null;
+  driveFileId?: string | null;
+  driveAccessToken?: string | null;
+  fileName: string;
+  mimeType?: string | null;
+  convertRawToJpg?: boolean;
+  exifHints?: NativePhotoExifHints | null;
+}
+
+export interface NativeGooglePhotosUploadResult {
+  uploadToken: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
 export interface LocalStoragePermissionStatus {
   granted: boolean;
   apiLevel: number;
@@ -263,6 +294,21 @@ export interface FrameCullNativeBridge {
   onSharePhotoProgress?(
     listener: (progress: NativeSharePhotoProgress) => void
   ): Promise<() => void>;
+  requestGooglePhotosAuth?(options?: {
+    interactive?: boolean;
+    forceAccountSelect?: boolean;
+    loginHint?: string | null;
+    invalidateToken?: string | null;
+  }): Promise<NativeGooglePhotosAuthResult | null>;
+  googlePhotosApiRequest?(options: {
+    method: 'GET' | 'POST';
+    path: string;
+    accessToken: string;
+    body?: string | null;
+  }): Promise<NativeGooglePhotosApiResponse>;
+  uploadPhotoToGooglePhotos?(
+    options: NativeGooglePhotosUploadOptions
+  ): Promise<NativeGooglePhotosUploadResult>;
 }
 
 declare global {

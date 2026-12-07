@@ -11,6 +11,10 @@ import type {
   NativeApkInstallResult,
   NativeAppBuildInfo,
   NativeBatchOpResult,
+  NativeGooglePhotosApiResponse,
+  NativeGooglePhotosAuthResult,
+  NativeGooglePhotosUploadOptions,
+  NativeGooglePhotosUploadResult,
   NativeOpenInEditorOptions,
   NativePersistedFolderInfo,
   NativePhotoEditorApp,
@@ -132,6 +136,21 @@ interface SelectraNativePluginContract {
     eventName: 'sharePhotoProgress',
     listenerFunc: (progress: NativeSharePhotoProgress) => void
   ): Promise<PluginListenerHandle>;
+  requestGooglePhotosAuth(options: {
+    interactive?: boolean;
+    forceAccountSelect?: boolean;
+    loginHint?: string | null;
+    invalidateToken?: string | null;
+  }): Promise<NativeGooglePhotosAuthResult>;
+  googlePhotosApiRequest(options: {
+    method: 'GET' | 'POST';
+    path: string;
+    accessToken: string;
+    body?: string | null;
+  }): Promise<NativeGooglePhotosApiResponse>;
+  uploadPhotoToGooglePhotos(
+    options: NativeGooglePhotosUploadOptions
+  ): Promise<NativeGooglePhotosUploadResult>;
 }
 
 const SelectraNative =
@@ -468,6 +487,30 @@ export function initAndroidNativeBridge(): void {
       return () => {
         void handle.remove();
       };
+    },
+
+    async requestGooglePhotosAuth(options) {
+      const res = await SelectraNative.requestGooglePhotosAuth({
+        interactive: options?.interactive ?? true,
+        forceAccountSelect: Boolean(options?.forceAccountSelect),
+        loginHint: options?.loginHint ?? null,
+        invalidateToken: options?.invalidateToken ?? null,
+      });
+      if (!res) return null;
+      return res;
+    },
+
+    async googlePhotosApiRequest(options) {
+      return await SelectraNative.googlePhotosApiRequest({
+        method: options.method,
+        path: options.path,
+        accessToken: options.accessToken,
+        body: options.body ?? null,
+      });
+    },
+
+    async uploadPhotoToGooglePhotos(options) {
+      return await SelectraNative.uploadPhotoToGooglePhotos(options);
     },
   };
 

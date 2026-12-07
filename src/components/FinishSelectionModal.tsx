@@ -17,6 +17,8 @@ import {
   ChevronRight,
   Search,
   Plus,
+  CloudUpload,
+  RefreshCw,
 } from 'lucide-react';
 import {
   AuthExpiredError,
@@ -49,10 +51,24 @@ import {
 import { getFastPreviewThumbnailUrl } from '../lib/rawParser';
 import { triggerHaptic } from '../lib/haptics';
 import { useI18n } from '../lib/i18n';
+import {
+  GooglePhotosAlbum,
+  GooglePhotosApiError,
+  GooglePhotosSession,
+  UploadedPhotoBatchItem,
+  clearGooglePhotosSession,
+  commitUploadedPhotosToGooglePhotos,
+  connectGooglePhotos,
+  createGooglePhotosAlbum,
+  getCachedGooglePhotosSession,
+  listAppCreatedGooglePhotosAlbums,
+  uploadSinglePhotoBytesToGooglePhotos,
+} from '../lib/googlePhotosApi';
 
 export type LikedTransferMode = 'copy' | 'move';
 export type ExportFormatFilter = 'all' | 'jpg' | 'raw';
-export type ExportDestinationMode = 'subfolder' | 'external';
+export type ExportDestinationMode = 'subfolder' | 'external' | 'google-photos';
+export type GooglePhotosTargetMode = 'new-album' | 'existing-album' | 'library';
 
 const LOCAL_EXPORTED_HISTORY_PREFIX = 'selectra_liked_exported_v1:';
 const FOLDER_NAME_PRESETS_CS = ['Liked', 'Výběr', 'Upravené', 'Finální'];
@@ -213,13 +229,28 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     failed: { file: DrivePhotoFile; error: string }[];
   } | null>(null);
 
+  // Google Photos export state
+  const [photosSession, setPhotosSession] =
+    useState<GooglePhotosSession | null>(() => getCachedGooglePhotosSession());
+  const [isConnectingPhotos, setIsConnectingPhotos] = useState(false);
+  const [photosTargetMode, setPhotosTargetMode] =
+    useState<GooglePhotosTargetMode>('new-album');
+  const [photosNewAlbumTitle, setPhotosNewAlbumTitle] = useState('');
+  const [photosAlbums, setPhotosAlbums] = useState<GooglePhotosAlbum[]>([]);
+  const [isLoadingPhotosAlbums, setIsLoadingPhotosAlbums] = useState(false);
+  const [selectedPhotosAlbumId, setSelectedPhotosAlbumId] =
+    useState<string>('');
+  const [convertRawForPhotos, setConvertRawForPhotos] = useState<boolean>(true);
+
   const sourceKind =
     folder?.sourceKind || pickedFiles[0]?.sourceKind || 'drive';
   const capabilities = folder?.capabilities;
   const isDrive = sourceKind === 'drive';
   const isAndroidSaf = sourceKind === 'android-saf';
+  const isGooglePhotosMode = destinationMode === 'google-photos';
   const canUseWebDirPicker = !isDrive && !isAndroidSaf && supportsWebDirectoryPicker();
   const isReadOnlyLocal =
+    !isGooglePhotosMode &&
     !isDrive &&
     !isAndroidSaf &&
     !(destinationMode === 'external' && externalWebDirHandle) &&
@@ -233,7 +264,28 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
   const getCrumbLabel = (crumb: { id: string; name: string }) =>
     crumb.id === 'root' ? t('Můj disk', 'My Drive') : crumb.name;
 
+  const selectedPhotosAlbum = useMemo(
+    () => photosAlbums.find((a) => a.id === selectedPhotosAlbumId) || null,
+    [photosAlbums, selectedPhotosAlbumId]
+  );
+
   const targetDisplayLabel = useMemo(() => {
+    if (destinationMode === 'google-photos') {
+      if (photosTargetMode === 'library') {
+        return t('Google Fotky (knihovna)', 'Google Photos (Library)');
+      }
+      if (photosTargetMode === 'existing-album') {
+        return selectedPhotosAlbum
+          ? `Google Fotky / ${selectedPhotosAlbum.title}`
+          : t('Google Fotky (album)', 'Google Photos (Album)');
+      }
+      const title =
+        photosNewAlbumTitle.trim() ||
+        folder?.name ||
+        cleanFolderName ||
+        'Selectra';
+      return `Google Fotky / ${title}`;
+    }
     if (destinationMode === 'subfolder') {
       return folder?.name
         ? `${folder.name} / ${cleanFolderName}`
@@ -265,6 +317,9 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     return cleanFolderName;
   }, [
     destinationMode,
+    photosTargetMode,
+    selectedPhotosAlbum,
+    photosNewAlbumTitle,
     folder?.name,
     cleanFolderName,
     isDrive,
@@ -331,7 +386,65 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     setProgress({ done: 0, total: 0 });
     setSummary(null);
     setCachedTargetDriveFolderId(null);
-  }, [isOpen]);
+    setPhotosSession(getCachedGooglePhotosSession());
+    setIsConnectingPhotos(false);
+    setPhotosTargetMode('new-album');
+    setPhotosNewAlbumTitle(folder?.name?.trim() || readPreferredExportFolderName());
+    setPhotosAlbums([]);
+    setSelectedPhotosAlbumId('');
+    setConvertRawForPhotos(true);
+  }, [isOpen, folder?.name]);
+
+  // Silently connect Google Photos & load Selectra-created albums when user picks Google Photos mode
+  useEffect(() => {
+    if (!isOpen || destinationMode !== 'google-photos') return;
+    let cancelled = false;
+
+    const loadSessionAndAlbums = async () => {
+      let activeSession = getCachedGooglePhotosSession();
+      if (!activeSession) {
+        try {
+          activeSession = await connectGooglePhotos({ interactive: false });
+        } catch {
+          activeSession = null;
+        }
+      }
+      if (cancelled) return;
+      setPhotosSession(activeSession);
+      if (!activeSession?.accessToken) return;
+
+      setIsLoadingPhotosAlbums(true);
+      try {
+        const list = await listAppCreatedGooglePhotosAlbums(
+          activeSession.accessToken
+        );
+        if (cancelled) return;
+        setPhotosAlbums(list);
+        if (list.length > 0) {
+          setSelectedPhotosAlbumId((prev) =>
+            list.some((a) => a.id === prev) ? prev : list[0].id
+          );
+        }
+      } catch (err: unknown) {
+        if (cancelled) return;
+        if (err instanceof GooglePhotosApiError && err.isAuthError) {
+          clearGooglePhotosSession();
+          setPhotosSession(null);
+        } else if (err instanceof GooglePhotosApiError && err.isApiDisabledError) {
+          setPermissionError(err.message);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingPhotosAlbums(false);
+        }
+      }
+    };
+
+    void loadSessionAndAlbums();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, destinationMode]);
 
   // Load Drive folders when browsing external destination on Google Drive
   useEffect(() => {
@@ -397,7 +510,9 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
         const historyKey = `${destinationMode}:${targetDisplayLabel}`;
 
         try {
-          if (isDrive && accessToken && folder?.id) {
+          if (destinationMode === 'google-photos') {
+            existingNames = loadExportedNamesHistory(folder?.id, historyKey);
+          } else if (isDrive && accessToken && folder?.id) {
             if (destinationMode === 'subfolder') {
               const sub = await findDriveSubfolder(
                 accessToken,
@@ -698,8 +813,388 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     }
   };
 
+  const handleConnectGooglePhotos = async (forceAccountSelect = false) => {
+    if (isConnectingPhotos || isProcessing) return;
+    setIsConnectingPhotos(true);
+    setPermissionError(null);
+    try {
+      const session = await connectGooglePhotos({
+        interactive: true,
+        forceAccountSelect,
+        invalidateToken: forceAccountSelect
+          ? photosSession?.accessToken ?? null
+          : null,
+      });
+      if (!session) {
+        return;
+      }
+      setPhotosSession(session);
+      setIsLoadingPhotosAlbums(true);
+      try {
+        const list = await listAppCreatedGooglePhotosAlbums(session.accessToken);
+        setPhotosAlbums(list);
+        if (list.length > 0) {
+          setSelectedPhotosAlbumId((prev) =>
+            list.some((a) => a.id === prev) ? prev : list[0].id
+          );
+        }
+      } catch (albumErr: unknown) {
+        if (albumErr instanceof GooglePhotosApiError) {
+          setPermissionError(albumErr.message);
+        }
+      } finally {
+        setIsLoadingPhotosAlbums(false);
+      }
+      triggerHaptic('selection');
+    } catch (err: unknown) {
+      setPermissionError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Nepodařilo se připojit účet Google Fotek.',
+              'Could not connect your Google Photos account.'
+            )
+      );
+    } finally {
+      setIsConnectingPhotos(false);
+    }
+  };
+
+  const handleRefreshPhotosAlbums = async () => {
+    if (!photosSession?.accessToken || isLoadingPhotosAlbums || isProcessing) {
+      return;
+    }
+    setIsLoadingPhotosAlbums(true);
+    setPermissionError(null);
+    try {
+      const list = await listAppCreatedGooglePhotosAlbums(
+        photosSession.accessToken
+      );
+      setPhotosAlbums(list);
+      if (list.length > 0) {
+        setSelectedPhotosAlbumId((prev) =>
+          list.some((a) => a.id === prev) ? prev : list[0].id
+        );
+      }
+    } catch (err: unknown) {
+      if (err instanceof GooglePhotosApiError && err.isAuthError) {
+        clearGooglePhotosSession();
+        setPhotosSession(null);
+      }
+      setPermissionError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Nepodařilo se načíst alba z Google Fotek.',
+              'Could not load Google Photos albums.'
+            )
+      );
+    } finally {
+      setIsLoadingPhotosAlbums(false);
+    }
+  };
+
+  const handleExportToGooglePhotos = async () => {
+    if (selectedFiles.length === 0 || isProcessing || isCheckingExisting) return;
+
+    setPermissionError(null);
+
+    if (photosTargetMode === 'existing-album' && !selectedPhotosAlbumId) {
+      setPermissionError(
+        t(
+          'Nejprve vyberte existující album nebo zvolte vytvoření nového alba.',
+          'Select an existing album first or choose to create a new album.'
+        )
+      );
+      return;
+    }
+
+    let activeSession = photosSession || getCachedGooglePhotosSession();
+    if (!activeSession?.accessToken) {
+      setIsConnectingPhotos(true);
+      try {
+        activeSession = await connectGooglePhotos({ interactive: true });
+        if (activeSession) {
+          setPhotosSession(activeSession);
+        }
+      } catch (err: unknown) {
+        setPermissionError(
+          err instanceof Error
+            ? err.message
+            : t(
+                'Nepodařilo se připojit k Google Fotkám.',
+                'Could not connect to Google Photos.'
+              )
+        );
+        return;
+      } finally {
+        setIsConnectingPhotos(false);
+      }
+    }
+
+    if (!activeSession?.accessToken) {
+      return;
+    }
+
+    triggerHaptic('selection');
+    setIsProcessing(true);
+    setProgress({ done: 0, total: selectedFiles.length });
+
+    let currentPhotosToken = activeSession.accessToken;
+    const processedIds: string[] = [];
+    const newlyExportedNames: string[] = [];
+    const failedItems: { file: DrivePhotoFile; error: string }[] = [];
+    const historyKey = `${destinationMode}:${targetDisplayLabel}`;
+
+    const refreshPhotosTokenOnce = async (): Promise<string | null> => {
+      try {
+        const refreshed = await connectGooglePhotos({
+          interactive: false,
+          invalidateToken: currentPhotosToken,
+        });
+        if (refreshed?.accessToken) {
+          currentPhotosToken = refreshed.accessToken;
+          setPhotosSession(refreshed);
+          return refreshed.accessToken;
+        }
+      } catch {
+        // Ignore silent refresh error
+      }
+      clearGooglePhotosSession();
+      setPhotosSession(null);
+      return null;
+    };
+
+    try {
+      let targetAlbumId: string | null = null;
+      let targetAlbumDisplay = t(
+        'knihovny Google Fotek',
+        'Google Photos library'
+      );
+
+      if (photosTargetMode === 'new-album') {
+        const albumTitle =
+          photosNewAlbumTitle.trim() ||
+          folder?.name?.trim() ||
+          cleanFolderName ||
+          'Selectra';
+        try {
+          const created = await createGooglePhotosAlbum(
+            currentPhotosToken,
+            albumTitle
+          );
+          targetAlbumId = created.id;
+          targetAlbumDisplay = isEn
+            ? `album "${created.title}"`
+            : `alba „${created.title}“`;
+          setPhotosAlbums((prev) => [created, ...prev]);
+          setSelectedPhotosAlbumId(created.id);
+        } catch (err: unknown) {
+          if (err instanceof GooglePhotosApiError && err.isAuthError) {
+            const refreshed = await refreshPhotosTokenOnce();
+            if (!refreshed) throw err;
+            const created = await createGooglePhotosAlbum(
+              refreshed,
+              albumTitle
+            );
+            targetAlbumId = created.id;
+            targetAlbumDisplay = isEn
+              ? `album "${created.title}"`
+              : `alba „${created.title}“`;
+            setPhotosAlbums((prev) => [created, ...prev]);
+            setSelectedPhotosAlbumId(created.id);
+          } else {
+            throw err;
+          }
+        }
+      } else if (photosTargetMode === 'existing-album') {
+        targetAlbumId = selectedPhotosAlbumId;
+        targetAlbumDisplay = selectedPhotosAlbum
+          ? isEn
+            ? `album "${selectedPhotosAlbum.title}"`
+            : `alba „${selectedPhotosAlbum.title}“`
+          : t('vybraného alba', 'selected album');
+      }
+
+      const pendingCommit: UploadedPhotoBatchItem[] = [];
+      const flushCommitBatch = async () => {
+        if (pendingCommit.length === 0) return;
+        const batchToCommit = pendingCommit.splice(0, pendingCommit.length);
+        try {
+          const res = await commitUploadedPhotosToGooglePhotos({
+            photosAccessToken: currentPhotosToken,
+            items: batchToCommit,
+            albumId: targetAlbumId,
+          });
+          processedIds.push(...res.succeededIds);
+          newlyExportedNames.push(...res.succeededNames);
+          failedItems.push(...res.failed);
+        } catch (commitErr: unknown) {
+          if (commitErr instanceof GooglePhotosApiError && commitErr.isAuthError) {
+            const refreshed = await refreshPhotosTokenOnce();
+            if (refreshed) {
+              const res = await commitUploadedPhotosToGooglePhotos({
+                photosAccessToken: refreshed,
+                items: batchToCommit,
+                albumId: targetAlbumId,
+              });
+              processedIds.push(...res.succeededIds);
+              newlyExportedNames.push(...res.succeededNames);
+              failedItems.push(...res.failed);
+              return;
+            }
+          }
+          const msg =
+            commitErr instanceof Error
+              ? commitErr.message
+              : t(
+                  'Nepodařilo se uložit nahrané fotky do Google Fotek.',
+                  'Failed to commit uploaded photos to Google Photos.'
+                );
+          for (const item of batchToCommit) {
+            failedItems.push({ file: item.file, error: msg });
+          }
+        }
+      };
+
+      const concurrency = 2;
+      let fatalApiDisabledError: string | null = null;
+
+      for (let i = 0; i < selectedFiles.length; i += concurrency) {
+        if (fatalApiDisabledError) break;
+        const batch = selectedFiles.slice(i, i + concurrency);
+        await Promise.all(
+          batch.map(async (file) => {
+            if (fatalApiDisabledError) return;
+            try {
+              const uploaded = await uploadSinglePhotoBytesToGooglePhotos({
+                file,
+                photosAccessToken: currentPhotosToken,
+                driveAccessToken: accessToken,
+                convertRawToJpg: convertRawForPhotos,
+              });
+              pendingCommit.push({
+                file,
+                uploadToken: uploaded.uploadToken,
+                uploadedFileName: uploaded.uploadedFileName,
+              });
+            } catch (err: unknown) {
+              if (err instanceof GooglePhotosApiError && err.isApiDisabledError) {
+                fatalApiDisabledError = err.message;
+                failedItems.push({ file, error: err.message });
+              } else if (err instanceof GooglePhotosApiError && err.isAuthError) {
+                const refreshed = await refreshPhotosTokenOnce();
+                if (refreshed) {
+                  try {
+                    const retry = await uploadSinglePhotoBytesToGooglePhotos({
+                      file,
+                      photosAccessToken: refreshed,
+                      driveAccessToken: accessToken,
+                      convertRawToJpg: convertRawForPhotos,
+                    });
+                    pendingCommit.push({
+                      file,
+                      uploadToken: retry.uploadToken,
+                      uploadedFileName: retry.uploadedFileName,
+                    });
+                  } catch (retryErr: unknown) {
+                    failedItems.push({
+                      file,
+                      error:
+                        retryErr instanceof Error
+                          ? retryErr.message
+                          : t('Chyba nahrávání', 'Upload error'),
+                    });
+                  }
+                } else {
+                  failedItems.push({ file, error: err.message });
+                }
+              } else {
+                failedItems.push({
+                  file,
+                  error:
+                    err instanceof Error
+                      ? err.message
+                      : t('Chyba nahrávání', 'Upload error'),
+                });
+              }
+            } finally {
+              setProgress((p) => ({ ...p, done: p.done + 1 }));
+            }
+          })
+        );
+
+        if (pendingCommit.length >= 20) {
+          await flushCommitBatch();
+          if (newlyExportedNames.length > 0) {
+            saveExportedNamesHistory(folder?.id, historyKey, newlyExportedNames);
+          }
+        }
+      }
+
+      if (fatalApiDisabledError) {
+        setPermissionError(fatalApiDisabledError);
+      }
+
+      await flushCommitBatch();
+
+      if (newlyExportedNames.length > 0) {
+        saveExportedNamesHistory(folder?.id, historyKey, newlyExportedNames);
+        setExistingInLikedNames((prev) => {
+          const next = new Set(prev);
+          for (const n of newlyExportedNames) {
+            next.add(normalizeFileNameKey(n));
+          }
+          return next;
+        });
+      }
+
+      setIsProcessing(false);
+      triggerHaptic('confirm');
+
+      const count = processedIds.length;
+      const noun = plural(
+        count,
+        ['fotku', 'fotky', 'fotek'],
+        ['photo', 'photos']
+      );
+      const customMsg =
+        count > 0
+          ? isEn
+            ? `Uploaded ${formatNumber(count)} ${noun} to Google Photos (${targetAlbumDisplay}).`
+            : `Nahráno do Google Fotek (${targetAlbumDisplay}): ${formatNumber(count)} ${plural(count, ['soubor', 'soubory', 'souborů'], ['file', 'files'])}.`
+          : undefined;
+
+      if (failedItems.length === 0) {
+        onComplete(processedIds, 'copy', [], customMsg);
+      } else {
+        setSummary({
+          processedCount: count,
+          skippedCount: skippedExistingCount,
+          failed: failedItems,
+        });
+        onComplete(processedIds, 'copy', failedItems, customMsg);
+      }
+    } catch (err: unknown) {
+      setIsProcessing(false);
+      setPermissionError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Export do Google Fotek se nezdařil.',
+              'Export to Google Photos failed.'
+            )
+      );
+    }
+  };
+
   const handleConfirmExportToLiked = async () => {
     if (selectedFiles.length === 0 || isProcessing || isCheckingExisting) return;
+
+    if (destinationMode === 'google-photos') {
+      await handleExportToGooglePhotos();
+      return;
+    }
 
     triggerHaptic('selection');
     setPermissionError(null);
@@ -1192,61 +1687,65 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             </div>
           )}
 
-          {/* Destination Folder Name + Location Mode (Subfolder vs External Folder) */}
+          {/* Destination Folder Name + Location Mode (Subfolder vs External Folder vs Google Photos) */}
           <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3 sm:p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <label
-                htmlFor="export-folder-name-input"
-                className="text-xs font-semibold text-zinc-200"
-              >
-                {t(
-                  'Název cílové složky pro vybrané fotky',
-                  'Destination folder name for picked photos'
-                )}
-              </label>
-              <div className="flex flex-wrap items-center gap-1">
-                {folderNamePresets.map((preset) => {
-                  const active =
-                    cleanFolderName.toLowerCase() === preset.toLowerCase();
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={isProcessing}
-                      onClick={() => {
-                        setCustomFolderName(preset);
-                        writePreferredExportFolderName(preset);
-                      }}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                          : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            {!isGooglePhotosMode && (
+              <>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <label
+                    htmlFor="export-folder-name-input"
+                    className="text-xs font-semibold text-zinc-200"
+                  >
+                    {t(
+                      'Název cílové složky pro vybrané fotky',
+                      'Destination folder name for picked photos'
+                    )}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {folderNamePresets.map((preset) => {
+                      const active =
+                        cleanFolderName.toLowerCase() === preset.toLowerCase();
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => {
+                            setCustomFolderName(preset);
+                            writePreferredExportFolderName(preset);
+                          }}
+                          className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-            <input
-              id="export-folder-name-input"
-              type="text"
-              value={customFolderName}
-              disabled={isProcessing}
-              onChange={(e) => setCustomFolderName(e.target.value)}
-              placeholder="Liked"
-              maxLength={80}
-              className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-zinc-700 bg-[#141417] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
-            />
+                <input
+                  id="export-folder-name-input"
+                  type="text"
+                  value={customFolderName}
+                  disabled={isProcessing}
+                  onChange={(e) => setCustomFolderName(e.target.value)}
+                  placeholder="Liked"
+                  maxLength={80}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-zinc-700 bg-[#141417] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                />
+              </>
+            )}
 
-            {/* Location Mode: Subfolder inside current folder vs Any External Folder */}
+            {/* Location Mode: Subfolder vs Any External Folder vs Google Photos */}
             <div className="space-y-2 pt-1">
               <p className="text-xs font-medium text-zinc-400">
-                {t('Kam složku uložit', 'Where to save')}
+                {t('Kam exportovat vybrané fotky', 'Where to export picked photos')}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
                   disabled={isProcessing}
@@ -1260,15 +1759,15 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                   <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                     <FolderPlus className="w-4 h-4 text-amber-400 shrink-0" />
                     <span className="truncate">
-                      {t('Podsložka v aktuální složce', 'Subfolder in current')}
+                      {t('Podsložka', 'Subfolder')}
                     </span>
                   </p>
                   <p className="mt-0.5 text-[11px] text-zinc-400 truncate">
                     {folder?.name
                       ? `${folder.name} / ${cleanFolderName}`
                       : isEn
-                        ? `Creates subfolder "${cleanFolderName}"`
-                        : `Vytvoří podsložku „${cleanFolderName}“`}
+                        ? `Creates "${cleanFolderName}"`
+                        : `Vytvoří „${cleanFolderName}“`}
                   </p>
                 </button>
 
@@ -1285,18 +1784,271 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                   <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                     <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
                     <span className="truncate">
-                      {t('Jiná složka (kdekoliv)', 'Another folder')}
+                      {t('Jiná složka', 'Another folder')}
                     </span>
                   </p>
                   <p className="mt-0.5 text-[11px] text-zinc-400 truncate">
                     {t(
-                      'Procházet existující složky nebo vytvořit novou mimo zdroj',
-                      'Browse existing folders or create a new one elsewhere'
+                      'Vybrat složku jinde',
+                      'Pick a folder elsewhere'
+                    )}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => setDestinationMode('google-photos')}
+                  className={`text-left p-2.5 sm:p-3 rounded-xl border transition-colors cursor-pointer ${
+                    destinationMode === 'google-photos'
+                      ? 'border-amber-500/70 bg-amber-500/10'
+                      : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-700'
+                  }`}
+                >
+                  <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
+                    <CloudUpload className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span className="truncate">
+                      {t('Google Fotky', 'Google Photos')}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                    {t(
+                      'Nahrát přímo do alba / knihovny',
+                      'Upload to album or library'
                     )}
                   </p>
                 </button>
               </div>
             </div>
+
+            {/* Google Photos Panel */}
+            {destinationMode === 'google-photos' && (
+              <div className="mt-2 pt-3 border-t border-zinc-800/90 space-y-3">
+                {/* Account Connection Row */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#141417] p-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-200 truncate">
+                      {photosSession
+                        ? `${t('Připojeno k Google Fotkám:', 'Connected to Google Photos:')} ${photosSession.email || t('Google účet', 'Google account')}`
+                        : t(
+                            'Google Fotky zatím nejsou připojené',
+                            'Google Photos is not connected yet'
+                          )}
+                    </p>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      {photosSession
+                        ? t(
+                            'Originální soubory ve složce zůstanou nedotčené.',
+                            'Original files in your folder stay untouched.'
+                          )
+                        : t(
+                            'Jednorázově povolte nahrávání fotek do svého účtu Google.',
+                            'Grant one-time permission to upload photos to your Google account.'
+                          )}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {photosSession ? (
+                      <button
+                        type="button"
+                        disabled={isConnectingPhotos || isProcessing}
+                        onClick={() => void handleConnectGooglePhotos(true)}
+                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-40"
+                      >
+                        {isConnectingPhotos
+                          ? t('Připojuji…', 'Connecting…')
+                          : t('Změnit účet', 'Switch account')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isConnectingPhotos || isProcessing}
+                        onClick={() => void handleConnectGooglePhotos(false)}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                      >
+                        {isConnectingPhotos ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CloudUpload className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isConnectingPhotos
+                            ? t('Připojuji…', 'Connecting…')
+                            : t('Připojit Google Fotky', 'Connect Google Photos')}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Target inside Google Photos: New album / Existing Selectra album / Library only */}
+                <div className="space-y-2">
+                  <div
+                    className="grid grid-cols-3 gap-1.5 p-1 rounded-xl border border-zinc-800 bg-[#141417]"
+                    role="group"
+                    aria-label={t(
+                      'Cíl v Google Fotkách',
+                      'Google Photos destination'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => setPhotosTargetMode('new-album')}
+                      className={`min-h-[34px] px-2 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        photosTargetMode === 'new-album'
+                          ? 'bg-amber-500 text-zinc-950'
+                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                      }`}
+                    >
+                      {t('Nové album', 'New album')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => setPhotosTargetMode('existing-album')}
+                      className={`min-h-[34px] px-2 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        photosTargetMode === 'existing-album'
+                          ? 'bg-amber-500 text-zinc-950'
+                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                      }`}
+                    >
+                      {t('Album Selectry', 'Selectra album')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => setPhotosTargetMode('library')}
+                      className={`min-h-[34px] px-2 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        photosTargetMode === 'library'
+                          ? 'bg-amber-500 text-zinc-950'
+                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                      }`}
+                    >
+                      {t('Jen knihovna', 'Library only')}
+                    </button>
+                  </div>
+
+                  {photosTargetMode === 'new-album' && (
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="google-photos-album-input"
+                        className="text-[11px] font-medium text-zinc-400"
+                      >
+                        {t(
+                          'Název nového alba v Google Fotkách',
+                          'New Google Photos album name'
+                        )}
+                      </label>
+                      <input
+                        id="google-photos-album-input"
+                        type="text"
+                        value={photosNewAlbumTitle}
+                        disabled={isProcessing}
+                        onChange={(e) => setPhotosNewAlbumTitle(e.target.value)}
+                        placeholder={folder?.name || 'Selectra'}
+                        maxLength={120}
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#141417] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  )}
+
+                  {photosTargetMode === 'existing-album' && (
+                    <div className="rounded-xl border border-zinc-800 bg-[#141417] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-zinc-400">
+                          {t(
+                            'Alba vytvořená přes Selectru (Google API nepovoluje zápis do cizích alb):',
+                            'Albums created by Selectra (Google API only allows adding to app-created albums):'
+                          )}
+                        </span>
+                        {photosSession && (
+                          <button
+                            type="button"
+                            disabled={isLoadingPhotosAlbums || isProcessing}
+                            onClick={() => void handleRefreshPhotosAlbums()}
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+                            aria-label={t('Obnovit alba', 'Refresh albums')}
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${isLoadingPhotosAlbums ? 'animate-spin text-amber-400' : ''}`}
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      {!photosSession ? (
+                        <p className="text-xs text-zinc-500 py-2 text-center">
+                          {t(
+                            'Nejprve klikněte na „Připojit Google Fotky“ výše.',
+                            'Click "Connect Google Photos" above first.'
+                          )}
+                        </p>
+                      ) : isLoadingPhotosAlbums ? (
+                        <div className="py-2.5 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                          <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                          <span>
+                            {t('Načítám alba…', 'Loading albums…')}
+                          </span>
+                        </div>
+                      ) : photosAlbums.length === 0 ? (
+                        <p className="text-xs text-zinc-500 py-2 text-center">
+                          {t(
+                            'Zatím nemáte žádné album vytvořené ze Selectry. Přepněte na „Nové album“.',
+                            'No albums created by Selectra yet. Switch to "New album".'
+                          )}
+                        </p>
+                      ) : (
+                        <div className="max-h-32 overflow-y-auto rounded-lg border border-zinc-800/90 bg-[#09090B] divide-y divide-zinc-800/60">
+                          {photosAlbums.map((album) => {
+                            const active = selectedPhotosAlbumId === album.id;
+                            return (
+                              <button
+                                key={album.id}
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={() => setSelectedPhotosAlbumId(album.id)}
+                                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-left transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-amber-500/15 text-amber-200 font-semibold'
+                                    : 'text-zinc-200 hover:bg-zinc-900'
+                                }`}
+                              >
+                                <span className="truncate">{album.title}</span>
+                                {typeof album.mediaItemsCount === 'number' && (
+                                  <span className="text-[11px] text-zinc-400 tabular-nums shrink-0">
+                                    {formatNumber(album.mediaItemsCount)}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* RAW conversion toggle for Google Photos */}
+                {rawFiles.length > 0 && (
+                  <label className="flex items-start gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={convertRawForPhotos}
+                      disabled={isProcessing}
+                      onChange={(e) => setConvertRawForPhotos(e.target.checked)}
+                      className="h-4 w-4 mt-0.5 rounded border-zinc-700 bg-zinc-900 accent-amber-500"
+                    />
+                    <span>
+                      {t(
+                        'Převést RAW soubory (CR3/NEF/ARW…) před nahráním na JPG se zachováním EXIF (doporučeno pro plnou kompatibilitu a úsporu místa)',
+                        'Convert RAW files (CR3/NEF/ARW…) to JPG with EXIF before uploading (recommended for compatibility and storage savings)'
+                      )}
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
 
             {/* External Folder Browser / Picker */}
             {destinationMode === 'external' && (
@@ -1638,7 +2390,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
           </div>
 
           {/* Transfer Mode Selector (Copy vs Move) */}
-          {!isReadOnlyLocal && (
+          {!isReadOnlyLocal && !isGooglePhotosMode && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
               <button
                 type="button"
@@ -1717,19 +2469,27 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
               <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 tabular-nums">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  {isEn
-                    ? exportableFilteredFiles.length === 0
-                      ? `All ${formatNumber(skippedExistingCount)} files in this filter are already in "${targetDisplayLabel}" — nothing will be duplicated.`
-                      : `${formatNumber(skippedExistingCount)} ${plural(skippedExistingCount, ['soubor', 'soubory', 'souborů'], ['file is', 'files are'])} already in "${cleanFolderName}" — automatically unchecked to prevent duplicates.`
-                    : exportableFilteredFiles.length === 0
-                      ? `Všech ${formatNumber(skippedExistingCount)} souborů v tomto filtru už ve složce „${targetDisplayLabel}“ je — nic se nebude duplikovat.`
-                      : `${formatNumber(skippedExistingCount)} ${
-                          skippedExistingCount === 1
-                            ? `soubor už ve složce „${cleanFolderName}“ je`
-                            : skippedExistingCount < 5
-                              ? `soubory už ve složce „${cleanFolderName}“ jsou`
-                              : `souborů už ve složce „${cleanFolderName}“ je`
-                        } — byly automaticky odznačeny, aby nevznikly duplicity.`}
+                  {isGooglePhotosMode
+                    ? isEn
+                      ? exportableFilteredFiles.length === 0
+                        ? `All ${formatNumber(skippedExistingCount)} files in this filter were already uploaded to "${targetDisplayLabel}".`
+                        : `${formatNumber(skippedExistingCount)} ${plural(skippedExistingCount, ['soubor', 'soubory', 'souborů'], ['file was', 'files were'])} already uploaded to "${targetDisplayLabel}" — automatically unchecked to avoid duplicates.`
+                      : exportableFilteredFiles.length === 0
+                        ? `Všech ${formatNumber(skippedExistingCount)} souborů v tomto filtru už bylo nahráno do „${targetDisplayLabel}“ — nic se nebude duplikovat.`
+                        : `${formatNumber(skippedExistingCount)} ${plural(skippedExistingCount, ['soubor už byl nahrán', 'soubory už byly nahrány', 'souborů už bylo nahráno'], ['file', 'files'])} do „${targetDisplayLabel}“ — byly automaticky odznačeny, aby nevznikly duplicity.`
+                    : isEn
+                      ? exportableFilteredFiles.length === 0
+                        ? `All ${formatNumber(skippedExistingCount)} files in this filter are already in "${targetDisplayLabel}" — nothing will be duplicated.`
+                        : `${formatNumber(skippedExistingCount)} ${plural(skippedExistingCount, ['soubor', 'soubory', 'souborů'], ['file is', 'files are'])} already in "${cleanFolderName}" — automatically unchecked to prevent duplicates.`
+                      : exportableFilteredFiles.length === 0
+                        ? `Všech ${formatNumber(skippedExistingCount)} souborů v tomto filtru už ve složce „${targetDisplayLabel}“ je — nic se nebude duplikovat.`
+                        : `${formatNumber(skippedExistingCount)} ${
+                            skippedExistingCount === 1
+                              ? `soubor už ve složce „${cleanFolderName}“ je`
+                              : skippedExistingCount < 5
+                                ? `soubory už ve složce „${cleanFolderName}“ jsou`
+                                : `souborů už ve složce „${cleanFolderName}“ je`
+                          } — byly automaticky odznačeny, aby nevznikly duplicity.`}
                 </span>
               </div>
             )
@@ -1769,8 +2529,8 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             <div className="flex items-center justify-between mb-2">
               <p className="text-xs font-medium text-zinc-400 tabular-nums">
                 {isEn
-                  ? `Files for "${cleanFolderName}" (${selectedFiles.length}/${exportableFilteredFiles.length} new)`
-                  : `Soubory pro „${cleanFolderName}“ (${selectedFiles.length}/${exportableFilteredFiles.length} nových)`}
+                  ? `Files for "${isGooglePhotosMode ? targetDisplayLabel : cleanFolderName}" (${selectedFiles.length}/${exportableFilteredFiles.length} new)`
+                  : `Soubory pro „${isGooglePhotosMode ? targetDisplayLabel : cleanFolderName}“ (${selectedFiles.length}/${exportableFilteredFiles.length} nových)`}
               </p>
               {exportableFilteredFiles.length > 0 && (
                 <button
@@ -1879,13 +2639,17 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             <div className="space-y-2">
               <div className="flex justify-between text-xs text-zinc-300 tabular-nums">
                 <span>
-                  {transferMode === 'move'
+                  {isGooglePhotosMode
                     ? isEn
-                      ? `Moving files to "${targetDisplayLabel}"…`
-                      : `Přesouvám soubory do „${targetDisplayLabel}“…`
-                    : isEn
-                      ? `Copying files to "${targetDisplayLabel}"…`
-                      : `Kopíruji soubory do „${targetDisplayLabel}“…`}
+                      ? `Uploading photos to "${targetDisplayLabel}"…`
+                      : `Nahrávám fotky do „${targetDisplayLabel}“…`
+                    : transferMode === 'move'
+                      ? isEn
+                        ? `Moving files to "${targetDisplayLabel}"…`
+                        : `Přesouvám soubory do „${targetDisplayLabel}“…`
+                      : isEn
+                        ? `Copying files to "${targetDisplayLabel}"…`
+                        : `Kopíruji soubory do „${targetDisplayLabel}“…`}
                 </span>
                 <span>
                   {formatNumber(progress.done)} / {formatNumber(progress.total)}
@@ -1942,11 +2706,34 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
               isCheckingExisting ||
               selectedFiles.length === 0 ||
               isProcessing ||
-              isExportingReadOnly
+              isConnectingPhotos ||
+              isExportingReadOnly ||
+              (isGooglePhotosMode &&
+                photosTargetMode === 'existing-album' &&
+                !selectedPhotosAlbumId)
             }
             className="min-h-[42px] inline-flex items-center gap-2 px-3.5 sm:px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 transition-colors cursor-pointer disabled:opacity-40 tabular-nums max-w-[72vw] sm:max-w-none"
           >
-            {isReadOnlyLocal ? (
+            {isGooglePhotosMode ? (
+              isProcessing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span className="truncate">
+                    {t('Nahrávám do Google Fotek', 'Uploading to Google Photos')} (
+                    {progress.done}/{progress.total})…
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CloudUpload className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {isEn
+                      ? `Upload to Google Photos (${formatNumber(selectedFiles.length)})`
+                      : `Nahrát do Google Fotek (${formatNumber(selectedFiles.length)})`}
+                  </span>
+                </>
+              )
+            ) : isReadOnlyLocal ? (
               <>
                 <Share2 className="w-4 h-4 shrink-0" />
                 <span className="truncate">

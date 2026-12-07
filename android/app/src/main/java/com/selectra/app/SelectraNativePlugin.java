@@ -75,6 +75,7 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -105,6 +106,9 @@ public class SelectraNativePlugin extends Plugin {
     private static final String PREFS_SAF = "selectra_saf_trees_v1";
     private static final String PREFS_FS = "selectra_fs_folders_v1";
     private static final String DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
+    private static final String PHOTOS_APPEND_SCOPE = "https://www.googleapis.com/auth/photoslibrary.appendonly";
+    private static final String PHOTOS_APPCREATED_SCOPE = "https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata";
+    private static final String PHOTOS_OAUTH_SCOPE = "oauth2:" + PHOTOS_APPEND_SCOPE + " " + PHOTOS_APPCREATED_SCOPE;
 
     private static final Set<String> IGNORED_DIRS = new HashSet<>(Arrays.asList(
         "liked",
@@ -138,6 +142,7 @@ public class SelectraNativePlugin extends Plugin {
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService thumbExecutor = Executors.newFixedThreadPool(3);
     private GoogleSignInAccount pendingConsentAccount = null;
+    private GoogleSignInAccount pendingPhotosConsentAccount = null;
     private String pendingSignInLoginHint = null;
     private boolean pendingSignInUsedWebClient = false;
     private volatile File pendingUpdateApkFile = null;
@@ -4311,6 +4316,354 @@ public class SelectraNativePlugin extends Plugin {
                 });
             } catch (Exception e) {
                 call.reject("Nepodařilo se připravit fotografii pro editor: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    // =========================================================================
+    // Google Photos Library API (Incremental OAuth + Direct Native Upload)
+    // =========================================================================
+
+    private GoogleSignInClient buildGooglePhotosClient(String loginHint) {
+        GoogleSignInOptions.Builder builder = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestEmail()
+            .requestScopes(new Scope(PHOTOS_APPEND_SCOPE), new Scope(PHOTOS_APPCREATED_SCOPE));
+        if (loginHint != null && !loginHint.trim().isEmpty()) {
+            builder.setAccountName(loginHint.trim());
+        }
+        return GoogleSignIn.getClient(getContext(), builder.build());
+    }
+
+    private static String readStreamAsUtf8(InputStream in) {
+        if (in == null) return "";
+        try (InputStream stream = in; ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = stream.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    @PluginMethod
+    public void requestGooglePhotosAuth(PluginCall call) {
+        final boolean interactive = !Boolean.FALSE.equals(call.getBoolean("interactive", true));
+        final boolean forceAccountSelect = Boolean.TRUE.equals(call.getBoolean("forceAccountSelect", false));
+        final String loginHint = forceAccountSelect ? null : call.getString("loginHint", null);
+        final String invalidateToken = call.getString("invalidateToken", null);
+
+        ioExecutor.execute(() -> {
+            try {
+                if (invalidateToken != null && !invalidateToken.trim().isEmpty()) {
+                    try {
+                        GoogleAuthUtil.clearToken(getContext(), invalidateToken.trim());
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                if (!forceAccountSelect) {
+                    GoogleSignInAccount account = GoogleSignIn.getLastSignedInAccount(getContext());
+                    if (account == null || account.getAccount() == null) {
+                        try {
+                            GoogleSignInClient silentClient = buildGooglePhotosClient(loginHint);
+                            account = Tasks.await(silentClient.silentSignIn());
+                        } catch (Exception ignored) {
+                            account = null;
+                        }
+                    }
+
+                    if (account != null && account.getAccount() != null) {
+                        fetchPhotosTokenForAccount(call, account, interactive);
+                        return;
+                    }
+                }
+
+                if (!interactive) {
+                    JSObject unavailable = new JSObject();
+                    unavailable.put("available", false);
+                    call.resolve(unavailable);
+                    return;
+                }
+
+                final GoogleSignInClient client = buildGooglePhotosClient(loginHint);
+                getActivity().runOnUiThread(() -> {
+                    if (forceAccountSelect) {
+                        client.signOut().addOnCompleteListener(task ->
+                            startActivityForResult(call, client.getSignInIntent(), "handlePhotosSignInResult")
+                        );
+                    } else {
+                        startActivityForResult(call, client.getSignInIntent(), "handlePhotosSignInResult");
+                    }
+                });
+            } catch (Exception e) {
+                call.reject("Nepodařilo se připravit přihlášení do Google Fotek: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void handlePhotosSignInResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(result.getData());
+        try {
+            final GoogleSignInAccount account = task.getResult(ApiException.class);
+            if (account == null || account.getAccount() == null) {
+                JSObject cancelled = new JSObject();
+                cancelled.put("cancelled", true);
+                call.resolve(cancelled);
+                return;
+            }
+            fetchPhotosTokenForAccount(call, account, true);
+        } catch (ApiException e) {
+            int code = e.getStatusCode();
+            if (code == 10) {
+                String sha1 = getApkSigningSha1();
+                String sha1Hint = sha1 != null ? (" SHA-1 této APK: " + sha1) : "";
+                call.reject(
+                    "Přihlášení pro Google Fotky selhalo (chyba 10 – chybí otisk SHA-1 v Google Cloud / Firebase)." +
+                    sha1Hint
+                );
+                return;
+            }
+            if (code == 12500) {
+                call.reject(
+                    "Přihlášení pro Google Fotky selhalo (chyba 12500 – zkontrolujte v Google Cloud Console zapnuté Photos Library API, " +
+                    "oprávnění photoslibrary.appendonly a testovací uživatele na obrazovce souhlasu OAuth)."
+                );
+                return;
+            }
+            if (code == 12501 || code == 12502 || (code == 8 && result.getResultCode() == Activity.RESULT_CANCELED)) {
+                JSObject cancelled = new JSObject();
+                cancelled.put("cancelled", true);
+                call.resolve(cancelled);
+                return;
+            }
+            call.reject("Přihlášení pro Google Fotky se nezdařilo (kód " + code + ").", e);
+        }
+    }
+
+    private void fetchPhotosTokenForAccount(
+        final PluginCall call,
+        final GoogleSignInAccount account,
+        final boolean allowInteractiveConsent
+    ) {
+        ioExecutor.execute(() -> {
+            try {
+                String token = GoogleAuthUtil.getToken(
+                    getContext(),
+                    account.getAccount(),
+                    PHOTOS_OAUTH_SCOPE
+                );
+                JSObject ret = new JSObject();
+                ret.put("available", true);
+                ret.put("accessToken", token);
+                ret.put("email", account.getEmail());
+                call.resolve(ret);
+            } catch (UserRecoverableAuthException recoverable) {
+                Intent consentIntent = recoverable.getIntent();
+                if (allowInteractiveConsent && consentIntent != null) {
+                    pendingPhotosConsentAccount = account;
+                    getActivity().runOnUiThread(() ->
+                        startActivityForResult(call, consentIntent, "handlePhotosConsentResult")
+                    );
+                } else {
+                    JSObject unavailable = new JSObject();
+                    unavailable.put("available", false);
+                    unavailable.put("email", account.getEmail());
+                    call.resolve(unavailable);
+                }
+            } catch (Exception e) {
+                call.reject("Nepodařilo se získat oprávnění pro Google Fotky: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void handlePhotosConsentResult(PluginCall call, ActivityResult result) {
+        final GoogleSignInAccount account = pendingPhotosConsentAccount;
+        pendingPhotosConsentAccount = null;
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || account == null) {
+            JSObject cancelled = new JSObject();
+            cancelled.put("cancelled", true);
+            call.resolve(cancelled);
+            return;
+        }
+        fetchPhotosTokenForAccount(call, account, false);
+    }
+
+    @PluginMethod
+    public void googlePhotosApiRequest(PluginCall call) {
+        final String method = call.getString("method", "GET");
+        final String path = call.getString("path", "");
+        final String accessToken = call.getString("accessToken", "");
+        final String body = call.getString("body", null);
+
+        if (accessToken == null || accessToken.trim().isEmpty()) {
+            call.reject("Chybí přístupový token pro Google Fotky.");
+            return;
+        }
+        if (path == null || !path.startsWith("/v1/")) {
+            call.reject("Neplatná cesta Google Photos API.");
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("https://photoslibrary.googleapis.com" + path);
+                conn = (HttpURLConnection) url.openConnection();
+                String cleanMethod = "POST".equalsIgnoreCase(method) ? "POST" : "GET";
+                conn.setRequestMethod(cleanMethod);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(45000);
+                conn.setRequestProperty("Authorization", "Bearer " + accessToken.trim());
+                conn.setRequestProperty("Accept", "application/json");
+
+                if ("POST".equals(cleanMethod)) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                    byte[] payload = (body != null ? body : "{}").getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(payload.length);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(payload);
+                        out.flush();
+                    }
+                }
+
+                int status = conn.getResponseCode();
+                InputStream stream = (status >= 200 && status < 300)
+                    ? conn.getInputStream()
+                    : conn.getErrorStream();
+                String respBody = readStreamAsUtf8(stream);
+
+                JSObject ret = new JSObject();
+                ret.put("status", status);
+                ret.put("ok", status >= 200 && status < 300);
+                ret.put("body", respBody);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Chyba komunikace s Google Fotkami: " + e.getMessage(), e);
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void uploadPhotoToGooglePhotos(PluginCall call) {
+        final String photosAccessToken = call.getString("photosAccessToken", "");
+        final String uriStr = call.getString("uri", null);
+        final String driveFileId = call.getString("driveFileId", null);
+        final String driveAccessToken = call.getString("driveAccessToken", null);
+        final String fileName = call.getString("fileName", "photo.jpg");
+        final String explicitMime = call.getString("mimeType", null);
+        final boolean convertRawToJpg = Boolean.TRUE.equals(call.getBoolean("convertRawToJpg", true));
+        final JSObject exifHints = call.getObject("exifHints", null);
+
+        if (photosAccessToken == null || photosAccessToken.trim().isEmpty()) {
+            call.reject("Chybí přístupový token pro Google Fotky.");
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            File tempPreparedFile = null;
+            File tempConvertedFile = null;
+            HttpURLConnection conn = null;
+            try {
+                final boolean isRaw = isRawFileName(fileName);
+                final boolean shouldConvertRaw = convertRawToJpg && isRaw;
+                File fileToUpload;
+                String finalName = fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "photo.jpg";
+                String finalMime;
+
+                if (!shouldConvertRaw && uriStr != null && isFileSchemeUri(uriStr)) {
+                    File directSrc = resolveFileFromUri(uriStr);
+                    if (directSrc == null || !directSrc.exists() || !directSrc.isFile()) {
+                        throw new Exception("Zdrojový soubor nebyl nalezen v úložišti.");
+                    }
+                    fileToUpload = directSrc;
+                    finalMime = guessShareMimeType(finalName, explicitMime);
+                } else {
+                    tempPreparedFile = preparePhotoFileInShareCache(
+                        uriStr,
+                        driveFileId,
+                        driveAccessToken,
+                        finalName,
+                        null
+                    );
+                    if (shouldConvertRaw) {
+                        tempConvertedFile = convertRawFileToJpgWithExif(tempPreparedFile, finalName, exifHints);
+                        fileToUpload = tempConvertedFile;
+                        finalName = replaceExtensionWithJpg(finalName);
+                        finalMime = "image/jpeg";
+                    } else {
+                        fileToUpload = tempPreparedFile;
+                        finalMime = guessShareMimeType(finalName, explicitMime);
+                    }
+                }
+
+                long fileSize = fileToUpload.length();
+                if (fileSize <= 0L) {
+                    throw new Exception("Soubor je prázdný a nelze ho nahrát.");
+                }
+
+                URL uploadUrl = new URL("https://photoslibrary.googleapis.com/v1/uploads");
+                conn = (HttpURLConnection) uploadUrl.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(25000);
+                conn.setReadTimeout(120000);
+                conn.setRequestProperty("Authorization", "Bearer " + photosAccessToken.trim());
+                conn.setRequestProperty("Content-type", "application/octet-stream");
+                conn.setRequestProperty("X-Goog-Upload-Content-Type", finalMime);
+                conn.setRequestProperty("X-Goog-Upload-Protocol", "raw");
+                conn.setFixedLengthStreamingMode(fileSize);
+
+                try (FileInputStream in = new FileInputStream(fileToUpload);
+                     OutputStream out = conn.getOutputStream()) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+
+                int status = conn.getResponseCode();
+                InputStream respStream = (status >= 200 && status < 300)
+                    ? conn.getInputStream()
+                    : conn.getErrorStream();
+                String respBody = readStreamAsUtf8(respStream).trim();
+
+                if (status < 200 || status >= 300 || respBody.isEmpty()) {
+                    call.reject("GOOGLE_PHOTOS_HTTP_" + status + ":" + respBody);
+                    return;
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("uploadToken", respBody);
+                ret.put("fileName", finalName);
+                ret.put("mimeType", finalMime);
+                ret.put("sizeBytes", fileSize);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Nahrávání do Google Fotek se nezdařilo.", e);
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+                if (tempConvertedFile != null && tempConvertedFile.exists()) {
+                    tempConvertedFile.delete();
+                }
+                if (tempPreparedFile != null && tempPreparedFile.exists()) {
+                    tempPreparedFile.delete();
+                }
             }
         });
     }

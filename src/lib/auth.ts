@@ -1,5 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { tr } from './i18n';
+import { clearGooglePhotosSession } from './googlePhotosApi';
 import {
   browserLocalPersistence,
   getAuth,
@@ -495,6 +496,7 @@ export const clearAccessToken = () => {
 
 export const logout = async () => {
   clearStoredDriveSession();
+  clearGooglePhotosSession();
   clearRememberedGoogleEmail();
   try {
     window.localStorage.setItem(EXPLICIT_LOGOUT_KEY, '1');
