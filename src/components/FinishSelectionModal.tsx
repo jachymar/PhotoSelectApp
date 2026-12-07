@@ -64,11 +64,16 @@ import {
   listAppCreatedGooglePhotosAlbums,
   uploadSinglePhotoBytesToGooglePhotos,
 } from '../lib/googlePhotosApi';
+import type {
+  BackgroundGooglePhotosJobParams,
+  BackgroundTransferJobParams,
+} from '../lib/backgroundTasks';
 
 export type LikedTransferMode = 'copy' | 'move';
 export type ExportFormatFilter = 'all' | 'jpg' | 'raw';
 export type ExportDestinationMode = 'subfolder' | 'external' | 'google-photos';
 export type GooglePhotosTargetMode = 'new-album' | 'existing-album' | 'library';
+export type ExportSelectionKind = 'picked' | 'kept';
 
 const LOCAL_EXPORTED_HISTORY_PREFIX = 'selectra_liked_exported_v1:';
 const FOLDER_NAME_PRESETS_CS = ['Liked', 'Výběr', 'Upravené', 'Finální'];
@@ -149,8 +154,14 @@ interface FinishSelectionModalProps {
   thumbnails: Record<string, string>;
   accessToken?: string | null;
   isStillLoadingFolder?: boolean;
+  initialDestinationMode?: ExportDestinationMode;
+  selectionKind?: ExportSelectionKind;
   onCancel: () => void;
   onAuthExpired: () => void;
+  onStartBackgroundTransfer?: (params: BackgroundTransferJobParams) => void;
+  onStartBackgroundGooglePhotos?: (
+    params: BackgroundGooglePhotosJobParams
+  ) => void;
   onComplete: (
     processedIds: string[],
     mode: LikedTransferMode,
@@ -167,11 +178,15 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
   thumbnails,
   accessToken,
   isStillLoadingFolder = false,
+  initialDestinationMode = 'subfolder',
+  selectionKind = 'picked',
   onCancel,
   onAuthExpired,
+  onStartBackgroundTransfer,
+  onStartBackgroundGooglePhotos,
   onComplete,
 }) => {
-  const { isEn, t, formatNumber, plural } = useI18n();
+  const { lang, isEn, t, formatNumber, plural } = useI18n();
   const folderNamePresets = isEn
     ? FOLDER_NAME_PRESETS_EN
     : FOLDER_NAME_PRESETS_CS;
@@ -180,7 +195,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
   const [exportFormat, setExportFormat] = useState<ExportFormatFilter>('all');
   const [transferMode, setTransferMode] = useState<LikedTransferMode>('copy');
   const [destinationMode, setDestinationMode] =
-    useState<ExportDestinationMode>('subfolder');
+    useState<ExportDestinationMode>(initialDestinationMode);
   const [customFolderName, setCustomFolderName] = useState<string>(() =>
     readPreferredExportFolderName()
   );
@@ -368,7 +383,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     if (!isOpen) return;
     setExportFormat('all');
     setTransferMode('copy');
-    setDestinationMode('subfolder');
+    setDestinationMode(initialDestinationMode);
     setCustomFolderName(readPreferredExportFolderName());
     setUseSubfolderInExternal(true);
     setDriveBreadcrumbs([{ id: 'root', name: 'My Drive' }]);
@@ -393,7 +408,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     setPhotosAlbums([]);
     setSelectedPhotosAlbumId('');
     setConvertRawForPhotos(true);
-  }, [isOpen, folder?.name]);
+  }, [isOpen, folder?.name, initialDestinationMode]);
 
   // Silently connect Google Photos & load Selectra-created albums when user picks Google Photos mode
   useEffect(() => {
@@ -937,6 +952,30 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     }
 
     triggerHaptic('selection');
+
+    if (onStartBackgroundGooglePhotos) {
+      onStartBackgroundGooglePhotos({
+        folder,
+        files: selectedFiles,
+        photosAccessToken: activeSession.accessToken,
+        driveAccessToken: accessToken,
+        targetMode: photosTargetMode,
+        newAlbumTitle:
+          photosNewAlbumTitle.trim() ||
+          folder?.name?.trim() ||
+          cleanFolderName ||
+          'Selectra',
+        existingAlbumId: selectedPhotosAlbumId,
+        existingAlbumTitle: selectedPhotosAlbum?.title,
+        convertRawToJpg: convertRawForPhotos,
+        targetDisplayLabel,
+        skippedExistingCount,
+        lang,
+      });
+      onCancel();
+      return;
+    }
+
     setIsProcessing(true);
     setProgress({ done: 0, total: selectedFiles.length });
 
@@ -1207,6 +1246,39 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
           'Select a destination folder in storage first (or switch to Subfolder in current folder).'
         )
       );
+      return;
+    }
+
+    if (onStartBackgroundTransfer && !isReadOnlyLocal) {
+      if (!isAndroidSaf && !externalWebDirHandle && (!accessToken || !folder)) {
+        onAuthExpired();
+        return;
+      }
+      const fallbackDriveParent = driveBreadcrumbs[
+        driveBreadcrumbs.length - 1
+      ] || {
+        id: 'root',
+        name: t('Můj disk', 'My Drive'),
+      };
+      onStartBackgroundTransfer({
+        folder,
+        files: selectedFiles,
+        transferMode,
+        destinationMode: destinationMode === 'external' ? 'external' : 'subfolder',
+        cleanFolderName,
+        targetDisplayLabel,
+        useSubfolderInExternal,
+        externalSafFolder,
+        externalWebDirHandle,
+        selectedExternalDriveFolder,
+        fallbackDriveParent,
+        cachedTargetDriveFolderId,
+        existingInTargetNames: new Set(existingInLikedNames),
+        skippedExistingCount,
+        accessToken,
+        lang,
+      });
+      onCancel();
       return;
     }
 
@@ -1617,29 +1689,49 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between gap-2.5 px-3.5 sm:px-6 py-3 sm:py-4 border-b border-zinc-800">
           <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
-            <div className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-              <Star
-                className="w-4 h-4 sm:w-5 sm:h-5 fill-amber-400"
-                aria-hidden="true"
-              />
+            <div
+              className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl ${
+                isGooglePhotosMode
+                  ? 'bg-sky-500/15 text-sky-400'
+                  : 'bg-amber-500/15 text-amber-400'
+              }`}
+            >
+              {isGooglePhotosMode ? (
+                <CloudUpload
+                  className="w-4 h-4 sm:w-5 sm:h-5"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Star
+                  className="w-4 h-4 sm:w-5 sm:h-5 fill-amber-400"
+                  aria-hidden="true"
+                />
+              )}
             </div>
             <div className="min-w-0">
               <h2
                 id="finish-modal-title"
                 className="font-display text-sm sm:text-lg font-semibold text-zinc-100 truncate"
               >
-                {isEn
-                  ? `Finish picks — "${targetDisplayLabel}"`
-                  : `Dokončit výběr — „${targetDisplayLabel}“`}
+                {selectionKind === 'kept'
+                  ? isEn
+                    ? `Export kept photos — "${targetDisplayLabel}"`
+                    : `Exportovat nesmazané — „${targetDisplayLabel}“`
+                  : isEn
+                    ? `Finish picks — "${targetDisplayLabel}"`
+                    : `Dokončit výběr — „${targetDisplayLabel}“`}
               </h2>
               <p className="mt-0.5 text-[11px] sm:text-sm text-zinc-400 tabular-nums">
-                {t('Vybráno', 'Picked')} {formatNumber(pickedShotCount)}{' '}
+                {selectionKind === 'kept'
+                  ? t('Nesmazáno', 'Kept')
+                  : t('Vybráno', 'Picked')}{' '}
+                {formatNumber(pickedShotCount)}{' '}
                 {plural(
                   pickedShotCount,
                   ['snímek', 'snímky', 'snímků'],
                   ['shot', 'shots']
                 )}{' '}
-                · {t('k uložení', 'to save')}{' '}
+                · {t('k exportu', 'to export')}{' '}
                 <strong className="text-zinc-200 font-semibold">
                   {formatNumber(selectedFiles.length)}
                 </strong>{' '}
@@ -2690,7 +2782,19 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 sm:gap-3 px-3.5 sm:px-6 py-3 sm:py-4 border-t border-zinc-800 bg-[#0D0D10]">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 px-3.5 sm:px-6 py-3 sm:py-4 border-t border-zinc-800 bg-[#0D0D10]">
+          {(onStartBackgroundTransfer || onStartBackgroundGooglePhotos) &&
+          !isReadOnlyLocal ? (
+            <p className="text-[11px] text-zinc-400">
+              {t(
+                'Proběhne na pozadí — po potvrzení můžete dál pracovat.',
+                'Runs in background — you can keep working right away.'
+              )}
+            </p>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center justify-end gap-2 sm:gap-3">
           <button
             type="button"
             onClick={onCancel}
@@ -2770,6 +2874,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
               </>
             )}
           </button>
+          </div>
         </div>
       </div>
     </div>

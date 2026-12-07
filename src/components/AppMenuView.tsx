@@ -113,6 +113,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 }) => {
   const { lang, isEn, setLang, t, formatNumber, plural } = useI18n();
   const partialResetOptions = getPartialResetOptions(lang);
+  const [confirmMenuResetAll, setConfirmMenuResetAll] = useState(false);
 
   const [haptics, setHaptics] = useState<HapticSettings>(() =>
     loadHapticSettings()
@@ -1212,6 +1213,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 onChange={(e) => {
                   setSelectedResetFolderKey(e.target.value);
                   setResetFolderNotice(null);
+                  setConfirmMenuResetAll(false);
                 }}
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-sm text-zinc-100 focus:outline-none focus:border-amber-500"
               >
@@ -1240,41 +1242,132 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               </p>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {partialResetOptions.map((opt) => {
-                const isDestructive =
-                  opt.scope === 'everything' ||
-                  opt.scope === 'all-select' ||
-                  opt.scope === 'all-delete';
-                return (
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              {t(
+                'Resetuje jen značky v aplikaci — fotky v lokálním úložišti ani na Google Disku se nesmažou.',
+                'Resets only your in-app marks — no photos are deleted from local storage or Google Drive.'
+              )}
+            </p>
+
+            {/* Grouped reset options */}
+            <div className="space-y-4">
+              {(
+                [
+                  {
+                    heading: t('Režim Výběr ★', 'Select ★ mode'),
+                    headingClass: 'text-amber-300/85',
+                    scopes: ['skipped', 'selected', 'all-select'] as PartialResetScope[],
+                  },
+                  {
+                    heading: t('Režim Mazání', 'Delete mode'),
+                    headingClass: 'text-rose-300/85',
+                    scopes: ['trashed', 'all-delete'] as PartialResetScope[],
+                  },
+                  {
+                    heading: t('Série', 'Series'),
+                    headingClass: 'text-zinc-400',
+                    scopes: ['manual-series'] as PartialResetScope[],
+                  },
+                ] as const
+              ).map((group) => (
+                <div key={group.heading} className="space-y-2">
+                  <p
+                    className={`text-[11px] font-semibold uppercase tracking-wider ${group.headingClass}`}
+                  >
+                    {group.heading}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {group.scopes.map((scope) => {
+                      const opt = partialResetOptions.find(
+                        (o) => o.scope === scope
+                      );
+                      if (!opt) return null;
+                      const isModeWide =
+                        scope === 'all-select' || scope === 'all-delete';
+                      return (
+                        <button
+                          key={opt.scope}
+                          type="button"
+                          disabled={isResettingFolderScope}
+                          onClick={() => {
+                            setConfirmMenuResetAll(false);
+                            void handleMenuFolderResetScope(opt.scope);
+                          }}
+                          className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start justify-between gap-2.5 disabled:opacity-50 ${
+                            isModeWide
+                              ? 'border-amber-500/30 bg-amber-500/[0.06] text-zinc-100 hover:border-amber-500/55 hover:bg-amber-500/12'
+                              : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 hover:text-white'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold">{opt.label}</p>
+                            <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">
+                              {opt.description}
+                            </p>
+                          </div>
+                          <RotateCcw
+                            className="w-4 h-4 mt-0.5 shrink-0 text-zinc-400"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              {/* Full folder reset with 2-step confirmation */}
+              <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-400/90">
+                  {t('Kompletní reset složky', 'Full folder reset')}
+                </p>
+                {!confirmMenuResetAll ? (
                   <button
-                    key={opt.scope}
                     type="button"
                     disabled={isResettingFolderScope}
-                    onClick={() => void handleMenuFolderResetScope(opt.scope)}
-                    className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2.5 disabled:opacity-50 ${
-                      isDestructive
-                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/60'
-                        : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 hover:text-white'
-                    }`}
+                    onClick={() => setConfirmMenuResetAll(true)}
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/65 text-xs font-semibold flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold truncate">
-                        {opt.label}
-                      </p>
-                      <p className="text-[11px] text-zinc-400 truncate">
-                        {opt.description}
-                      </p>
-                    </div>
-                    <RotateCcw
-                      className={`w-4 h-4 shrink-0 ${
-                        isDestructive ? 'text-rose-300' : 'text-zinc-400'
-                      }`}
-                      aria-hidden="true"
-                    />
+                    <span>
+                      {t(
+                        'Vynulovat úplně vše v této složce',
+                        'Reset everything in this folder'
+                      )}
+                    </span>
+                    <RotateCcw className="w-4 h-4 shrink-0 text-rose-300" />
                   </button>
-                );
-              })}
+                ) : (
+                  <div className="rounded-xl border border-rose-500/60 bg-rose-500/15 p-3.5 space-y-2.5">
+                    <p className="text-xs text-rose-100 leading-relaxed">
+                      {t(
+                        'Opravdu vynulovat Výběr, Mazání, ruční série i pozici pro vybranou složku?',
+                        'Reset Select, Delete, manual series, and resume position for the selected folder?'
+                      )}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isResettingFolderScope}
+                        onClick={() => setConfirmMenuResetAll(false)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer"
+                      >
+                        {t('Zrušit', 'Cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isResettingFolderScope}
+                        onClick={() => {
+                          setConfirmMenuResetAll(false);
+                          void handleMenuFolderResetScope('everything');
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        {t('Ano, vynulovat', 'Yes, reset all')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

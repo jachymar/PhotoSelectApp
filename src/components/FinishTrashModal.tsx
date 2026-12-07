@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Trash2,
   X,
@@ -26,6 +26,7 @@ import { triggerHaptic } from '../lib/haptics';
 import { useI18n } from '../lib/i18n';
 
 export type TrashExecutionMode = 'trash' | 'permanent';
+export type DeleteFormatFilter = 'all' | 'jpg' | 'raw';
 
 interface FinishTrashModalProps {
   isOpen: boolean;
@@ -37,6 +38,10 @@ interface FinishTrashModalProps {
   isStillLoadingFolder?: boolean;
   onCancel: () => void;
   onAuthExpired: () => void;
+  onStartBackgroundDelete?: (params: {
+    files: DrivePhotoFile[];
+    executionMode: TrashExecutionMode;
+  }) => void;
   onComplete: (
     processedIds: string[],
     mode: TrashExecutionMode,
@@ -55,10 +60,12 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
   isStillLoadingFolder = false,
   onCancel,
   onAuthExpired,
+  onStartBackgroundDelete,
   onComplete,
 }) => {
   const { t, formatNumber, plural } = useI18n();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [formatFilter, setFormatFilter] = useState<DeleteFormatFilter>('all');
   const [deleteMode, setDeleteMode] = useState<TrashExecutionMode>('trash');
   const [confirmPermanent, setConfirmPermanent] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(100);
@@ -83,6 +90,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setSelectedIds(new Set(trashFiles.map((f) => f.id)));
+      setFormatFilter('all');
       setDeleteMode('trash');
       setConfirmPermanent(false);
       setVisibleLimit(100);
@@ -94,16 +102,55 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
     }
   }, [isOpen, trashFiles]);
 
+  const { standardFiles, rawFiles, rawLabel, jpgLabel } = useMemo(() => {
+    const std: DrivePhotoFile[] = [];
+    const raw: DrivePhotoFile[] = [];
+    const rawExts = new Set<string>();
+    const stdExts = new Set<string>();
+    for (const f of trashFiles) {
+      const ext = (f.fileExtension || '').trim().toUpperCase();
+      if (f.isRaw) {
+        raw.push(f);
+        if (ext) rawExts.add(ext);
+      } else {
+        std.push(f);
+        if (ext) stdExts.add(ext === 'JPEG' ? 'JPG' : ext);
+      }
+    }
+    const rLabel = rawExts.size === 1 ? Array.from(rawExts)[0] : 'RAW';
+    const jLabel =
+      stdExts.size === 1 && Array.from(stdExts)[0] !== 'JPG'
+        ? Array.from(stdExts)[0]
+        : 'JPG';
+    return {
+      standardFiles: std,
+      rawFiles: raw,
+      rawLabel: rLabel,
+      jpgLabel: jLabel,
+    };
+  }, [trashFiles]);
+
+  const formatFilteredFiles = useMemo(() => {
+    if (formatFilter === 'jpg') return standardFiles;
+    if (formatFilter === 'raw') return rawFiles;
+    return trashFiles;
+  }, [formatFilter, standardFiles, rawFiles, trashFiles]);
+
   if (!isOpen) return null;
 
-  const selectedFiles = trashFiles.filter((f) => selectedIds.has(f.id));
+  const selectedFiles = formatFilteredFiles.filter((f) =>
+    selectedIds.has(f.id)
+  );
   const rawFilesCount = selectedFiles.filter((f) => f.isRaw).length;
   const totalBytes = selectedFiles.reduce(
     (acc, f) => acc + (f.sizeBytes || 0),
     0
   );
-  const visibleFiles = trashFiles.slice(0, visibleLimit);
-  const remainingHidden = Math.max(0, trashFiles.length - visibleLimit);
+  const visibleFiles = formatFilteredFiles.slice(0, visibleLimit);
+  const remainingHidden = Math.max(
+    0,
+    formatFilteredFiles.length - visibleLimit
+  );
 
   const toggleFile = (id: string) => {
     if (isProcessing) return;
@@ -133,6 +180,20 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
     if (deleteMode === 'permanent' && !confirmPermanent) return;
 
     triggerHaptic(deleteMode === 'permanent' ? 'warning' : 'trash');
+
+    if (onStartBackgroundDelete && !isReadOnlyLocal) {
+      if (!isAndroidSaf && !accessToken) {
+        onAuthExpired();
+        return;
+      }
+      onStartBackgroundDelete({
+        files: selectedFiles,
+        executionMode: deleteMode,
+      });
+      onCancel();
+      return;
+    }
+
     setPermissionError(null);
     setIsProcessing(true);
     setProgress({ done: 0, total: selectedFiles.length });
@@ -364,6 +425,84 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
             </div>
           )}
 
+          {/* Format Selector: All (Both) / JPG only / RAW only */}
+          <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-zinc-200">
+                {t('Co všechno smazat (formát)', 'Which formats to delete')}
+              </p>
+              <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                {formatBytes(totalBytes)}
+              </span>
+            </div>
+            <div
+              className="grid grid-cols-3 gap-1.5"
+              role="group"
+              aria-label={t('Výběr formátu ke smazání', 'Delete format filter')}
+            >
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => {
+                  setFormatFilter('all');
+                  setVisibleLimit(100);
+                }}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer tabular-nums ${
+                  formatFilter === 'all'
+                    ? 'border-rose-500 bg-rose-500/15 text-rose-200 font-semibold'
+                    : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:border-zinc-700'
+                }`}
+              >
+                {t('Obojí', 'Both')} ({formatNumber(trashFiles.length)})
+              </button>
+              <button
+                type="button"
+                disabled={isProcessing || standardFiles.length === 0}
+                onClick={() => {
+                  setFormatFilter('jpg');
+                  setVisibleLimit(100);
+                }}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer tabular-nums disabled:opacity-35 disabled:cursor-not-allowed ${
+                  formatFilter === 'jpg'
+                    ? 'border-rose-500 bg-rose-500/15 text-rose-200 font-semibold'
+                    : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:border-zinc-700'
+                }`}
+              >
+                {t(`Jen ${jpgLabel}`, `${jpgLabel} only`)} (
+                {formatNumber(standardFiles.length)})
+              </button>
+              <button
+                type="button"
+                disabled={isProcessing || rawFiles.length === 0}
+                onClick={() => {
+                  setFormatFilter('raw');
+                  setVisibleLimit(100);
+                }}
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer tabular-nums disabled:opacity-35 disabled:cursor-not-allowed ${
+                  formatFilter === 'raw'
+                    ? 'border-rose-500 bg-rose-500/15 text-rose-200 font-semibold'
+                    : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:border-zinc-700'
+                }`}
+              >
+                {t(`Jen ${rawLabel}`, `${rawLabel} only`)} (
+                {formatNumber(rawFiles.length)})
+              </button>
+            </div>
+            {formatFilter !== 'all' && (
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                {formatFilter === 'raw'
+                  ? t(
+                      `Smažou se pouze ${rawLabel} soubory — párové ${jpgLabel} soubory zůstanou zachovány.`,
+                      `Only ${rawLabel} files will be deleted — paired ${jpgLabel} files stay untouched.`
+                    )
+                  : t(
+                      `Smažou se pouze ${jpgLabel} soubory — párové ${rawLabel} soubory zůstanou zachovány.`,
+                      `Only ${jpgLabel} files will be deleted — paired ${rawLabel} files stay untouched.`
+                    )}
+              </p>
+            )}
+          </div>
+
           {/* Mode Selection: Safe Trash vs Permanent Delete */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
@@ -491,8 +630,8 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span className="tabular-nums">
               {t(
-                `Ke zpracování ${formatNumber(selectedFiles.length)} z ${formatNumber(trashFiles.length)} souborů`,
-                `Selected ${formatNumber(selectedFiles.length)} of ${formatNumber(trashFiles.length)} files`
+                `Ke zpracování ${formatNumber(selectedFiles.length)} z ${formatNumber(formatFilteredFiles.length)} souborů`,
+                `Selected ${formatNumber(selectedFiles.length)} of ${formatNumber(formatFilteredFiles.length)} files`
               )}
             </span>
             {!isProcessing && (
@@ -500,7 +639,11 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    setSelectedIds(new Set(trashFiles.map((f) => f.id)))
+                    setSelectedIds((prev) => {
+                      const next = new Set(prev);
+                      for (const f of formatFilteredFiles) next.add(f.id);
+                      return next;
+                    })
                   }
                   className="hover:text-zinc-200 cursor-pointer"
                 >
@@ -508,7 +651,13 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedIds(new Set())}
+                  onClick={() =>
+                    setSelectedIds((prev) => {
+                      const next = new Set(prev);
+                      for (const f of formatFilteredFiles) next.delete(f.id);
+                      return next;
+                    })
+                  }
                   className="hover:text-zinc-200 cursor-pointer"
                 >
                   {t('Zrušit vše', 'Clear all')}
@@ -662,17 +811,28 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-4 border-t border-zinc-800 bg-[#0E0E11] flex items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={isProcessing}
-            className="min-h-[42px] px-4 py-2 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            {isReadOnlyLocal
-              ? t('Zavřít', 'Close')
-              : t('Zpět k třídění', 'Back to culling')}
-          </button>
+        <div className="px-6 py-4 border-t border-zinc-800 bg-[#0E0E11] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          {onStartBackgroundDelete && !isReadOnlyLocal ? (
+            <p className="text-[11px] text-zinc-400">
+              {t(
+                'Proběhne na pozadí — po potvrzení můžete dál pracovat.',
+                'Runs in background — you can keep working right away.'
+              )}
+            </p>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={isProcessing}
+              className="min-h-[42px] px-4 py-2 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {isReadOnlyLocal
+                ? t('Zavřít', 'Close')
+                : t('Zpět k třídění', 'Back to culling')}
+            </button>
 
           {!isReadOnlyLocal && (
             <button
@@ -710,6 +870,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
               </span>
             </button>
           )}
+          </div>
         </div>
       </div>
     </div>

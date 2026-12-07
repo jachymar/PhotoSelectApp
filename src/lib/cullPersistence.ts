@@ -18,7 +18,6 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
-  initializeFirestore,
   query,
   serverTimestamp,
   setDoc,
@@ -28,22 +27,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-
-function createFirestoreInstance() {
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
-}
-
-export const db = createFirestoreInstance();
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 const auth = getAuth(app);
 
 export enum OperationType {
@@ -119,6 +103,22 @@ export async function testFirestoreConnection(): Promise<void> {
         { once: true }
       );
     }
+    return;
+  }
+
+  if (
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'hidden'
+  ) {
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.visibilityState === 'visible') {
+          void testFirestoreConnection();
+        }
+      },
+      { once: true }
+    );
     return;
   }
 

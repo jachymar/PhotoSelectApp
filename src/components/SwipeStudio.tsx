@@ -18,10 +18,13 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Cloud,
   CloudOff,
+  CloudUpload,
   Download,
   HardDrive,
   Loader2,
@@ -51,6 +54,10 @@ import {
   Check,
   Trash2,
 } from 'lucide-react';
+import type {
+  ExportDestinationMode,
+  ExportSelectionKind,
+} from './FinishSelectionModal';
 import {
   AuthExpiredError,
   DriveFolder,
@@ -227,7 +234,11 @@ interface SwipeStudioProps {
   onRequestFinishSelection: (
     pickedFiles: DrivePhotoFile[],
     pickedShotCount: number,
-    thumbnails: Record<string, string>
+    thumbnails: Record<string, string>,
+    options?: {
+      initialDestinationMode?: ExportDestinationMode;
+      selectionKind?: ExportSelectionKind;
+    }
   ) => void;
   onRequestFinishTrash: (
     trashFiles: DrivePhotoFile[],
@@ -1142,7 +1153,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     [allOrderedShots, isDeleteMode, deleteStateByShotId]
   );
 
-  // Picked (ONLY selectState === 'selected') & Trash (ONLY deleteState === 'trash') files across the ENTIRE folder
+  // Picked (ONLY selectState === 'selected'), Trash (ONLY deleteState === 'trash'), and Kept (non-deleted) files across the ENTIRE folder
   const {
     pickedShotsList,
     pickedFiles,
@@ -1150,6 +1161,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     trashShotsList,
     trashFiles,
     trashBytes,
+    keptFiles,
+    keptShotCount,
     dimmedCount,
     sparedCount,
     unratedSelectCount,
@@ -1179,6 +1192,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     let pickedSizeBytes = 0;
     const trashOut: DrivePhotoFile[] = [];
     let trashSizeBytes = 0;
+    const keptOut: DrivePhotoFile[] = [];
 
     for (const p of activePhotos) {
       const isPicked =
@@ -1194,6 +1208,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       if (isTrash) {
         trashOut.push(p);
         trashSizeBytes += p.sizeBytes || 0;
+      } else {
+        keptOut.push(p);
       }
     }
 
@@ -1223,6 +1239,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       trashShotsList: tShots,
       trashFiles: trashOut,
       trashBytes: trashSizeBytes,
+      keptFiles: keptOut,
+      keptShotCount: Math.max(0, allOrderedShots.length - tShots.length),
       dimmedCount: dCount,
       sparedCount: spCount,
       unratedSelectCount: uSelect,
@@ -5380,69 +5398,39 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     }
   }, [dragX]);
 
-  // Reset ONLY the active workflowMode ('select' or 'delete') without wiping the other mode!
-  const handleResetFolderSession = useCallback(() => {
-    clearLocalResumePosition(folder.id);
-    currentResumeCursorRef.current = null;
-    lastSavedResumeShotIdRef.current = null;
-    setPendingResumeTarget(null);
-    setResumeImageReady(false);
-    setUndoStack([]);
-    setIsZoomed(false);
-    setShowExifPanel(false);
-    setExitingSwipeCard(null);
-    dragX.jump(0);
-    setActiveSeriesShotIds(new Set());
-    setIsSeriesOpen(false);
-    setIsEditingSeries(false);
-    setIsSeriesMultiSelect(false);
-    setSelectedSeriesMultiIds(new Set());
-
-    const batchId = `reset-${Date.now()}`;
-    const nowMs = Date.now();
-    setRatingsMap((prev) => {
-      const next: Record<string, PersistedDecisionEntry> = {};
-      for (const [fileId, entry] of Object.entries(prev)) {
-        const photo = photosById.get(fileId);
-        const fileStub: DrivePhotoFile = photo || {
-          id: fileId,
-          name: entry.name,
-          stem: getFileStem(entry.name),
-          mimeType: 'image/jpeg',
-          fileExtension: entry.ext,
-          sizeBytes: entry.sizeBytes,
-          isRaw: false,
-          takenAtMs: null,
-          takenAtLabel: undefined,
-        };
-        const updated = buildUpdatedEntry(
-          entry,
-          fileStub,
-          isDeleteMode ? { deleteState: 'unrated' } : { selectState: 'unrated' },
-          batchId,
-          entry.pairedWith,
-          nowMs
-        );
-        if (updated) {
-          next[fileId] = updated;
-        }
-      }
-      return next;
-    });
-
-    const firstShot = allOrderedShots[0];
-    if (firstShot) {
-      setActiveShotId(firstShot.id);
-    }
-  }, [folder.id, dragX, photosById, isDeleteMode, allOrderedShots]);
-
   const [resetScopeNotice, setResetScopeNotice] = useState<string | null>(null);
+  const [isResetSectionOpen, setIsResetSectionOpen] = useState(false);
+  const [confirmResetAllArmed, setConfirmResetAllArmed] = useState(false);
+  const [dismissedEndBanner, setDismissedEndBanner] = useState(false);
+  const [furthestVisitedIdx, setFurthestVisitedIdx] = useState(-1);
+
+  useEffect(() => {
+    setDismissedEndBanner(false);
+    setConfirmResetAllArmed(false);
+    setFurthestVisitedIdx(-1);
+  }, [folder.id, workflowMode]);
+
+  useEffect(() => {
+    if (isDeleteMode ? unratedDeleteCount > 0 : unratedSelectCount > 0) {
+      setDismissedEndBanner(false);
+    }
+  }, [isDeleteMode, unratedDeleteCount, unratedSelectCount]);
+
   const handlePartialResetScope = useCallback(
     (scope: PartialResetScope) => {
       triggerHaptic('undo', hapticSettingsRef.current);
       setUndoStack([]);
       setExitingSwipeCard(null);
       dragX.jump(0);
+      setConfirmResetAllArmed(false);
+
+      if (
+        scope === 'everything' ||
+        scope === 'all-delete' ||
+        scope === 'all-select'
+      ) {
+        setFurthestVisitedIdx(-1);
+      }
 
       if (scope === 'manual-series' || scope === 'everything') {
         commitManualSeries([]);
@@ -5806,6 +5794,98 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const activeShotIndex = displayedShot
     ? allOrderedShots.findIndex((s) => s.id === displayedShot.id)
     : -1;
+
+  useEffect(() => {
+    if (pendingResumeTarget || activeShotIndex <= 0) return;
+    setFurthestVisitedIdx((prev) =>
+      activeShotIndex - 1 > prev ? activeShotIndex - 1 : prev
+    );
+  }, [activeShotIndex, pendingResumeTarget]);
+
+  // Mid-album Google Photos export set: ONLY non-deleted photos up to (and to the left of)
+  // the furthest shot on the filmstrip that the user has passed, kept, or deleted.
+  // Unreviewed photos to the right are strictly excluded.
+  const {
+    reviewedTotalShotCount,
+    reviewedKeptFiles,
+    reviewedKeptShotCount,
+    reviewedKeptBytes,
+  } = useMemo(() => {
+    if (allOrderedShots.length === 0) {
+      return {
+        reviewedTotalShotCount: 0,
+        reviewedKeptFiles: [] as DrivePhotoFile[],
+        reviewedKeptShotCount: 0,
+        reviewedKeptBytes: 0,
+      };
+    }
+
+    let lastActedIdx = -1;
+    for (let i = allOrderedShots.length - 1; i >= 0; i--) {
+      const shotId = allOrderedShots[i].id;
+      const acted = isDeleteMode
+        ? (deleteStateByShotId[shotId] || 'unrated') !== 'unrated'
+        : (selectStateByShotId[shotId] || 'unrated') !== 'unrated';
+      if (acted) {
+        lastActedIdx = i;
+        break;
+      }
+    }
+
+    const clampedVisited = Math.min(
+      allOrderedShots.length - 1,
+      furthestVisitedIdx
+    );
+    const cutoff = Math.max(lastActedIdx, clampedVisited);
+
+    if (cutoff < 0) {
+      return {
+        reviewedTotalShotCount: 0,
+        reviewedKeptFiles: [] as DrivePhotoFile[],
+        reviewedKeptShotCount: 0,
+        reviewedKeptBytes: 0,
+      };
+    }
+
+    const trashIdSet = new Set(trashFiles.map((f) => f.id));
+    const seenIds = new Set<string>();
+    const outFiles: DrivePhotoFile[] = [];
+    let outShots = 0;
+    let outBytes = 0;
+
+    for (let i = 0; i <= cutoff; i++) {
+      const shot = allOrderedShots[i];
+      if ((deleteStateByShotId[shot.id] || 'unrated') === 'trash') {
+        continue;
+      }
+      let addedForShot = false;
+      for (const f of shot.files) {
+        if (trashIdSet.has(f.id) || seenIds.has(f.id)) continue;
+        seenIds.add(f.id);
+        outFiles.push(f);
+        outBytes += f.sizeBytes || 0;
+        addedForShot = true;
+      }
+      if (addedForShot) {
+        outShots++;
+      }
+    }
+
+    return {
+      reviewedTotalShotCount: cutoff + 1,
+      reviewedKeptFiles: outFiles,
+      reviewedKeptShotCount: outShots,
+      reviewedKeptBytes: outBytes,
+    };
+  }, [
+    allOrderedShots,
+    isDeleteMode,
+    deleteStateByShotId,
+    selectStateByShotId,
+    furthestVisitedIdx,
+    trashFiles,
+  ]);
+
   const comparisonIndex =
     isComparisonActive && displayedShot
       ? activeComparisonShots.findIndex((s) => s.id === displayedShot.id)
@@ -7238,22 +7318,63 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             </button>
 
             {isDeleteMode ? (
-              <button
-                type="button"
-                disabled={trashFiles.length === 0}
-                onClick={() =>
-                  onRequestFinishTrash(
-                    trashFiles,
-                    trashShotsList.length,
-                    thumbnailUrlLookup
-                  )
-                }
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
-              >
-                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('Smazat', 'Delete')}</span>
-                <span>({formatNumber(trashShotsList.length)})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={reviewedKeptFiles.length === 0}
+                  onClick={() =>
+                    onRequestFinishSelection(
+                      reviewedKeptFiles,
+                      reviewedKeptShotCount,
+                      thumbnailUrlLookup,
+                      {
+                        initialDestinationMode: 'google-photos',
+                        selectionKind: 'kept',
+                      }
+                    )
+                  }
+                  title={
+                    reviewedKeptFiles.length > 0
+                      ? t(
+                          `Exportovat ${formatNumber(reviewedKeptShotCount)} projitých nesmazaných fotek do Google Fotek (vše nalevo od poslední pozice)`,
+                          `Export ${formatNumber(reviewedKeptShotCount)} reviewed kept photos to Google Photos (left of your furthest position)`
+                        )
+                      : t(
+                          'Projděte nejprve alespoň 1 fotku — exportují se jen už projité nesmazané snímky nalevo.',
+                          'Review at least 1 photo first — only reviewed kept shots to the left are exported.'
+                        )
+                  }
+                  aria-label={t(
+                    'Exportovat projité nesmazané fotky do Google Fotek',
+                    'Export reviewed kept photos to Google Photos'
+                  )}
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-sky-500/45 bg-sky-500/12 text-sky-200 text-xs font-semibold hover:bg-sky-500/22 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed tabular-nums"
+                >
+                  <CloudUpload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">
+                    {t('Fotky', 'Photos')}
+                  </span>
+                  {reviewedKeptShotCount > 0 && (
+                    <span>({formatNumber(reviewedKeptShotCount)})</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={trashFiles.length === 0}
+                  onClick={() =>
+                    onRequestFinishTrash(
+                      trashFiles,
+                      trashShotsList.length,
+                      thumbnailUrlLookup
+                    )
+                  }
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('Smazat', 'Delete')}</span>
+                  <span>({formatNumber(trashShotsList.length)})</span>
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -7429,22 +7550,55 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             </button>
 
             {isDeleteMode ? (
-              <button
-                type="button"
-                disabled={trashFiles.length === 0}
-                onClick={() =>
-                  onRequestFinishTrash(
-                    trashFiles,
-                    trashShotsList.length,
-                    thumbnailUrlLookup
-                  )
-                }
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
-              >
-                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('Smazat vybrané', 'Delete selected')}</span>
-                <span>({formatNumber(trashShotsList.length)})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={reviewedKeptFiles.length === 0}
+                  onClick={() =>
+                    onRequestFinishSelection(
+                      reviewedKeptFiles,
+                      reviewedKeptShotCount,
+                      thumbnailUrlLookup,
+                      {
+                        initialDestinationMode: 'google-photos',
+                        selectionKind: 'kept',
+                      }
+                    )
+                  }
+                  title={
+                    reviewedKeptFiles.length > 0
+                      ? t(
+                          `Exportovat ${formatNumber(reviewedKeptShotCount)} projitých nesmazaných fotek do Google Fotek (vše nalevo od poslední pozice)`,
+                          `Export ${formatNumber(reviewedKeptShotCount)} reviewed kept photos to Google Photos (left of your furthest position)`
+                        )
+                      : t(
+                          'Projděte nejprve alespoň 1 fotku — exportují se jen už projité nesmazané snímky nalevo.',
+                          'Review at least 1 photo first — only reviewed kept shots to the left are exported.'
+                        )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-500/45 bg-sky-500/12 text-sky-200 text-xs font-semibold hover:bg-sky-500/22 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed tabular-nums"
+                >
+                  <CloudUpload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('Google Fotky', 'Google Photos')}</span>
+                  <span>({formatNumber(reviewedKeptShotCount)})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={trashFiles.length === 0}
+                  onClick={() =>
+                    onRequestFinishTrash(
+                      trashFiles,
+                      trashShotsList.length,
+                      thumbnailUrlLookup
+                    )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('Smazat vybrané', 'Delete selected')}</span>
+                  <span>({formatNumber(trashShotsList.length)})</span>
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -7474,6 +7628,114 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           <span className="truncate">{lastActionSummary}</span>
         </div>
       )}
+
+      {/* End-of-Folder Completion Banner (all photos reviewed -> delete or export kept photos to Google Photos) */}
+      {!isLoadingMore &&
+        isDecisionsLoaded &&
+        ratingsHydrated &&
+        allOrderedShots.length > 0 &&
+        !dismissedEndBanner &&
+        ((isDeleteMode && unratedDeleteCount === 0) ||
+          (!isDeleteMode &&
+            unratedSelectCount === 0 &&
+            pickedFiles.length > 0)) && (
+          <div className="shrink-0 rounded-xl border border-sky-500/40 bg-gradient-to-r from-sky-500/12 via-[#141418] to-emerald-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-zinc-100 truncate">
+                  {t(
+                    'Celá složka je projitá!',
+                    'All photos in this folder reviewed!'
+                  )}
+                </p>
+                <p className="text-[11px] text-zinc-400 truncate tabular-nums">
+                  {isDeleteMode
+                    ? t(
+                        `Nesmazáno ${formatNumber(keptShotCount)} · ke smazání ${formatNumber(trashShotsList.length)}`,
+                        `Kept ${formatNumber(keptShotCount)} · to delete ${formatNumber(trashShotsList.length)}`
+                      )
+                    : t(
+                        `Vybráno ${formatNumber(pickedShotsList.length)} ★ z ${formatNumber(allOrderedShots.length)} snímků`,
+                        `Picked ${formatNumber(pickedShotsList.length)} ★ of ${formatNumber(allOrderedShots.length)} shots`
+                      )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isDeleteMode && trashFiles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onRequestFinishTrash(
+                      trashFiles,
+                      trashShotsList.length,
+                      thumbnailUrlLookup
+                    )
+                  }
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors cursor-pointer tabular-nums"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {t('Smazat', 'Delete')} ({formatNumber(trashShotsList.length)})
+                  </span>
+                </button>
+              )}
+
+              {((isDeleteMode && keptFiles.length > 0) ||
+                (!isDeleteMode && pickedFiles.length > 0)) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    isDeleteMode
+                      ? onRequestFinishSelection(
+                          keptFiles,
+                          keptShotCount,
+                          thumbnailUrlLookup,
+                          {
+                            initialDestinationMode: 'google-photos',
+                            selectionKind: 'kept',
+                          }
+                        )
+                      : onRequestFinishSelection(
+                          pickedFiles,
+                          pickedShotsList.length,
+                          thumbnailUrlLookup,
+                          {
+                            initialDestinationMode: 'google-photos',
+                            selectionKind: 'picked',
+                          }
+                        )
+                  }
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500 text-zinc-950 text-xs font-semibold hover:bg-sky-400 transition-colors cursor-pointer tabular-nums"
+                >
+                  <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isDeleteMode
+                      ? t(
+                          `Google Fotky (${formatNumber(keptShotCount)})`,
+                          `Google Photos (${formatNumber(keptShotCount)})`
+                        )
+                      : t(
+                          `Google Fotky (${formatNumber(pickedShotsList.length)})`,
+                          `Google Photos (${formatNumber(pickedShotsList.length)})`
+                        )}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setDismissedEndBanner(true)}
+                aria-label={t('Skrýt lištu', 'Dismiss banner')}
+                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Main Scroll-Locked Studio Canvas + Continuous Bottom Filmstrip / Full Gallery */}
       <div
@@ -7810,208 +8072,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-6">
-              {/* Session Counters */}
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                    {isDeleteMode
-                      ? t('Stav mazání', 'Delete progress')
-                      : t('Stav výběru', 'Selection progress')}
-                  </h3>
-                  {(isDeleteMode
-                    ? trashShotsList.length > 0 || sparedCount > 0
-                    : pickedShotsList.length > 0 || dimmedCount > 0) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsDrawerOpen(false);
-                        void handleResetFolderSession();
-                      }}
-                      className={`text-xs font-medium text-zinc-400 transition-colors cursor-pointer ${
-                        isDeleteMode
-                          ? 'hover:text-rose-300'
-                          : 'hover:text-amber-300'
-                      }`}
-                      title={
-                        isDeleteMode
-                          ? t(
-                              'Vymazat označení ke smazání pro tuto složku',
-                              'Clear delete marks for this folder'
-                            )
-                          : t(
-                              'Vymazat výběr pro tuto složku a začít znovu',
-                              'Clear picks for this folder and start over'
-                            )
-                      }
-                    >
-                      {isDeleteMode
-                        ? t('Resetovat mazání', 'Reset deletions')
-                        : t('Resetovat výběr', 'Reset selection')}
-                    </button>
-                  )}
-                </div>
-                {isDeleteMode ? (
-                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-100 tabular-nums">
-                        {formatNumber(unratedDeleteCount)}
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        {t('Nehodnoceno', 'Unrated')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-700/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-200 tabular-nums">
-                        {formatNumber(sparedCount)}
-                      </p>
-                      <p className="text-[11px] text-zinc-400">
-                        {t('Nemazat', 'Keep')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-rose-500/40 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-rose-400 tabular-nums">
-                        {formatNumber(trashShotsList.length)}
-                      </p>
-                      <p className="text-[11px] text-rose-200/80">
-                        {t('Ke smazání', 'To delete')}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-100 tabular-nums">
-                        {formatNumber(
-                          Math.max(
-                            0,
-                            unratedSelectCount - autoDimmedShotIds.size
-                          )
-                        )}
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        {t('Nehodnoceno', 'Unrated')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-amber-500/30 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-amber-400 tabular-nums">
-                        {formatNumber(pickedShotsList.length)}
-                      </p>
-                      <p className="text-[11px] text-zinc-400">
-                        {t('Vybráno ★', 'Picked ★')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-400 tabular-nums">
-                        {formatNumber(dimmedCount + autoDimmedShotIds.size)}
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        {t('Zešedlé', 'Dimmed')}
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {/* Granular Progress Reset Section in Studio Filtry Drawer */}
-                <div className="mt-4 pt-4 border-t border-zinc-800/80 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                      {t('Částečný reset postupu', 'Partial progress reset')}
-                    </p>
-                    {resetScopeNotice && (
-                      <span className="text-[11px] font-medium text-emerald-400 truncate">
-                        {resetScopeNotice}
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5">
-                    {partialResetOptions.map((opt) => {
-                      const isDestructive =
-                        opt.scope === 'everything' ||
-                        opt.scope === 'all-select' ||
-                        opt.scope === 'all-delete';
-                      return (
-                        <button
-                          key={opt.scope}
-                          type="button"
-                          onClick={() => handlePartialResetScope(opt.scope)}
-                          title={opt.description}
-                          className={`w-full min-h-[38px] px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                            isDestructive
-                              ? 'border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/60'
-                              : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 hover:text-white'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold truncate">
-                              {opt.label}
-                            </p>
-                            <p className="text-[10px] text-zinc-400 truncate">
-                              {opt.description}
-                            </p>
-                          </div>
-                          <RotateCcw
-                            className={`w-3.5 h-3.5 shrink-0 ${
-                              isDestructive ? 'text-rose-300' : 'text-zinc-400'
-                            }`}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Format Filter */}
-              <div className="border-t border-zinc-800/80 pt-5 space-y-2.5">
+              {/* 1. Series & Calibration FIRST (most frequently used setting) */}
+              <div className="space-y-3">
                 <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                  {t('Filtr formátů', 'Format filter')}
-                </h3>
-                <div
-                  className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
-                  role="group"
-                  aria-label={t('Filtr formátů', 'Format filter')}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setFormatFilter('all')}
-                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                      formatFilter === 'all'
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {t('Vše', 'All')} ({formatNumber(filterCounts.all)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormatFilter('raw')}
-                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                      formatFilter === 'raw'
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    RAW ({formatNumber(filterCounts.raw)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormatFilter('standard')}
-                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                      formatFilter === 'standard'
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    JPG ({formatNumber(filterCounts.standard)})
-                  </button>
-                </div>
-              </div>
-
-              {/* Behavior Toggles */}
-              <div className="border-t border-zinc-800/80 pt-5 space-y-3">
-                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                  {t('Série & nastavení', 'Series & Settings')}
+                  {t('Série & kalibrace', 'Series & Calibration')}
                 </h3>
 
                 <button
@@ -8427,7 +8491,122 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 </div>
               </div>
 
-              {/* Active Mode Queue List: Picked/Liked (Výběr) or Trash Queue (Mazání) */}
+              {/* 2. Compact Session Counters */}
+              <div className="border-t border-zinc-800/80 pt-5">
+                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                  {isDeleteMode
+                    ? t('Stav mazání', 'Delete progress')
+                    : t('Stav výběru', 'Selection progress')}
+                </h3>
+                {isDeleteMode ? (
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
+                      <p className="font-mono text-lg font-semibold text-zinc-100 tabular-nums">
+                        {formatNumber(unratedDeleteCount)}
+                      </p>
+                      <p className="text-[11px] text-zinc-500">
+                        {t('Nehodnoceno', 'Unrated')}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-[#09090B] border border-zinc-700/80 p-2.5">
+                      <p className="font-mono text-lg font-semibold text-zinc-200 tabular-nums">
+                        {formatNumber(sparedCount)}
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        {t('Nemazat', 'Keep')}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-[#09090B] border border-rose-500/40 p-2.5">
+                      <p className="font-mono text-lg font-semibold text-rose-400 tabular-nums">
+                        {formatNumber(trashShotsList.length)}
+                      </p>
+                      <p className="text-[11px] text-rose-200/80">
+                        {t('Ke smazání', 'To delete')}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
+                      <p className="font-mono text-lg font-semibold text-zinc-100 tabular-nums">
+                        {formatNumber(
+                          Math.max(
+                            0,
+                            unratedSelectCount - autoDimmedShotIds.size
+                          )
+                        )}
+                      </p>
+                      <p className="text-[11px] text-zinc-500">
+                        {t('Nehodnoceno', 'Unrated')}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-[#09090B] border border-amber-500/30 p-2.5">
+                      <p className="font-mono text-lg font-semibold text-amber-400 tabular-nums">
+                        {formatNumber(pickedShotsList.length)}
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        {t('Vybráno ★', 'Picked ★')}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
+                      <p className="font-mono text-lg font-semibold text-zinc-400 tabular-nums">
+                        {formatNumber(dimmedCount + autoDimmedShotIds.size)}
+                      </p>
+                      <p className="text-[11px] text-zinc-500">
+                        {t('Zešedlé', 'Dimmed')}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Format Filter */}
+              <div className="border-t border-zinc-800/80 pt-5 space-y-2.5">
+                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                  {t('Filtr formátů', 'Format filter')}
+                </h3>
+                <div
+                  className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
+                  role="group"
+                  aria-label={t('Filtr formátů', 'Format filter')}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setFormatFilter('all')}
+                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                      formatFilter === 'all'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {t('Vše', 'All')} ({formatNumber(filterCounts.all)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormatFilter('raw')}
+                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                      formatFilter === 'raw'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    RAW ({formatNumber(filterCounts.raw)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormatFilter('standard')}
+                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                      formatFilter === 'standard'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    JPG ({formatNumber(filterCounts.standard)})
+                  </button>
+                </div>
+              </div>
+
+              {/* 4. Active Mode Queue List: Picked/Liked (Výběr) or Trash Queue (Mazání) */}
               {isDeleteMode ? (
                 <div className="border-t border-zinc-800/80 pt-5">
                   <div className="flex items-center justify-between">
@@ -8576,6 +8755,62 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       </button>
                     </div>
                   )}
+
+                  {/* Mid-album / End-of-folder Google Photos Export Card (ONLY reviewed kept photos to the left) */}
+                  <div className="mt-4 rounded-xl border border-sky-500/35 bg-sky-500/[0.06] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-200">
+                        <CloudUpload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        {t('Export do Google Fotek', 'Export to Google Photos')}
+                      </span>
+                      {reviewedKeptBytes > 0 && (
+                        <span className="font-mono text-[11px] text-sky-300/80 tabular-nums">
+                          {formatBytes(reviewedKeptBytes)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-zinc-400 leading-relaxed">
+                      {reviewedTotalShotCount === 0
+                        ? t(
+                            'Zatím nemáte projitou žádnou fotku. Exportuje pouze nesmazané snímky nalevo od poslední projité fotky.',
+                            'No photos reviewed yet. Exports only non-deleted shots to the left of your furthest reviewed photo.'
+                          )
+                        : reviewedTotalShotCount < allOrderedShots.length
+                          ? t(
+                              `Exportuje jen projité nesmazané fotky nalevo (${formatNumber(reviewedKeptShotCount)} z ${formatNumber(reviewedTotalShotCount)} projitých) — zbývajících ${formatNumber(allOrderedShots.length - reviewedTotalShotCount)} neprojitých napravo zůstane nedotčeno.`,
+                              `Exports only reviewed kept photos to the left (${formatNumber(reviewedKeptShotCount)} of ${formatNumber(reviewedTotalShotCount)} reviewed) — ${formatNumber(allOrderedShots.length - reviewedTotalShotCount)} unreviewed shots to the right stay untouched.`
+                            )
+                          : t(
+                              `Celá složka je projitá — připraveno všech ${formatNumber(reviewedKeptShotCount)} nesmazaných snímků.`,
+                              `Full folder reviewed — all ${formatNumber(reviewedKeptShotCount)} kept shots ready.`
+                            )}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={reviewedKeptFiles.length === 0}
+                      onClick={() => {
+                        setIsDrawerOpen(false);
+                        onRequestFinishSelection(
+                          reviewedKeptFiles,
+                          reviewedKeptShotCount,
+                          thumbnailUrlLookup,
+                          {
+                            initialDestinationMode: 'google-photos',
+                            selectionKind: 'kept',
+                          }
+                        );
+                      }}
+                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500 text-zinc-950 text-xs font-semibold hover:bg-sky-400 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed tabular-nums"
+                    >
+                      <CloudUpload className="w-4 h-4 shrink-0" />
+                      <span>
+                        {t(
+                          `Vybrat album & nahrát (${formatNumber(reviewedKeptShotCount)})`,
+                          `Choose album & upload (${formatNumber(reviewedKeptShotCount)})`
+                        )}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="border-t border-zinc-800/80 pt-5">
@@ -8730,6 +8965,274 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   )}
                 </div>
               )}
+
+              {/* 5. Redesigned Progress Reset at the VERY BOTTOM of the drawer */}
+              {(() => {
+                const selectTotalCount = pickedShotsList.length + dimmedCount;
+                const deleteTotalCount = trashShotsList.length + sparedCount;
+                const totalMarkedCount =
+                  selectTotalCount + deleteTotalCount + manualSeries.length;
+
+                const renderResetRow = (
+                  scope: PartialResetScope,
+                  title: string,
+                  hint: string,
+                  count: number,
+                  accent: 'neutral' | 'amber' | 'rose' = 'neutral'
+                ) => {
+                  const isEmpty = count === 0;
+                  return (
+                    <button
+                      key={scope}
+                      type="button"
+                      disabled={isEmpty}
+                      onClick={() => handlePartialResetScope(scope)}
+                      className={`w-full px-3 py-2.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-2.5 ${
+                        isEmpty
+                          ? 'border-zinc-800/60 bg-[#09090B]/40 text-zinc-500 opacity-50 cursor-not-allowed'
+                          : accent === 'rose'
+                            ? 'border-rose-500/30 bg-rose-500/[0.07] text-zinc-100 hover:border-rose-500/60 hover:bg-rose-500/15 cursor-pointer'
+                            : accent === 'amber'
+                              ? 'border-amber-500/30 bg-amber-500/[0.06] text-zinc-100 hover:border-amber-500/60 hover:bg-amber-500/15 cursor-pointer'
+                              : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 cursor-pointer'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold truncate">
+                            {title}
+                          </span>
+                          <span
+                            className={`font-mono text-[10px] px-1.5 py-0.5 rounded-md tabular-nums shrink-0 ${
+                              isEmpty
+                                ? 'bg-zinc-900 text-zinc-500'
+                                : accent === 'rose'
+                                  ? 'bg-rose-500/20 text-rose-200'
+                                  : accent === 'amber'
+                                    ? 'bg-amber-500/20 text-amber-200'
+                                    : 'bg-zinc-800 text-zinc-300'
+                            }`}
+                          >
+                            {formatNumber(count)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">
+                          {hint}
+                        </p>
+                      </div>
+                      <RotateCcw
+                        className="w-3.5 h-3.5 mt-0.5 shrink-0 text-zinc-400"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  );
+                };
+
+                const selectGroup = (
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-300/80 px-0.5">
+                      {isDeleteMode
+                        ? t('Druhý režim: Výběr ★', 'Other mode: Select ★')
+                        : t('Aktuální režim: Výběr ★', 'Current mode: Select ★')}
+                    </p>
+                    {renderResetRow(
+                      'skipped',
+                      t('Vrátit přeskočené', 'Restore skipped'),
+                      t(
+                        'Zešedlé fotky budou znovu nehodnocené. Hvězdičky ★ zůstanou.',
+                        'Dimmed photos become unrated again. ★ picks stay.'
+                      ),
+                      dimmedCount,
+                      'neutral'
+                    )}
+                    {renderResetRow(
+                      'selected',
+                      t('Zrušit hvězdičky ★', 'Clear ★ picks'),
+                      t(
+                        'Odznačí vybrané fotky. Přeskočené zůstanou.',
+                        'Clears picked ★ stars. Skipped shots stay.'
+                      ),
+                      pickedShotsList.length,
+                      'amber'
+                    )}
+                    {renderResetRow(
+                      'all-select',
+                      t('Vyčistit celý Výběr', 'Reset all Select'),
+                      t(
+                        'Smaže hvězdičky ★ i přeskočené. Mazání a série zůstanou.',
+                        'Clears both ★ picks and skipped. Delete & series stay.'
+                      ),
+                      selectTotalCount,
+                      'amber'
+                    )}
+                  </div>
+                );
+
+                const deleteGroup = (
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-300/80 px-0.5">
+                      {isDeleteMode
+                        ? t('Aktuální režim: Mazání', 'Current mode: Delete')
+                        : t('Druhý režim: Mazání', 'Other mode: Delete')}
+                    </p>
+                    {renderResetRow(
+                      'trashed',
+                      t('Vyprázdnit frontu ke smazání', 'Clear delete queue'),
+                      t(
+                        'Zruší jen značky „Ke smazání“. Ponechané („Nemazat“) zůstanou.',
+                        'Removes delete marks only. Kept shots stay.'
+                      ),
+                      trashShotsList.length,
+                      'rose'
+                    )}
+                    {renderResetRow(
+                      'all-delete',
+                      t('Vyčistit celé Mazání', 'Reset all Delete'),
+                      t(
+                        'Vrátí „Ke smazání“ i „Nemazat“ zpět na nehodnoceno. Výběr zůstane.',
+                        'Clears Delete & Keep marks. Select progress stays.'
+                      ),
+                      deleteTotalCount,
+                      'rose'
+                    )}
+                  </div>
+                );
+
+                return (
+                  <div className="border-t border-zinc-800/80 pt-5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsResetSectionOpen((v) => !v);
+                        setConfirmResetAllArmed(false);
+                      }}
+                      aria-expanded={isResetSectionOpen}
+                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-zinc-800 bg-[#09090B] hover:border-zinc-700 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 text-xs font-semibold text-zinc-300">
+                        <RotateCcw className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                        <span>
+                          {t(
+                            'Reset postupu ve složce',
+                            'Reset folder progress'
+                          )}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                          {totalMarkedCount > 0
+                            ? t(
+                                `${formatNumber(totalMarkedCount)} značek`,
+                                `${formatNumber(totalMarkedCount)} marks`
+                              )
+                            : t('Čisté', 'Clean')}
+                        </span>
+                        {isResetSectionOpen ? (
+                          <ChevronUp className="w-4 h-4 text-zinc-400" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-zinc-400" />
+                        )}
+                      </span>
+                    </button>
+
+                    {resetScopeNotice && (
+                      <p className="mt-2 px-1 text-xs font-medium text-emerald-400">
+                        {resetScopeNotice}
+                      </p>
+                    )}
+
+                    {isResetSectionOpen && (
+                      <div className="mt-3 space-y-4 rounded-xl border border-zinc-800/80 bg-[#09090B]/60 p-3.5">
+                        <p className="text-[11px] text-zinc-400 leading-relaxed">
+                          {t(
+                            'Resetuje pouze tvé značky v aplikaci — žádné fotky z lokálního úložiště ani Google Disku se nesmažou.',
+                            'Resets only your in-app marks — no photos are deleted from local storage or Google Drive.'
+                          )}
+                        </p>
+
+                        {/* Show current mode first so it's immediately relevant */}
+                        {isDeleteMode ? (
+                          <>
+                            {deleteGroup}
+                            {selectGroup}
+                          </>
+                        ) : (
+                          <>
+                            {selectGroup}
+                            {deleteGroup}
+                          </>
+                        )}
+
+                        {/* Manual Series */}
+                        <div className="space-y-1.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 px-0.5">
+                            {t('Série', 'Series')}
+                          </p>
+                          {renderResetRow(
+                            'manual-series',
+                            t('Zrušit ruční série', 'Clear manual series'),
+                            t(
+                              'Rozpustí ručně spojené série. Označení fotek zůstane.',
+                              'Ungroups manually created series. Photo ratings stay.'
+                            ),
+                            manualSeries.length,
+                            'neutral'
+                          )}
+                        </div>
+
+                        {/* Full Folder Reset with 2-step confirmation */}
+                        <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-400/90 px-0.5">
+                            {t('Kompletní reset', 'Full reset')}
+                          </p>
+                          {!confirmResetAllArmed ? (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResetAllArmed(true)}
+                              className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/65 text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                            >
+                              <span>
+                                {t(
+                                  'Vynulovat úplně vše v této složce',
+                                  'Reset everything in this folder'
+                                )}
+                              </span>
+                              <RotateCcw className="w-3.5 h-3.5 shrink-0 text-rose-300" />
+                            </button>
+                          ) : (
+                            <div className="rounded-xl border border-rose-500/60 bg-rose-500/15 p-3 space-y-2.5">
+                              <p className="text-[11px] text-rose-100 leading-relaxed">
+                                {t(
+                                  'Opravdu vynulovat Výběr, Mazání, ruční série i pozici ve složce? (Soubory fotek zůstanou nedotčené.)',
+                                  'Reset Select, Delete, manual series, and folder position? (Photo files stay untouched.)'
+                                )}
+                              </p>
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmResetAllArmed(false)}
+                                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer"
+                                >
+                                  {t('Zrušit', 'Cancel')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handlePartialResetScope('everything')
+                                  }
+                                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                  {t('Ano, vynulovat', 'Yes, reset all')}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </aside>
         </div>

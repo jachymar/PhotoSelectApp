@@ -86,6 +86,8 @@ import { InProgressWorkflowHub } from './components/InProgressWorkflowHub';
 import { AppMenuView } from './components/AppMenuView';
 import { SwipeStudio } from './components/SwipeStudio';
 import {
+  ExportDestinationMode,
+  ExportSelectionKind,
   FinishSelectionModal,
   LikedTransferMode,
 } from './components/FinishSelectionModal';
@@ -93,11 +95,20 @@ import {
   FinishTrashModal,
   TrashExecutionMode,
 } from './components/FinishTrashModal';
+import {
+  BackgroundGooglePhotosJobParams,
+  BackgroundTaskItem,
+  BackgroundTransferJobParams,
+  runBackgroundDeleteJob,
+  runBackgroundGooglePhotosJob,
+  runBackgroundTransferJob,
+} from './lib/backgroundTasks';
+import { BackgroundTaskTray } from './components/BackgroundTaskTray';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useI18n } from './lib/i18n';
 
 export default function App() {
-  const { isEn, t, formatNumber, plural } = useI18n();
+  const { lang, isEn, t, formatNumber, plural } = useI18n();
   const [authResolved, setAuthResolved] = useState(false);
   const [needsAuth, setNeedsAuth] = useState(true);
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -178,18 +189,27 @@ export default function App() {
   const [trashFilesQueue, setTrashFilesQueue] = useState<DrivePhotoFile[]>([]);
   const [trashShotCount, setTrashShotCount] = useState(0);
 
-  // Finish Selection modal state (Výběr -> Liked)
+  // Finish Selection modal state (Výběr -> Liked / Google Photos / Kept export)
   const [finishState, setFinishState] = useState<{
     isOpen: boolean;
     files: DrivePhotoFile[];
     shotCount: number;
     thumbnails: Record<string, string>;
+    initialDestinationMode?: ExportDestinationMode;
+    selectionKind?: ExportSelectionKind;
   }>({
     isOpen: false,
     files: [],
     shotCount: 0,
     thumbnails: {},
+    initialDestinationMode: 'subfolder',
+    selectionKind: 'picked',
   });
+
+  // Non-blocking background tasks (delete / copy / move / Google Photos upload)
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskItem[]>(
+    []
+  );
 
   // Finish Trash modal state (Mazání)
   const [finishTrashState, setFinishTrashState] = useState<{
@@ -1304,7 +1324,11 @@ export default function App() {
     (
       pickedFiles: DrivePhotoFile[],
       shotCount: number,
-      thumbnails: Record<string, string>
+      thumbnails: Record<string, string>,
+      options?: {
+        initialDestinationMode?: ExportDestinationMode;
+        selectionKind?: ExportSelectionKind;
+      }
     ) => {
       if (pickedFiles.length === 0) return;
       try {
@@ -1317,9 +1341,324 @@ export default function App() {
         files: pickedFiles,
         shotCount,
         thumbnails,
+        initialDestinationMode: options?.initialDestinationMode || 'subfolder',
+        selectionKind: options?.selectionKind || 'picked',
       });
     },
     []
+  );
+
+  const handleDismissBackgroundTask = useCallback((taskId: string) => {
+    setBackgroundTasks((prev) => prev.filter((item) => item.id !== taskId));
+  }, []);
+
+  const scheduleAutoDismissTask = useCallback((taskId: string) => {
+    window.setTimeout(() => {
+      setBackgroundTasks((prev) =>
+        prev.filter((item) => !(item.id === taskId && item.status === 'done'))
+      );
+    }, 7000);
+  }, []);
+
+  const appendMovedOutIds = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setMovedOutIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleStartBackgroundDelete = useCallback(
+    (params: {
+      files: DrivePhotoFile[];
+      executionMode: TrashExecutionMode;
+    }) => {
+      const { files, executionMode } = params;
+      if (files.length === 0) return;
+      const taskId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const isPermanent = executionMode === 'permanent';
+      const title = isPermanent
+        ? isEn
+          ? `Deleting permanently (${formatNumber(files.length)})`
+          : `Trvale mažu (${formatNumber(files.length)})`
+        : isEn
+          ? `Moving to Trash (${formatNumber(files.length)})`
+          : `Přesouvám do koše (${formatNumber(files.length)})`;
+
+      setBackgroundTasks((prev) => [
+        ...prev.slice(-3),
+        {
+          id: taskId,
+          kind: isPermanent ? 'delete-permanent' : 'delete-trash',
+          title,
+          done: 0,
+          total: files.length,
+          status: 'running',
+          failedItems: [],
+          createdAtMs: Date.now(),
+        },
+      ]);
+
+      void runBackgroundDeleteJob(
+        {
+          folder: activeFolder,
+          files,
+          executionMode,
+          accessToken,
+          lang,
+        },
+        {
+          onProgress: (done, total) => {
+            setBackgroundTasks((prev) =>
+              prev.map((item) =>
+                item.id === taskId ? { ...item, done, total } : item
+              )
+            );
+          },
+          onChunkProcessed: (chunkIds) => {
+            appendMovedOutIds(chunkIds);
+          },
+          onAuthExpired: handleAuthExpired,
+        }
+      )
+        .then((outcome) => {
+          const hasErrors = outcome.failedItems.length > 0;
+          const status = hasErrors
+            ? outcome.processedIds.length > 0
+              ? 'partial'
+              : 'error'
+            : 'done';
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    done: item.total,
+                    status,
+                    summaryMessage: outcome.summaryMessage,
+                    failedItems: outcome.failedItems,
+                    completedAtMs: Date.now(),
+                  }
+                : item
+            )
+          );
+          if (outcome.processedIds.length > 0) {
+            setLastActionSummary(outcome.summaryMessage);
+          }
+          if (!hasErrors) {
+            scheduleAutoDismissTask(taskId);
+          }
+        })
+        .catch((err: unknown) => {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? 'Background delete failed.'
+                : 'Mazání na pozadí selhalo.';
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    status: 'error',
+                    summaryMessage: msg,
+                    completedAtMs: Date.now(),
+                  }
+                : item
+            )
+          );
+        });
+    },
+    [
+      activeFolder,
+      accessToken,
+      lang,
+      isEn,
+      formatNumber,
+      appendMovedOutIds,
+      handleAuthExpired,
+      scheduleAutoDismissTask,
+    ]
+  );
+
+  const handleStartBackgroundTransfer = useCallback(
+    (params: BackgroundTransferJobParams) => {
+      if (params.files.length === 0) return;
+      const taskId = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const isMove = params.transferMode === 'move';
+      const title = isMove
+        ? isEn
+          ? `Moving to "${params.cleanFolderName}"`
+          : `Přesouvám do „${params.cleanFolderName}“`
+        : isEn
+          ? `Copying to "${params.cleanFolderName}"`
+          : `Kopíruji do „${params.cleanFolderName}“`;
+
+      setBackgroundTasks((prev) => [
+        ...prev.slice(-3),
+        {
+          id: taskId,
+          kind: isMove ? 'export-move' : 'export-copy',
+          title,
+          done: 0,
+          total: params.files.length,
+          status: 'running',
+          failedItems: [],
+          createdAtMs: Date.now(),
+        },
+      ]);
+
+      void runBackgroundTransferJob(params, {
+        onProgress: (done, total) => {
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId ? { ...item, done, total } : item
+            )
+          );
+        },
+        onChunkProcessed: (chunkIds) => {
+          if (isMove) appendMovedOutIds(chunkIds);
+        },
+        onAuthExpired: handleAuthExpired,
+      })
+        .then((outcome) => {
+          const hasErrors = outcome.failedItems.length > 0;
+          const status = hasErrors
+            ? outcome.processedIds.length > 0
+              ? 'partial'
+              : 'error'
+            : 'done';
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    done: item.total,
+                    status,
+                    summaryMessage: outcome.summaryMessage,
+                    failedItems: outcome.failedItems,
+                    completedAtMs: Date.now(),
+                  }
+                : item
+            )
+          );
+          if (outcome.processedIds.length > 0) {
+            setLastActionSummary(outcome.summaryMessage);
+          }
+          if (!hasErrors) {
+            scheduleAutoDismissTask(taskId);
+          }
+        })
+        .catch((err: unknown) => {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? 'Background transfer failed.'
+                : 'Přenos na pozadí selhal.';
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    status: 'error',
+                    summaryMessage: msg,
+                    completedAtMs: Date.now(),
+                  }
+                : item
+            )
+          );
+        });
+    },
+    [isEn, appendMovedOutIds, handleAuthExpired, scheduleAutoDismissTask]
+  );
+
+  const handleStartBackgroundGooglePhotos = useCallback(
+    (params: BackgroundGooglePhotosJobParams) => {
+      if (params.files.length === 0) return;
+      const taskId = `gp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const title = isEn
+        ? `Uploading to Google Photos`
+        : `Nahrávám do Google Fotek`;
+
+      setBackgroundTasks((prev) => [
+        ...prev.slice(-3),
+        {
+          id: taskId,
+          kind: 'google-photos',
+          title,
+          subtitle: params.targetDisplayLabel,
+          done: 0,
+          total: params.files.length,
+          status: 'running',
+          failedItems: [],
+          createdAtMs: Date.now(),
+        },
+      ]);
+
+      void runBackgroundGooglePhotosJob(params, {
+        onProgress: (done, total) => {
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId ? { ...item, done, total } : item
+            )
+          );
+        },
+      })
+        .then((outcome) => {
+          const hasErrors = outcome.failedItems.length > 0;
+          const status = hasErrors
+            ? outcome.processedIds.length > 0
+              ? 'partial'
+              : 'error'
+            : 'done';
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    done: item.total,
+                    status,
+                    summaryMessage: outcome.summaryMessage,
+                    failedItems: outcome.failedItems,
+                    completedAtMs: Date.now(),
+                  }
+                : item
+            )
+          );
+          if (outcome.processedIds.length > 0) {
+            setLastActionSummary(outcome.summaryMessage);
+          }
+          if (!hasErrors) {
+            scheduleAutoDismissTask(taskId);
+          }
+        })
+        .catch((err: unknown) => {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? 'Google Photos upload failed.'
+                : 'Nahrávání do Google Fotek selhalo.';
+          setBackgroundTasks((prev) =>
+            prev.map((item) =>
+              item.id === taskId
+                ? {
+                    ...item,
+                    status: 'error',
+                    summaryMessage: msg,
+                    completedAtMs: Date.now(),
+                  }
+                : item
+            )
+          );
+        });
+    },
+    [isEn, scheduleAutoDismissTask]
   );
 
   const handleFinishComplete = useCallback(
@@ -1876,6 +2215,12 @@ export default function App() {
 
       <OfflineIndicator />
 
+      <BackgroundTaskTray
+        tasks={backgroundTasks}
+        hasBottomNav={!isStudioFullscreen}
+        onDismissTask={handleDismissBackgroundTask}
+      />
+
       {(accessToken || isLocalFolderActive) && (
         <>
           <FinishSelectionModal
@@ -1886,15 +2231,21 @@ export default function App() {
             thumbnails={finishState.thumbnails}
             accessToken={accessToken}
             isStillLoadingFolder={isLoadingMorePhotos}
+            initialDestinationMode={finishState.initialDestinationMode}
+            selectionKind={finishState.selectionKind}
             onCancel={() =>
               setFinishState({
                 isOpen: false,
                 files: [],
                 shotCount: 0,
                 thumbnails: {},
+                initialDestinationMode: 'subfolder',
+                selectionKind: 'picked',
               })
             }
             onAuthExpired={handleAuthExpired}
+            onStartBackgroundTransfer={handleStartBackgroundTransfer}
+            onStartBackgroundGooglePhotos={handleStartBackgroundGooglePhotos}
             onComplete={handleFinishComplete}
           />
           <FinishTrashModal
@@ -1914,6 +2265,7 @@ export default function App() {
               })
             }
             onAuthExpired={handleAuthExpired}
+            onStartBackgroundDelete={handleStartBackgroundDelete}
             onComplete={handleFinishTrashComplete}
           />
         </>
