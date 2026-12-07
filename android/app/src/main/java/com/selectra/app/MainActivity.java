@@ -1,5 +1,6 @@
 package com.selectra.app;
 
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.Window;
@@ -42,5 +43,25 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+
+        handleNotificationLaunchIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNotificationLaunchIntent(intent);
+    }
+
+    private void handleNotificationLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        String openTab = intent.getStringExtra(SelectraBackgroundService.EXTRA_OPEN_TAB);
+        if (SelectraBackgroundService.TAB_MENU_PROCESSES.equals(openTab)) {
+            SelectraNativePlugin.pendingOpenTab = openTab;
+            if (getBridge() != null) {
+                getBridge().triggerWindowJSEvent("selectraOpenProcesses");
+            }
+        }
     }
 }

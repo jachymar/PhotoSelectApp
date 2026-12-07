@@ -144,6 +144,94 @@ export interface NativeGooglePhotosUploadResult {
   sizeBytes: number;
 }
 
+export interface NativeBackgroundJobItemSpec {
+  id: string;
+  name: string;
+  uri?: string | null;
+  driveFileId?: string | null;
+  sourceParentId?: string | null;
+  mimeType?: string | null;
+  exifHints?: NativePhotoExifHints | null;
+}
+
+export interface NativeBackgroundJobSpec {
+  id?: string;
+  kind:
+    | 'delete-trash'
+    | 'delete-permanent'
+    | 'export-copy'
+    | 'export-move'
+    | 'google-photos';
+  sourceKind: 'local' | 'drive';
+  lang: 'cs' | 'en';
+  title: string;
+  subtitle?: string;
+  folderId?: string;
+  targetFolderId?: string;
+  subfolderName?: string;
+  targetDisplayLabel?: string;
+  skipDuplicates?: boolean;
+  photosTargetMode?: 'new-album' | 'existing-album' | 'library';
+  newAlbumTitle?: string;
+  existingAlbumId?: string;
+  existingAlbumTitle?: string;
+  convertRawToJpg?: boolean;
+  driveTargetFolderId?: string;
+  driveUseSubfolder?: boolean;
+  driveBaseParentId?: string;
+  driveSubfolderName?: string;
+  accountEmail?: string | null;
+  driveAccessToken?: string | null;
+  photosAccessToken?: string | null;
+  skippedCount?: number;
+  items: NativeBackgroundJobItemSpec[];
+}
+
+export interface NativeBackgroundJobRecord {
+  id: string;
+  kind:
+    | 'delete-trash'
+    | 'delete-permanent'
+    | 'export-copy'
+    | 'export-move'
+    | 'google-photos';
+  sourceKind?: 'local' | 'drive';
+  folderId?: string;
+  title: string;
+  subtitle?: string;
+  status:
+    | 'queued'
+    | 'running'
+    | 'waiting-network'
+    | 'retrying'
+    | 'done'
+    | 'partial'
+    | 'error'
+    | 'cancelled';
+  statusDetail?: string;
+  done: number;
+  total: number;
+  succeededCount?: number;
+  failedCount?: number;
+  skippedCount?: number;
+  summaryMessage?: string;
+  createdAtMs: number;
+  completedAtMs?: number;
+  nativeManaged?: boolean;
+  processedIds?: string[];
+  failedItems: Array<{ id: string; name: string; error: string }>;
+}
+
+export interface NativeBackgroundJobsEvent {
+  jobs: NativeBackgroundJobRecord[];
+  meta?: {
+    jobId?: string;
+    kind?: string;
+    folderId?: string;
+    chunkProcessedIds?: string[];
+  };
+}
+
 export interface LocalStoragePermissionStatus {
   granted: boolean;
   apiLevel: number;
@@ -309,6 +397,24 @@ export interface FrameCullNativeBridge {
   uploadPhotoToGooglePhotos?(
     options: NativeGooglePhotosUploadOptions
   ): Promise<NativeGooglePhotosUploadResult>;
+  ensureNotificationPermission?(): Promise<{ granted: boolean }>;
+  enqueueBackgroundJob?(
+    job: NativeBackgroundJobSpec
+  ): Promise<NativeBackgroundJobRecord>;
+  getBackgroundJobs?(): Promise<NativeBackgroundJobRecord[]>;
+  cancelBackgroundJob?(jobId: string): Promise<boolean>;
+  retryBackgroundJob?(
+    jobId: string,
+    tokens?: {
+      driveAccessToken?: string | null;
+      photosAccessToken?: string | null;
+    }
+  ): Promise<boolean>;
+  clearCompletedBackgroundJobs?(): Promise<NativeBackgroundJobRecord[]>;
+  consumePendingOpenTab?(): Promise<string | null>;
+  onBackgroundJobsUpdated?(
+    listener: (event: NativeBackgroundJobsEvent) => void
+  ): Promise<() => void>;
 }
 
 declare global {

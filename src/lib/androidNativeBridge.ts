@@ -10,6 +10,9 @@ import type {
   NativeApkDownloadProgress,
   NativeApkInstallResult,
   NativeAppBuildInfo,
+  NativeBackgroundJobRecord,
+  NativeBackgroundJobSpec,
+  NativeBackgroundJobsEvent,
   NativeBatchOpResult,
   NativeGooglePhotosApiResponse,
   NativeGooglePhotosAuthResult,
@@ -151,6 +154,27 @@ interface SelectraNativePluginContract {
   uploadPhotoToGooglePhotos(
     options: NativeGooglePhotosUploadOptions
   ): Promise<NativeGooglePhotosUploadResult>;
+  ensureNotificationPermission(): Promise<{ granted: boolean }>;
+  enqueueBackgroundJob(options: {
+    job: NativeBackgroundJobSpec;
+  }): Promise<{ job: NativeBackgroundJobRecord }>;
+  getBackgroundJobs(): Promise<{ jobs: NativeBackgroundJobRecord[] }>;
+  cancelBackgroundJob(options: {
+    jobId: string;
+  }): Promise<{ cancelled: boolean }>;
+  retryBackgroundJob(options: {
+    jobId: string;
+    driveAccessToken?: string | null;
+    photosAccessToken?: string | null;
+  }): Promise<{ retried: boolean }>;
+  clearCompletedBackgroundJobs(): Promise<{
+    jobs: NativeBackgroundJobRecord[];
+  }>;
+  consumePendingOpenTab(): Promise<{ tab?: string | null }>;
+  addListener(
+    eventName: 'backgroundJobsUpdated',
+    listenerFunc: (event: NativeBackgroundJobsEvent) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const SelectraNative =
@@ -511,6 +535,78 @@ export function initAndroidNativeBridge(): void {
 
     async uploadPhotoToGooglePhotos(options) {
       return await SelectraNative.uploadPhotoToGooglePhotos(options);
+    },
+
+    async ensureNotificationPermission() {
+      try {
+        return await SelectraNative.ensureNotificationPermission();
+      } catch {
+        return { granted: false };
+      }
+    },
+
+    async enqueueBackgroundJob(job) {
+      const res = await SelectraNative.enqueueBackgroundJob({ job });
+      return res.job;
+    },
+
+    async getBackgroundJobs() {
+      try {
+        const res = await SelectraNative.getBackgroundJobs();
+        return Array.isArray(res?.jobs) ? res.jobs : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async cancelBackgroundJob(jobId: string) {
+      try {
+        const res = await SelectraNative.cancelBackgroundJob({ jobId });
+        return Boolean(res?.cancelled);
+      } catch {
+        return false;
+      }
+    },
+
+    async retryBackgroundJob(jobId: string, tokens) {
+      try {
+        const res = await SelectraNative.retryBackgroundJob({
+          jobId,
+          driveAccessToken: tokens?.driveAccessToken ?? null,
+          photosAccessToken: tokens?.photosAccessToken ?? null,
+        });
+        return Boolean(res?.retried);
+      } catch {
+        return false;
+      }
+    },
+
+    async clearCompletedBackgroundJobs() {
+      try {
+        const res = await SelectraNative.clearCompletedBackgroundJobs();
+        return Array.isArray(res?.jobs) ? res.jobs : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async consumePendingOpenTab() {
+      try {
+        const res = await SelectraNative.consumePendingOpenTab();
+        return res?.tab || null;
+      } catch {
+        return null;
+      }
+    },
+
+    async onBackgroundJobsUpdated(listener) {
+      const handle = await SelectraNative.addListener(
+        'backgroundJobsUpdated',
+        listener
+      );
+      return () => {
+        void handle.remove();
+      };
     },
   };
 

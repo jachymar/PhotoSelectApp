@@ -98,10 +98,18 @@ import java.util.concurrent.Executors;
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             }
+        ),
+        @Permission(
+            alias = "notifications",
+            strings = {
+                "android.permission.POST_NOTIFICATIONS"
+            }
         )
     }
 )
 public class SelectraNativePlugin extends Plugin {
+
+    public static volatile String pendingOpenTab = null;
 
     private static final String PREFS_SAF = "selectra_saf_trees_v1";
     private static final String PREFS_FS = "selectra_fs_folders_v1";
@@ -146,6 +154,29 @@ public class SelectraNativePlugin extends Plugin {
     private String pendingSignInLoginHint = null;
     private boolean pendingSignInUsedWebClient = false;
     private volatile File pendingUpdateApkFile = null;
+
+    @Override
+    public void load() {
+        super.load();
+        SelectraBackgroundService.setStateListener((jobsSnapshot, meta) -> {
+            try {
+                JSObject payload = new JSObject();
+                payload.put("jobs", JSArray.from(jobsSnapshot.toString()));
+                if (meta != null) {
+                    payload.put("meta", new JSObject(meta.toString()));
+                }
+                notifyListeners("backgroundJobsUpdated", payload, false);
+            } catch (Exception ignored) {
+            }
+        });
+        SelectraBackgroundService.resumePendingJobsIfAny(getContext());
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        SelectraBackgroundService.setStateListener(null);
+        super.handleOnDestroy();
+    }
 
     private String computeFolderId(Uri treeUri) {
         int hash = treeUri.toString().hashCode();
@@ -1865,14 +1896,14 @@ public class SelectraNativePlugin extends Plugin {
         });
     }
 
-    private int readUint16Endian(byte[] buf, int off, boolean littleEndian) {
+    private static int readUint16Endian(byte[] buf, int off, boolean littleEndian) {
         if (off < 0 || off + 2 > buf.length) return 0;
         int b0 = buf[off] & 0xFF;
         int b1 = buf[off + 1] & 0xFF;
         return littleEndian ? (b0 | (b1 << 8)) : ((b0 << 8) | b1);
     }
 
-    private long readUint32Endian(byte[] buf, int off, boolean littleEndian) {
+    private static long readUint32Endian(byte[] buf, int off, boolean littleEndian) {
         if (off < 0 || off + 4 > buf.length) return 0L;
         long b0 = buf[off] & 0xFFL;
         long b1 = buf[off + 1] & 0xFFL;
@@ -1883,7 +1914,7 @@ public class SelectraNativePlugin extends Plugin {
             : ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3);
     }
 
-    private int parseTiffOrientationAt(byte[] buf, int tiffStart, int maxLen) {
+    private static int parseTiffOrientationAt(byte[] buf, int tiffStart, int maxLen) {
         if (tiffStart < 0 || tiffStart + 8 > buf.length || maxLen < 8) return 0;
         int endLimit = Math.min(buf.length, tiffStart + maxLen);
         boolean le;
@@ -1911,7 +1942,7 @@ public class SelectraNativePlugin extends Plugin {
         return 0;
     }
 
-    private int detectRawContainerOrientation(byte[] buf, int len) {
+    private static int detectRawContainerOrientation(byte[] buf, int len) {
         if (len < 16) return 1;
         // 1. Direct TIFF header (CR2, NEF, ARW, DNG, ORF, RW2, PEF)
         int directTiff = parseTiffOrientationAt(buf, 0, len);
@@ -2146,7 +2177,7 @@ public class SelectraNativePlugin extends Plugin {
         return null;
     }
 
-    private int[] findBestEmbeddedJpegRange(byte[] buf, int len) {
+    private static int[] findBestEmbeddedJpegRange(byte[] buf, int len) {
         int bestStart = -1;
         int bestLen = 0;
         int bestScore = -1;
@@ -4666,5 +4697,446 @@ public class SelectraNativePlugin extends Plugin {
                 }
             }
         });
+    }
+
+    // -------------------------------------------------------------------------
+    // Native Android Background Foreground Service bridge & shared static helpers
+    // -------------------------------------------------------------------------
+
+    static boolean isFileSchemeUriStatic(String uriStr) {
+        return isFileSchemeUri(uriStr);
+    }
+
+    static File resolveFileFromUriStatic(String uriStr) {
+        return resolveFileFromUri(uriStr);
+    }
+
+    static boolean isRawFileNameStatic(String fileName) {
+        return isRawFileName(fileName);
+    }
+
+    static String guessShareMimeTypeStatic(String fileName, String explicitMime) {
+        return guessShareMimeType(fileName, explicitMime);
+    }
+
+    static String replaceExtensionWithJpgStatic(String fileName) {
+        return replaceExtensionWithJpg(fileName);
+    }
+
+    static String getPersistedFsPathStatic(Context ctx, String folderId) {
+        if (ctx == null || folderId == null || folderId.isEmpty()) return null;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_FS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(folderId, null);
+            if (raw == null) return null;
+            JSONObject obj = new JSONObject(raw);
+            String path = obj.optString("path", "");
+            return path.isEmpty() ? null : path;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static Uri resolveTreeUriStatic(Context ctx, String folderId, String sampleUri) {
+        if (ctx != null && folderId != null && !folderId.isEmpty()) {
+            try {
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_SAF, Context.MODE_PRIVATE);
+                String raw = prefs.getString(folderId, null);
+                if (raw != null) {
+                    JSONObject obj = new JSONObject(raw);
+                    String uriStr = obj.optString("treeUri", "");
+                    if (!uriStr.isEmpty()) {
+                        return Uri.parse(uriStr);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (sampleUri != null && !sampleUri.isEmpty()) {
+            try {
+                Uri first = Uri.parse(sampleUri);
+                String treeDocId = DocumentsContract.getTreeDocumentId(first);
+                if (treeDocId != null && first.getAuthority() != null) {
+                    return DocumentsContract.buildTreeDocumentUri(first.getAuthority(), treeDocId);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    static String getPersistedSafDocIdStatic(Context ctx, String folderId, Uri treeUri) {
+        if (ctx != null && folderId != null && !folderId.isEmpty()) {
+            try {
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_SAF, Context.MODE_PRIVATE);
+                String raw = prefs.getString(folderId, null);
+                if (raw != null) {
+                    JSONObject obj = new JSONObject(raw);
+                    String stored = obj.optString("docId", "");
+                    if (!stored.isEmpty()) return stored;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return DocumentsContract.getTreeDocumentId(treeUri);
+    }
+
+    static String findOrCreateSubfolderDocIdStatic(
+        ContentResolver resolver,
+        Uri treeUri,
+        String parentDocId,
+        String subfolderName
+    ) throws Exception {
+        String baseDocId = (parentDocId != null && !parentDocId.isEmpty())
+            ? parentDocId
+            : DocumentsContract.getTreeDocumentId(treeUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, baseDocId);
+        String[] proj = new String[] {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        try (Cursor c = resolver.query(childrenUri, proj, null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String docId = c.isNull(0) ? "" : c.getString(0);
+                    String name = c.isNull(1) ? "" : c.getString(1);
+                    String mime = c.isNull(2) ? "" : c.getString(2);
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)
+                        && name != null
+                        && name.trim().equalsIgnoreCase(subfolderName.trim())) {
+                        return docId;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        Uri baseDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, baseDocId);
+        Uri createdUri = DocumentsContract.createDocument(
+            resolver,
+            baseDocUri,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+            subfolderName
+        );
+        if (createdUri == null) {
+            throw new IllegalStateException("Android nepovolil vytvořit podsložku " + subfolderName);
+        }
+        return DocumentsContract.getDocumentId(createdUri);
+    }
+
+    static Set<String> readChildFileNamesLowerStatic(ContentResolver resolver, Uri treeUri, String dirDocId) {
+        Set<String> names = new HashSet<>();
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId);
+        String[] proj = new String[] {
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        try (Cursor c = resolver.query(childrenUri, proj, null, null, null)) {
+            if (c == null) return names;
+            while (c.moveToNext()) {
+                String name = c.isNull(0) ? "" : c.getString(0);
+                String mime = c.isNull(1) ? "" : c.getString(1);
+                if (!DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)
+                    && name != null
+                    && !name.trim().isEmpty()) {
+                    names.add(name.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return names;
+    }
+
+    static String[] queryNameAndMimeStatic(ContentResolver resolver, Uri fileUri) {
+        String name = "photo.jpg";
+        String mime = "application/octet-stream";
+        String[] proj = new String[] {
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        try (Cursor c = resolver.query(fileUri, proj, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                if (!c.isNull(0) && c.getString(0) != null) name = c.getString(0);
+                if (!c.isNull(1) && c.getString(1) != null) mime = c.getString(1);
+            }
+        } catch (Exception ignored) {
+        }
+        return new String[] { name, mime };
+    }
+
+    static File convertRawFileToJpgWithExifStatic(
+        Context ctx,
+        File rawFile,
+        String originalFileName,
+        JSONObject exifHints
+    ) throws Exception {
+        File cacheDir = new File(ctx.getCacheDir(), "bg_raw_jpg_tmp");
+        if (!cacheDir.exists()) cacheDir.mkdirs();
+        String outJpgName = replaceExtensionWithJpg(originalFileName);
+        String safeName = outJpgName.replaceAll("[^A-Za-z0-9._-]", "_");
+        File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + safeName);
+        File tmpFile = new File(cacheDir, System.currentTimeMillis() + "_" + safeName + ".part");
+
+        try {
+            long fileSize = rawFile.length();
+            int maxHead = (int) Math.min(16L * 1024L * 1024L, Math.max(0L, fileSize));
+            byte[] headBytes = null;
+            byte[] tailBytes = null;
+
+            try (FileInputStream fis = new FileInputStream(rawFile);
+                 FileChannel channel = fis.getChannel()) {
+                ByteBuffer bb = ByteBuffer.allocate(maxHead);
+                int total = 0;
+                while (total < maxHead) {
+                    int r = channel.read(bb);
+                    if (r <= 0) break;
+                    total += r;
+                }
+                headBytes = total == maxHead ? bb.array() : Arrays.copyOf(bb.array(), total);
+
+                if (fileSize > total + 65536L) {
+                    int tailRead = (int) Math.min(2L * 1024L * 1024L, fileSize - total);
+                    ByteBuffer tailBb = ByteBuffer.allocate(tailRead);
+                    channel.position(fileSize - tailRead);
+                    int tTotal = 0;
+                    while (tTotal < tailRead) {
+                        int r = channel.read(tailBb);
+                        if (r <= 0) break;
+                        tTotal += r;
+                    }
+                    tailBytes = tTotal == tailRead ? tailBb.array() : Arrays.copyOf(tailBb.array(), tTotal);
+                }
+            }
+
+            int rawOrientation = headBytes != null && headBytes.length >= 64
+                ? detectRawContainerOrientation(headBytes, headBytes.length)
+                : 1;
+
+            byte[] sourceBuf = headBytes;
+            int[] range = headBytes != null && headBytes.length >= 64
+                ? findBestEmbeddedJpegRange(headBytes, headBytes.length)
+                : null;
+            if (range == null && tailBytes != null && tailBytes.length > 8192) {
+                range = findBestEmbeddedJpegRange(tailBytes, tailBytes.length);
+                if (range != null) sourceBuf = tailBytes;
+            }
+
+            if (range != null && sourceBuf != null) {
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    fos.write(sourceBuf, range[0], range[1]);
+                    fos.flush();
+                }
+            } else {
+                Bitmap decoded = BitmapFactory.decodeFile(rawFile.getAbsolutePath());
+                if (decoded == null) {
+                    throw new Exception("Nepodařilo se převést RAW fotografii na JPG.");
+                }
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 94, fos);
+                    fos.flush();
+                } finally {
+                    decoded.recycle();
+                }
+            }
+
+            try {
+                ExifInterface outExif = new ExifInterface(tmpFile.getAbsolutePath());
+                try {
+                    ExifInterface srcExif = new ExifInterface(rawFile.getAbsolutePath());
+                    for (String tag : EXIF_TAGS_TO_COPY) {
+                        String val = srcExif.getAttribute(tag);
+                        if (val != null && !val.trim().isEmpty()) {
+                            outExif.setAttribute(tag, val);
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+
+                if (exifHints != null) {
+                    String make = exifHints.optString("cameraMake", "");
+                    if (!make.trim().isEmpty() && outExif.getAttribute(ExifInterface.TAG_MAKE) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_MAKE, make.trim());
+                    }
+                    String model = exifHints.optString("cameraModel", "");
+                    if (!model.trim().isEmpty() && outExif.getAttribute(ExifInterface.TAG_MODEL) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_MODEL, model.trim());
+                    }
+                    String lens = exifHints.optString("lensModel", "");
+                    if (!lens.trim().isEmpty() && outExif.getAttribute(ExifInterface.TAG_LENS_MODEL) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_LENS_MODEL, lens.trim());
+                    }
+                    String dto = normalizeExifDateTimeString(exifHints.optString("dateTimeOriginal", ""));
+                    if (dto != null) {
+                        if (outExif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) == null) {
+                            outExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, dto);
+                        }
+                        if (outExif.getAttribute(ExifInterface.TAG_DATETIME) == null) {
+                            outExif.setAttribute(ExifInterface.TAG_DATETIME, dto);
+                        }
+                    }
+                    int iso = exifHints.optInt("iso", 0);
+                    if (iso > 0 && outExif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, String.valueOf(iso));
+                    }
+                    double fNum = exifHints.optDouble("fNumber", 0.0);
+                    if (fNum > 0.0 && outExif.getAttribute(ExifInterface.TAG_F_NUMBER) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_F_NUMBER, String.format(Locale.US, "%.2f", fNum));
+                    }
+                    double exp = exifHints.optDouble("exposureTime", 0.0);
+                    if (exp > 0.0 && outExif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME) == null) {
+                        outExif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, String.format(Locale.US, "%.6f", exp));
+                    }
+                    double fl = exifHints.optDouble("focalLength", 0.0);
+                    if (fl > 0.0 && outExif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH) == null) {
+                        long num = Math.round(fl * 100.0);
+                        outExif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, num + "/100");
+                    }
+                    int hintOri = exifHints.optInt("orientation", 0);
+                    if (rawOrientation <= 1 && hintOri >= 1 && hintOri <= 8) {
+                        rawOrientation = hintOri;
+                    }
+                }
+
+                int existingOri = outExif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_UNDEFINED
+                );
+                if (existingOri <= 1 && rawOrientation > 1 && rawOrientation <= 8) {
+                    outExif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(rawOrientation));
+                }
+                outExif.saveAttributes();
+            } catch (Exception ignored) {
+            }
+
+            if (outFile.exists()) outFile.delete();
+            if (!tmpFile.renameTo(outFile)) outFile = tmpFile;
+            return outFile;
+        } catch (Exception e) {
+            if (tmpFile.exists()) tmpFile.delete();
+            throw e;
+        }
+    }
+
+    @PluginMethod
+    public void ensureNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 33) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        boolean granted = ContextCompat.checkSelfPermission(
+            getContext(),
+            "android.permission.POST_NOTIFICATIONS"
+        ) == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "handleNotificationPermissionResult");
+    }
+
+    @PermissionCallback
+    private void handleNotificationPermissionResult(PluginCall call) {
+        boolean granted = Build.VERSION.SDK_INT < 33
+            || ContextCompat.checkSelfPermission(
+                getContext(),
+                "android.permission.POST_NOTIFICATIONS"
+            ) == PackageManager.PERMISSION_GRANTED;
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void enqueueBackgroundJob(PluginCall call) {
+        final JSObject jobObj = call.getObject("job");
+        if (jobObj == null) {
+            call.reject("Chybí definice úlohy na pozadí.");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                JSONObject spec = new JSONObject(jobObj.toString());
+                JSONObject created = SelectraBackgroundService.enqueueJob(getContext(), spec);
+                JSObject ret = new JSObject();
+                ret.put("job", new JSObject(created.toString()));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Nepodařilo se spustit úlohu na pozadí: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getBackgroundJobs(PluginCall call) {
+        ioExecutor.execute(() -> {
+            try {
+                JSONArray jobs = SelectraBackgroundService.getPublicJobsSnapshot(getContext());
+                JSObject ret = new JSObject();
+                ret.put("jobs", JSArray.from(jobs.toString()));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Nepodařilo se načíst seznam procesů: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelBackgroundJob(PluginCall call) {
+        final String jobId = call.getString("jobId", "");
+        if (jobId == null || jobId.trim().isEmpty()) {
+            call.reject("Chybí ID úlohy.");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            boolean ok = SelectraBackgroundService.cancelJob(getContext(), jobId.trim());
+            JSObject ret = new JSObject();
+            ret.put("cancelled", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void retryBackgroundJob(PluginCall call) {
+        final String jobId = call.getString("jobId", "");
+        final String driveToken = call.getString("driveAccessToken", null);
+        final String photosToken = call.getString("photosAccessToken", null);
+        if (jobId == null || jobId.trim().isEmpty()) {
+            call.reject("Chybí ID úlohy.");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            boolean ok = SelectraBackgroundService.retryJob(getContext(), jobId.trim(), driveToken, photosToken);
+            JSObject ret = new JSObject();
+            ret.put("retried", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void clearCompletedBackgroundJobs(PluginCall call) {
+        ioExecutor.execute(() -> {
+            try {
+                JSONArray remaining = SelectraBackgroundService.clearCompletedJobs(getContext());
+                JSObject ret = new JSObject();
+                ret.put("jobs", JSArray.from(remaining.toString()));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Nepodařilo se vymazat dokončené procesy: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void consumePendingOpenTab(PluginCall call) {
+        String tab = pendingOpenTab;
+        pendingOpenTab = null;
+        JSObject ret = new JSObject();
+        ret.put("tab", tab != null ? tab : JSObject.NULL);
+        call.resolve(ret);
     }
 }

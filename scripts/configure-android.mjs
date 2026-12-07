@@ -63,6 +63,12 @@ const requiredMethods = [
   'removeSafRoot',
   'listLocalDirectory',
   'openLocalDirectory',
+  'enqueueBackgroundJob',
+  'getBackgroundJobs',
+  'cancelBackgroundJob',
+  'retryBackgroundJob',
+  'clearCompletedBackgroundJobs',
+  'ensureNotificationPermission',
 ];
 const missingMethods = requiredMethods.filter(
   (name) => !pluginSrc.includes(`public void ${name}(`)
@@ -74,9 +80,18 @@ if (missingMethods.length > 0) {
   process.exit(1);
 }
 
+const bgServiceJavaPath = path.join(JAVA_PKG_DIR, 'SelectraBackgroundService.java');
+if (!fs.existsSync(bgServiceJavaPath)) {
+  console.error(
+    `Chybí nativní služba na pozadí: ${bgServiceJavaPath}`
+  );
+  process.exit(1);
+}
+
 // 2. Write MainActivity.java (MUST register SelectraNativePlugin BEFORE super.onCreate!)
 const cleanMainActivityJava = `package com.selectra.app;
 
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.Window;
@@ -119,6 +134,26 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+
+        handleNotificationLaunchIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNotificationLaunchIntent(intent);
+    }
+
+    private void handleNotificationLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        String openTab = intent.getStringExtra(SelectraBackgroundService.EXTRA_OPEN_TAB);
+        if (SelectraBackgroundService.TAB_MENU_PROCESSES.equals(openTab)) {
+            SelectraNativePlugin.pendingOpenTab = openTab;
+            if (getBridge() != null) {
+                getBridge().triggerWindowJSEvent("selectraOpenProcesses");
+            }
+        }
     }
 }
 `;
@@ -219,6 +254,31 @@ if (fs.existsSync(manifestPath)) {
       '<application',
       '<application\n        android:requestLegacyExternalStorage="true"'
     );
+  }
+  if (!manifest.includes('SelectraBackgroundService')) {
+    manifest = manifest.replace(
+      '</application>',
+      `        <service
+            android:name=".SelectraBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>`
+    );
+  }
+  const extraPermissions = [
+    'android.permission.ACCESS_NETWORK_STATE',
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+    'android.permission.POST_NOTIFICATIONS',
+    'android.permission.WAKE_LOCK',
+  ];
+  for (const perm of extraPermissions) {
+    if (!manifest.includes(perm)) {
+      manifest = manifest.replace(
+        '</manifest>',
+        `    <uses-permission android:name="${perm}" />\n</manifest>`
+      );
+    }
   }
   if (!manifest.includes('android.permission.VIBRATE')) {
     manifest = manifest.replace(

@@ -1,0 +1,2550 @@
+package com.selectra.app;
+
+import android.accounts.Account;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.database.Cursor;
+import android.media.MediaScannerConnection;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+import android.provider.DocumentsContract;
+import android.util.Log;
+
+import androidx.annotation.Nullable;
+import androidx.core.app.NotificationCompat;
+
+import com.google.android.gms.auth.GoogleAuthUtil;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * True native Android Foreground Service (foregroundServiceType="dataSync") that executes
+ * Selectra background jobs (Google Photos upload with RAW->JPG EXIF conversion, Local/SAF
+ * delete/trash/copy/move, Google Drive delete/trash/copy/move) even when the app is
+ * minimized or swiped away. Includes persistent JSON queue, automatic Wi-Fi + mobile data
+ * network recovery, exponential backoff retry, silent Google OAuth token refresh, live
+ * ongoing progress notifications, and completion/error notifications with Retry/Cancel actions.
+ */
+public class SelectraBackgroundService extends Service {
+
+    private static final String TAG = "SelectraBgService";
+
+    public static final String ACTION_START_QUEUE = "com.selectra.app.action.START_BG_QUEUE";
+    public static final String ACTION_CANCEL_JOB = "com.selectra.app.action.CANCEL_BG_JOB";
+    public static final String ACTION_RETRY_JOB = "com.selectra.app.action.RETRY_BG_JOB";
+    public static final String EXTRA_JOB_ID = "selectra_job_id";
+    public static final String EXTRA_OPEN_TAB = "selectra_open_tab";
+    public static final String TAB_MENU_PROCESSES = "menu_processes";
+
+    private static final String CHANNEL_PROGRESS_ID = "selectra_bg_progress";
+    private static final String CHANNEL_RESULT_ID = "selectra_bg_results";
+    private static final int NOTIFICATION_ID_PROGRESS = 42001;
+    private static final int NOTIFICATION_ID_RESULT_BASE = 43000;
+
+    private static final String JOBS_FILE_NAME = "selectra_bg_jobs_v1.json";
+    private static final int MAX_HISTORY_JOBS = 25;
+    private static final int MAX_RETRY_ATTEMPTS = 5;
+    private static final long[] RETRY_BACKOFF_MS = new long[] { 2000L, 5000L, 12000L, 30000L, 60000L };
+
+    private static final String DRIVE_OAUTH_SCOPE = "oauth2:https://www.googleapis.com/auth/drive";
+    private static final String PHOTOS_OAUTH_SCOPE =
+        "oauth2:https://www.googleapis.com/auth/photoslibrary.appendonly https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata";
+
+    private static final Object STORE_LOCK = new Object();
+    private static final Set<String> CANCELLED_JOB_IDS = ConcurrentHashMap.newKeySet();
+    private static final ConcurrentHashMap<String, String> RUNTIME_TOKENS = new ConcurrentHashMap<>();
+
+    public interface StateListener {
+        void onJobsUpdated(JSONArray jobsSnapshot, @Nullable JSONObject meta);
+    }
+
+    private static volatile StateListener stateListener = null;
+
+    private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean isProcessingQueue = new AtomicBoolean(false);
+    private volatile boolean serviceDestroyed = false;
+    private PowerManager.WakeLock wakeLock = null;
+    private long lastNotificationUpdateMs = 0L;
+
+    public static void setStateListener(@Nullable StateListener listener) {
+        stateListener = listener;
+    }
+
+    public static void cacheRuntimeTokens(@Nullable String driveToken, @Nullable String photosToken) {
+        if (driveToken != null && !driveToken.trim().isEmpty()) {
+            RUNTIME_TOKENS.put("drive", driveToken.trim());
+        }
+        if (photosToken != null && !photosToken.trim().isEmpty()) {
+            RUNTIME_TOKENS.put("photos", photosToken.trim());
+        }
+    }
+
+    public static void startQueueService(Context context) {
+        if (context == null) return;
+        Context appCtx = context.getApplicationContext();
+        Intent intent = new Intent(appCtx, SelectraBackgroundService.class);
+        intent.setAction(ACTION_START_QUEUE);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appCtx.startForegroundService(intent);
+            } else {
+                appCtx.startService(intent);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to start foreground service: " + e.getMessage(), e);
+        }
+    }
+
+    public static JSONObject enqueueJob(Context context, JSONObject jobSpec) throws Exception {
+        Context appCtx = context.getApplicationContext();
+        String jobId = jobSpec.optString("id", "");
+        if (jobId.isEmpty()) {
+            jobId = "bg-" + System.currentTimeMillis() + "-" + Integer.toHexString((int) (Math.random() * 0xFFFF));
+            jobSpec.put("id", jobId);
+        }
+
+        // Cache transient tokens in memory only, never persist them to disk
+        String driveToken = jobSpec.optString("driveAccessToken", "");
+        String photosToken = jobSpec.optString("photosAccessToken", "");
+        cacheRuntimeTokens(driveToken, photosToken);
+        jobSpec.remove("driveAccessToken");
+        jobSpec.remove("photosAccessToken");
+
+        JSONArray items = jobSpec.optJSONArray("items");
+        int total = items != null ? items.length() : 0;
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item != null && item.optString("status", "").isEmpty()) {
+                    item.put("status", "pending");
+                }
+            }
+        }
+
+        jobSpec.put("status", "queued");
+        jobSpec.put("statusDetail", "");
+        jobSpec.put("done", 0);
+        jobSpec.put("total", total);
+        jobSpec.put("succeededCount", 0);
+        jobSpec.put("failedCount", 0);
+        if (!jobSpec.has("skippedCount")) {
+            jobSpec.put("skippedCount", 0);
+        }
+        jobSpec.put("createdAtMs", System.currentTimeMillis());
+        jobSpec.put("completedAtMs", 0L);
+        jobSpec.put("summaryMessage", "");
+        jobSpec.put("processedIds", new JSONArray());
+
+        CANCELLED_JOB_IDS.remove(jobId);
+
+        JSONArray snapshot;
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(appCtx);
+            jobs.put(jobSpec);
+            trimHistoryLocked(jobs);
+            writeJobsLocked(appCtx, jobs);
+            snapshot = buildPublicJobsSnapshot(jobs);
+        }
+
+        notifyStateListener(snapshot, null);
+        startQueueService(appCtx);
+        return buildPublicJobView(jobSpec);
+    }
+
+    public static JSONArray getPublicJobsSnapshot(Context context) {
+        Context appCtx = context.getApplicationContext();
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(appCtx);
+            return buildPublicJobsSnapshot(jobs);
+        }
+    }
+
+    public static boolean cancelJob(Context context, String jobId) {
+        if (jobId == null || jobId.trim().isEmpty()) return false;
+        Context appCtx = context.getApplicationContext();
+        CANCELLED_JOB_IDS.add(jobId);
+        boolean found = false;
+        JSONArray snapshot;
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(appCtx);
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject job = jobs.optJSONObject(i);
+                if (job != null && jobId.equals(job.optString("id", ""))) {
+                    found = true;
+                    String st = job.optString("status", "");
+                    if (!isTerminalStatus(st)) {
+                        try {
+                            boolean isEn = "en".equalsIgnoreCase(job.optString("lang", "cs"));
+                            job.put("status", "cancelled");
+                            job.put("statusDetail", "");
+                            job.put("completedAtMs", System.currentTimeMillis());
+                            job.put("summaryMessage", isEn ? "Cancelled by user." : "Zrušeno uživatelem.");
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    break;
+                }
+            }
+            writeJobsLocked(appCtx, jobs);
+            snapshot = buildPublicJobsSnapshot(jobs);
+        }
+        notifyStateListener(snapshot, null);
+        return found;
+    }
+
+    public static boolean retryJob(Context context, String jobId, @Nullable String driveToken, @Nullable String photosToken) {
+        if (jobId == null || jobId.trim().isEmpty()) return false;
+        Context appCtx = context.getApplicationContext();
+        cacheRuntimeTokens(driveToken, photosToken);
+        CANCELLED_JOB_IDS.remove(jobId);
+
+        boolean requeued = false;
+        JSONArray snapshot;
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(appCtx);
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject job = jobs.optJSONObject(i);
+                if (job != null && jobId.equals(job.optString("id", ""))) {
+                    JSONArray items = job.optJSONArray("items");
+                    int resetCount = 0;
+                    int alreadyDone = 0;
+                    if (items != null) {
+                        for (int j = 0; j < items.length(); j++) {
+                            JSONObject item = items.optJSONObject(j);
+                            if (item == null) continue;
+                            String itemSt = item.optString("status", "pending");
+                            if ("done".equals(itemSt) || "skipped".equals(itemSt)) {
+                                alreadyDone++;
+                            } else {
+                                try {
+                                    item.put("status", "pending");
+                                    item.put("error", "");
+                                    resetCount++;
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
+                    }
+                    if (resetCount > 0) {
+                        try {
+                            job.put("status", "queued");
+                            job.put("statusDetail", "");
+                            job.put("done", alreadyDone);
+                            job.put("failedCount", 0);
+                            job.put("completedAtMs", 0L);
+                            job.put("summaryMessage", "");
+                            requeued = true;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    break;
+                }
+            }
+            writeJobsLocked(appCtx, jobs);
+            snapshot = buildPublicJobsSnapshot(jobs);
+        }
+
+        if (requeued) {
+            try {
+                NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(resultNotificationId(jobId));
+                }
+            } catch (Exception ignored) {
+            }
+            notifyStateListener(snapshot, null);
+            startQueueService(appCtx);
+        }
+        return requeued;
+    }
+
+    public static JSONArray clearCompletedJobs(Context context) {
+        Context appCtx = context.getApplicationContext();
+        JSONArray snapshot;
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(appCtx);
+            JSONArray kept = new JSONArray();
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject job = jobs.optJSONObject(i);
+                if (job == null) continue;
+                String st = job.optString("status", "");
+                if (!isTerminalStatus(st)) {
+                    kept.put(job);
+                }
+            }
+            writeJobsLocked(appCtx, kept);
+            snapshot = buildPublicJobsSnapshot(kept);
+        }
+        notifyStateListener(snapshot, null);
+        return snapshot;
+    }
+
+    public static void resumePendingJobsIfAny(Context context) {
+        Context appCtx = context.getApplicationContext();
+        boolean hasPending = false;
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(appCtx);
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject job = jobs.optJSONObject(i);
+                if (job != null && !isTerminalStatus(job.optString("status", ""))) {
+                    hasPending = true;
+                    break;
+                }
+            }
+        }
+        if (hasPending) {
+            startQueueService(appCtx);
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        ensureNotificationChannels();
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureNotificationChannels();
+
+        String action = intent != null ? intent.getAction() : ACTION_START_QUEUE;
+        if (ACTION_CANCEL_JOB.equals(action)) {
+            String jobId = intent != null ? intent.getStringExtra(EXTRA_JOB_ID) : null;
+            if (jobId != null && !jobId.isEmpty()) {
+                cancelJob(this, jobId);
+            }
+            if (!hasPendingJobs()) {
+                stopForegroundCompat();
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+        } else if (ACTION_RETRY_JOB.equals(action)) {
+            String jobId = intent != null ? intent.getStringExtra(EXTRA_JOB_ID) : null;
+            if (jobId != null && !jobId.isEmpty()) {
+                retryJob(this, jobId, null, null);
+            }
+        }
+
+        // Immediately enter foreground on Android 8+ so the system never throws ForegroundServiceDidNotStartInTimeException
+        Notification initialNotif = buildOngoingNotification(
+            "Selectra",
+            "Připravuji úlohy na pozadí…",
+            0,
+            0,
+            null,
+            false
+        );
+        startForegroundCompat(initialNotif);
+
+        scheduleQueueDrain();
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        serviceDestroyed = true;
+        releaseWakeLock();
+        workerExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void startForegroundCompat(Notification notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID_PROGRESS,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                );
+            } else {
+                startForeground(NOTIFICATION_ID_PROGRESS, notification);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "startForeground failed: " + e.getMessage(), e);
+        }
+    }
+
+    private void stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Selectra:BackgroundWorker");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                // Acquire for up to 45 minutes per job, re-acquired if needed
+                wakeLock.acquire(45L * 60L * 1000L);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean hasPendingJobs() {
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(this);
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject job = jobs.optJSONObject(i);
+                if (job != null && !isTerminalStatus(job.optString("status", ""))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void scheduleQueueDrain() {
+        if (!isProcessingQueue.compareAndSet(false, true)) {
+            return;
+        }
+        workerExecutor.execute(() -> {
+            acquireWakeLock();
+            try {
+                while (!serviceDestroyed) {
+                    JSONObject nextJob = pickNextPendingJob();
+                    if (nextJob == null) {
+                        break;
+                    }
+                    // Refresh WakeLock timeout per job
+                    acquireWakeLock();
+                    try {
+                        processJob(nextJob);
+                    } catch (Exception e) {
+                        Log.e(TAG, "Unexpected error processing job: " + e.getMessage(), e);
+                        failJobUnexpectedly(nextJob.optString("id", ""), e.getMessage());
+                    }
+                }
+            } finally {
+                releaseWakeLock();
+                isProcessingQueue.set(false);
+                if (!serviceDestroyed) {
+                    if (hasPendingJobs()) {
+                        scheduleQueueDrain();
+                    } else {
+                        stopForegroundCompat();
+                        stopSelf();
+                    }
+                }
+            }
+        });
+    }
+
+    @Nullable
+    private JSONObject pickNextPendingJob() {
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(this);
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject job = jobs.optJSONObject(i);
+                if (job == null) continue;
+                String st = job.optString("status", "");
+                if (!isTerminalStatus(st)) {
+                    try {
+                        return new JSONObject(job.toString());
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private void processJob(JSONObject job) {
+        final String jobId = job.optString("id", "");
+        final String kind = job.optString("kind", "");
+        final String sourceKind = job.optString("sourceKind", "local");
+        final boolean isEn = "en".equalsIgnoreCase(job.optString("lang", "cs"));
+
+        if (isJobCancelled(jobId)) {
+            finalizeCancelledJob(job);
+            return;
+        }
+
+        updateJobStatus(job, "running", "", true, null);
+
+        if ("google-photos".equals(kind)) {
+            runGooglePhotosJob(job, isEn);
+        } else if ("delete-trash".equals(kind) || "delete-permanent".equals(kind)) {
+            if ("drive".equals(sourceKind)) {
+                runDriveDeleteJob(job, "delete-permanent".equals(kind), isEn);
+            } else {
+                runLocalDeleteJob(job, "delete-permanent".equals(kind), isEn);
+            }
+        } else if ("export-copy".equals(kind) || "export-move".equals(kind)) {
+            if ("drive".equals(sourceKind)) {
+                runDriveTransferJob(job, "export-move".equals(kind), isEn);
+            } else {
+                runLocalTransferJob(job, "export-move".equals(kind), isEn);
+            }
+        } else {
+            failJobUnexpectedly(jobId, isEn ? "Unsupported background task kind." : "Nepodporovaný typ úlohy.");
+        }
+    }
+
+    private void runLocalDeleteJob(JSONObject job, boolean permanent, boolean isEn) {
+        final String jobId = job.optString("id", "");
+        final String folderId = job.optString("folderId", "");
+        JSONArray items = job.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+
+        if (!permanent) {
+            // Move to _Vyrazene subfolder
+            runLocalTransferInternal(job, folderId, "_Vyrazene", true, false, isEn, true);
+            return;
+        }
+
+        List<String> deletedPaths = new ArrayList<>();
+        ContentResolver resolver = getContentResolver();
+        List<String> chunkProcessedIds = new ArrayList<>();
+
+        for (int i = 0; i < items.length(); i++) {
+            if (isJobCancelled(jobId)) {
+                finalizeCancelledJob(job);
+                return;
+            }
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String itemSt = item.optString("status", "pending");
+            if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
+
+            String uriStr = item.optString("uri", "");
+            String photoId = item.optString("id", "");
+            try {
+                if (uriStr.isEmpty()) {
+                    throw new Exception(isEn ? "Missing local file URI." : "Chybí Android URI souboru.");
+                }
+                if (SelectraNativePlugin.isFileSchemeUriStatic(uriStr)) {
+                    File f = SelectraNativePlugin.resolveFileFromUriStatic(uriStr);
+                    if (f != null && (!f.exists() || f.delete())) {
+                        deletedPaths.add(f.getAbsolutePath());
+                        item.put("status", "done");
+                        item.put("error", "");
+                        chunkProcessedIds.add(photoId);
+                    } else {
+                        throw new Exception(isEn ? "Android denied deleting this file." : "Systém Android nepovolil smazání souboru.");
+                    }
+                } else {
+                    Uri uri = Uri.parse(uriStr);
+                    boolean deleted = DocumentsContract.deleteDocument(resolver, uri);
+                    if (deleted) {
+                        item.put("status", "done");
+                        item.put("error", "");
+                        chunkProcessedIds.add(photoId);
+                    } else {
+                        throw new Exception(isEn ? "Android denied deleting this file." : "Systém Android nepovolil smazání souboru.");
+                    }
+                }
+            } catch (Exception e) {
+                try {
+                    item.put("status", "failed");
+                    item.put("error", e.getMessage() != null ? e.getMessage() : (isEn ? "Delete failed" : "Chyba mazání"));
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (chunkProcessedIds.size() >= 10 || i == items.length() - 1) {
+                recordProcessedIds(job, chunkProcessedIds);
+                persistAndBroadcastJob(job, chunkProcessedIds, true);
+                chunkProcessedIds.clear();
+            } else {
+                recalculateJobCounts(job);
+                maybeUpdateOngoingNotification(job, false);
+            }
+        }
+
+        if (!deletedPaths.isEmpty()) {
+            try {
+                MediaScannerConnection.scanFile(this, deletedPaths.toArray(new String[0]), null, null);
+            } catch (Exception ignored) {
+            }
+        }
+
+        finalizeJob(job, isEn);
+    }
+
+    private void runLocalTransferJob(JSONObject job, boolean move, boolean isEn) {
+        String targetFolderId = job.optString("targetFolderId", "");
+        if (targetFolderId.isEmpty()) {
+            targetFolderId = job.optString("folderId", "");
+        }
+        String subfolderName = job.optString("subfolderName", "Liked");
+        boolean skipDupes = job.optBoolean("skipDuplicates", "liked".equalsIgnoreCase(subfolderName.trim()));
+        runLocalTransferInternal(job, targetFolderId, subfolderName, move, skipDupes, isEn, false);
+    }
+
+    private void runLocalTransferInternal(
+        JSONObject job,
+        String targetFolderId,
+        String subfolderName,
+        boolean deleteSourceAfter,
+        boolean skipDuplicates,
+        boolean isEn,
+        boolean isTrashMove
+    ) {
+        final String jobId = job.optString("id", "");
+        JSONArray items = job.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+
+        String firstUri = "";
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it != null && !it.optString("uri", "").isEmpty()) {
+                firstUri = it.optString("uri", "");
+                break;
+            }
+        }
+
+        String fsPath = SelectraNativePlugin.getPersistedFsPathStatic(this, targetFolderId);
+        boolean useDirectFs = (fsPath != null && !fsPath.isEmpty()) || SelectraNativePlugin.isFileSchemeUriStatic(firstUri);
+
+        if (useDirectFs) {
+            File baseDir = (fsPath != null && !fsPath.isEmpty()) ? new File(fsPath) : null;
+            if (baseDir == null || !baseDir.isDirectory()) {
+                File firstFile = SelectraNativePlugin.resolveFileFromUriStatic(firstUri);
+                if (firstFile != null) {
+                    baseDir = firstFile.getParentFile();
+                }
+            }
+            if (baseDir == null || !baseDir.exists()) {
+                markAllPendingFailed(job, isEn ? "Target folder was not found on device." : "Cílová složka v úložišti nebyla nalezena.");
+                finalizeJob(job, isEn);
+                return;
+            }
+
+            File targetSubDir = (".".equals(subfolderName) || subfolderName.trim().isEmpty())
+                ? baseDir
+                : new File(baseDir, subfolderName.trim());
+            if (!targetSubDir.exists() && !targetSubDir.mkdirs()) {
+                markAllPendingFailed(job, isEn ? "Could not create subfolder " + subfolderName : "Nelze vytvořit podsložku " + subfolderName);
+                finalizeJob(job, isEn);
+                return;
+            }
+
+            Set<String> existingLower = new HashSet<>();
+            if (skipDuplicates) {
+                File[] existing = targetSubDir.listFiles();
+                if (existing != null) {
+                    for (File f : existing) {
+                        if (f != null && f.isFile() && f.getName() != null) {
+                            existingLower.add(f.getName().trim().toLowerCase(Locale.ROOT));
+                        }
+                    }
+                }
+            }
+
+            byte[] copyBuf = new byte[65536];
+            List<String> changedPaths = new ArrayList<>();
+            List<String> chunkProcessedIds = new ArrayList<>();
+
+            for (int i = 0; i < items.length(); i++) {
+                if (isJobCancelled(jobId)) {
+                    finalizeCancelledJob(job);
+                    return;
+                }
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String itemSt = item.optString("status", "pending");
+                if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
+
+                String uriStr = item.optString("uri", "");
+                String photoId = item.optString("id", "");
+                try {
+                    File srcFile = SelectraNativePlugin.resolveFileFromUriStatic(uriStr);
+                    if (srcFile == null || !srcFile.exists() || !srcFile.isFile()) {
+                        throw new Exception(isEn ? "Source file was not found." : "Zdrojový soubor nebyl nalezen.");
+                    }
+                    String fileName = srcFile.getName();
+                    String lowerKey = fileName.trim().toLowerCase(Locale.ROOT);
+                    if (skipDuplicates && existingLower.contains(lowerKey)) {
+                        item.put("status", "skipped");
+                        item.put("error", "");
+                        continue;
+                    }
+
+                    File destFile = new File(targetSubDir, fileName);
+                    if (destFile.exists() && !skipDuplicates) {
+                        String stem = fileName;
+                        String ext = "";
+                        int dot = fileName.lastIndexOf('.');
+                        if (dot > 0) {
+                            stem = fileName.substring(0, dot);
+                            ext = fileName.substring(dot);
+                        }
+                        int suffix = 1;
+                        while (destFile.exists() && suffix < 1000) {
+                            destFile = new File(targetSubDir, stem + "_" + suffix + ext);
+                            suffix++;
+                        }
+                    }
+
+                    boolean movedAtomically = deleteSourceAfter && srcFile.renameTo(destFile);
+                    if (!movedAtomically) {
+                        File tempDest = new File(targetSubDir, destFile.getName() + ".selectra_tmp");
+                        boolean copyOk = false;
+                        try (FileInputStream in = new FileInputStream(srcFile);
+                             FileOutputStream out = new FileOutputStream(tempDest)) {
+                            int read;
+                            while ((read = in.read(copyBuf)) != -1) {
+                                out.write(copyBuf, 0, read);
+                            }
+                            out.flush();
+                            copyOk = true;
+                        } finally {
+                            if (!copyOk && tempDest.exists()) {
+                                tempDest.delete();
+                            }
+                        }
+                        if (!tempDest.renameTo(destFile)) {
+                            if (tempDest.exists()) tempDest.delete();
+                            throw new Exception(isEn ? "Failed to save target file." : "Nepodařilo se uložit cílový soubor.");
+                        }
+                        if (deleteSourceAfter) {
+                            srcFile.delete();
+                        }
+                    }
+
+                    existingLower.add(lowerKey);
+                    changedPaths.add(destFile.getAbsolutePath());
+                    if (deleteSourceAfter) {
+                        changedPaths.add(srcFile.getAbsolutePath());
+                    }
+                    item.put("status", "done");
+                    item.put("error", "");
+                    if (deleteSourceAfter || isTrashMove) {
+                        chunkProcessedIds.add(photoId);
+                    }
+                } catch (Exception e) {
+                    try {
+                        item.put("status", "failed");
+                        item.put("error", e.getMessage() != null ? e.getMessage() : (isEn ? "Write error" : "Chyba zápisu"));
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                if (chunkProcessedIds.size() >= 10 || (i % 10 == 9) || i == items.length() - 1) {
+                    recordProcessedIds(job, chunkProcessedIds);
+                    persistAndBroadcastJob(job, chunkProcessedIds, true);
+                    chunkProcessedIds.clear();
+                } else {
+                    recalculateJobCounts(job);
+                    maybeUpdateOngoingNotification(job, false);
+                }
+            }
+
+            if (!changedPaths.isEmpty()) {
+                try {
+                    MediaScannerConnection.scanFile(this, changedPaths.toArray(new String[0]), null, null);
+                } catch (Exception ignored) {
+                }
+            }
+            finalizeJob(job, isEn);
+            return;
+        }
+
+        // SAF DocumentTree transfer
+        ContentResolver resolver = getContentResolver();
+        Uri treeUri = SelectraNativePlugin.resolveTreeUriStatic(this, targetFolderId, firstUri);
+        if (treeUri == null) {
+            markAllPendingFailed(job, isEn ? "Missing write permission for selected folder." : "Chybí oprávnění pro zápis do vybrané složky.");
+            finalizeJob(job, isEn);
+            return;
+        }
+
+        String baseDocId = SelectraNativePlugin.getPersistedSafDocIdStatic(this, targetFolderId, treeUri);
+        String targetSubDocId;
+        try {
+            if (".".equals(subfolderName) || subfolderName.trim().isEmpty()) {
+                targetSubDocId = baseDocId;
+            } else {
+                targetSubDocId = SelectraNativePlugin.findOrCreateSubfolderDocIdStatic(resolver, treeUri, baseDocId, subfolderName.trim());
+            }
+        } catch (Exception e) {
+            markAllPendingFailed(job, (isEn ? "Could not create subfolder: " : "Nelze vytvořit podsložku: ") + e.getMessage());
+            finalizeJob(job, isEn);
+            return;
+        }
+
+        Uri targetSubUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, targetSubDocId);
+        Uri baseDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, baseDocId);
+        Set<String> existingLower = skipDuplicates
+            ? SelectraNativePlugin.readChildFileNamesLowerStatic(resolver, treeUri, targetSubDocId)
+            : new HashSet<>();
+
+        byte[] copyBuf = new byte[65536];
+        List<String> chunkProcessedIds = new ArrayList<>();
+
+        for (int i = 0; i < items.length(); i++) {
+            if (isJobCancelled(jobId)) {
+                finalizeCancelledJob(job);
+                return;
+            }
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String itemSt = item.optString("status", "pending");
+            if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
+
+            String uriStr = item.optString("uri", "");
+            String photoId = item.optString("id", "");
+            try {
+                Uri srcUri = Uri.parse(uriStr);
+                String[] meta = SelectraNativePlugin.queryNameAndMimeStatic(resolver, srcUri);
+                String fileName = meta[0];
+                String mimeType = meta[1];
+                String lowerKey = fileName.trim().toLowerCase(Locale.ROOT);
+
+                if (skipDuplicates && existingLower.contains(lowerKey)) {
+                    item.put("status", "skipped");
+                    item.put("error", "");
+                    continue;
+                }
+
+                boolean movedAtomically = false;
+                if (deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    try {
+                        Uri parentUri = baseDocUri;
+                        String srcDocId = DocumentsContract.getDocumentId(srcUri);
+                        if (srcDocId != null) {
+                            int slash = srcDocId.lastIndexOf('/');
+                            if (slash > 0) {
+                                String parentDocId = srcDocId.substring(0, slash);
+                                parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId);
+                            }
+                        }
+                        Uri movedUri = DocumentsContract.moveDocument(resolver, srcUri, parentUri, targetSubUri);
+                        if (movedUri != null) movedAtomically = true;
+                    } catch (Exception ignored) {
+                        movedAtomically = false;
+                    }
+                }
+
+                if (!movedAtomically) {
+                    Uri destUri = DocumentsContract.createDocument(resolver, targetSubUri, mimeType, fileName);
+                    if (destUri == null) {
+                        throw new Exception(isEn ? "Failed to create target file." : "Nepodařilo se vytvořit cílový soubor.");
+                    }
+                    boolean copyOk = false;
+                    try (InputStream in = resolver.openInputStream(srcUri);
+                         OutputStream out = resolver.openOutputStream(destUri, "w")) {
+                        if (in == null || out == null) {
+                            throw new Exception(isEn ? "Cannot open file stream." : "Nelze otevřít datový proud souboru.");
+                        }
+                        int read;
+                        while ((read = in.read(copyBuf)) != -1) {
+                            out.write(copyBuf, 0, read);
+                        }
+                        out.flush();
+                        copyOk = true;
+                    } finally {
+                        if (!copyOk) {
+                            try {
+                                DocumentsContract.deleteDocument(resolver, destUri);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                    if (deleteSourceAfter) {
+                        DocumentsContract.deleteDocument(resolver, srcUri);
+                    }
+                }
+
+                existingLower.add(lowerKey);
+                item.put("status", "done");
+                item.put("error", "");
+                if (deleteSourceAfter || isTrashMove) {
+                    chunkProcessedIds.add(photoId);
+                }
+            } catch (Exception e) {
+                try {
+                    item.put("status", "failed");
+                    item.put("error", e.getMessage() != null ? e.getMessage() : (isEn ? "Write error" : "Chyba zápisu"));
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (chunkProcessedIds.size() >= 8 || (i % 8 == 7) || i == items.length() - 1) {
+                recordProcessedIds(job, chunkProcessedIds);
+                persistAndBroadcastJob(job, chunkProcessedIds, true);
+                chunkProcessedIds.clear();
+            } else {
+                recalculateJobCounts(job);
+                maybeUpdateOngoingNotification(job, false);
+            }
+        }
+
+        finalizeJob(job, isEn);
+    }
+
+    private void runDriveDeleteJob(JSONObject job, boolean permanent, boolean isEn) {
+        final String jobId = job.optString("id", "");
+        final String accountEmail = job.optString("accountEmail", "");
+        JSONArray items = job.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+
+        String token = ensureFreshToken(DRIVE_OAUTH_SCOPE, "drive", accountEmail, null);
+        if (token == null || token.isEmpty()) {
+            markAllPendingFailed(job, isEn ? "Google Drive session expired. Please sign in again." : "Relace Google Disku vypršela. Přihlaste se znovu.");
+            finalizeJob(job, isEn);
+            return;
+        }
+
+        List<String> chunkProcessedIds = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            if (isJobCancelled(jobId)) {
+                finalizeCancelledJob(job);
+                return;
+            }
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String itemSt = item.optString("status", "pending");
+            if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
+
+            String fileId = item.optString("driveFileId", item.optString("id", ""));
+            String photoId = item.optString("id", "");
+
+            try {
+                final String currentFileId = fileId;
+                String updatedToken = executeWithNetworkAndRetry(job, isEn, DRIVE_OAUTH_SCOPE, "drive", accountEmail, token, (tok) -> {
+                    String encoded = URLEncoder.encode(currentFileId, "UTF-8");
+                    if (permanent) {
+                        HttpResult res = httpJsonRequest(
+                            "DELETE",
+                            "https://www.googleapis.com/drive/v3/files/" + encoded + "?supportsAllDrives=true",
+                            tok,
+                            null,
+                            20000,
+                            45000
+                        );
+                        if (res.status == 404) return null; // Already deleted
+                        if (!res.ok) throw new HttpStatusException(res.status, res.body);
+                    } else {
+                        HttpResult res = httpJsonRequest(
+                            "PATCH",
+                            "https://www.googleapis.com/drive/v3/files/" + encoded + "?supportsAllDrives=true",
+                            tok,
+                            "{\"trashed\":true}",
+                            20000,
+                            45000
+                        );
+                        if (res.status == 404) return null;
+                        if (!res.ok) throw new HttpStatusException(res.status, res.body);
+                    }
+                    return null;
+                });
+                if (updatedToken != null) token = updatedToken;
+
+                item.put("status", "done");
+                item.put("error", "");
+                chunkProcessedIds.add(photoId);
+            } catch (CancelledException ce) {
+                finalizeCancelledJob(job);
+                return;
+            } catch (Exception e) {
+                try {
+                    item.put("status", "failed");
+                    item.put("error", cleanErrorMessage(e, isEn ? "Delete error" : "Chyba mazání"));
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (chunkProcessedIds.size() >= 6 || i == items.length() - 1) {
+                recordProcessedIds(job, chunkProcessedIds);
+                persistAndBroadcastJob(job, chunkProcessedIds, true);
+                chunkProcessedIds.clear();
+            } else {
+                recalculateJobCounts(job);
+                maybeUpdateOngoingNotification(job, false);
+            }
+        }
+
+        finalizeJob(job, isEn);
+    }
+
+    private void runDriveTransferJob(JSONObject job, boolean move, boolean isEn) {
+        final String jobId = job.optString("id", "");
+        final String accountEmail = job.optString("accountEmail", "");
+        final String sourceFolderId = job.optString("folderId", "");
+        JSONArray items = job.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+
+        String token = ensureFreshToken(DRIVE_OAUTH_SCOPE, "drive", accountEmail, null);
+        if (token == null || token.isEmpty()) {
+            markAllPendingFailed(job, isEn ? "Google Drive session expired." : "Relace Google Disku vypršela.");
+            finalizeJob(job, isEn);
+            return;
+        }
+
+        String targetDriveFolderId = job.optString("driveTargetFolderId", "");
+        if (targetDriveFolderId.isEmpty()) {
+            final String parentId = job.optString("driveBaseParentId", sourceFolderId);
+            final String subName = job.optString("driveSubfolderName", job.optString("subfolderName", "Liked"));
+            final boolean useSub = job.optBoolean("driveUseSubfolder", true);
+            if (!useSub && !parentId.isEmpty()) {
+                targetDriveFolderId = parentId;
+            } else {
+                try {
+                    final String[] resolvedHolder = new String[1];
+                    String updatedToken = executeWithNetworkAndRetry(job, isEn, DRIVE_OAUTH_SCOPE, "drive", accountEmail, token, (tok) -> {
+                        resolvedHolder[0] = findOrCreateDriveSubfolder(tok, parentId, subName);
+                        return null;
+                    });
+                    if (updatedToken != null) token = updatedToken;
+                    targetDriveFolderId = resolvedHolder[0] != null ? resolvedHolder[0] : "";
+                    job.put("driveTargetFolderId", targetDriveFolderId);
+                    persistAndBroadcastJob(job, null, false);
+                } catch (CancelledException ce) {
+                    finalizeCancelledJob(job);
+                    return;
+                } catch (Exception e) {
+                    markAllPendingFailed(job, cleanErrorMessage(e, isEn ? "Failed to prepare target Drive folder." : "Nepodařilo se připravit cílovou složku na Disku."));
+                    finalizeJob(job, isEn);
+                    return;
+                }
+            }
+        }
+
+        if (targetDriveFolderId.isEmpty()) {
+            markAllPendingFailed(job, isEn ? "Missing target Google Drive folder." : "Chybí cílová složka na Google Disku.");
+            finalizeJob(job, isEn);
+            return;
+        }
+
+        final String finalTargetId = targetDriveFolderId;
+        List<String> chunkProcessedIds = new ArrayList<>();
+
+        for (int i = 0; i < items.length(); i++) {
+            if (isJobCancelled(jobId)) {
+                finalizeCancelledJob(job);
+                return;
+            }
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String itemSt = item.optString("status", "pending");
+            if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
+
+            final String fileId = item.optString("driveFileId", item.optString("id", ""));
+            final String photoId = item.optString("id", "");
+            final String fileName = item.optString("name", "photo.jpg");
+            final String srcParent = item.optString("sourceParentId", sourceFolderId);
+
+            try {
+                String updatedToken = executeWithNetworkAndRetry(job, isEn, DRIVE_OAUTH_SCOPE, "drive", accountEmail, token, (tok) -> {
+                    String encodedId = URLEncoder.encode(fileId, "UTF-8");
+                    if (move) {
+                        StringBuilder url = new StringBuilder("https://www.googleapis.com/drive/v3/files/")
+                            .append(encodedId)
+                            .append("?supportsAllDrives=true&addParents=")
+                            .append(URLEncoder.encode(finalTargetId, "UTF-8"));
+                        if (srcParent != null && !srcParent.isEmpty() && !srcParent.equals(finalTargetId)) {
+                            url.append("&removeParents=").append(URLEncoder.encode(srcParent, "UTF-8"));
+                        }
+                        HttpResult res = httpJsonRequest("PATCH", url.toString(), tok, "{}", 20000, 45000);
+                        if (!res.ok) throw new HttpStatusException(res.status, res.body);
+                    } else {
+                        JSONObject body = new JSONObject();
+                        body.put("name", fileName);
+                        JSONArray parents = new JSONArray();
+                        parents.put(finalTargetId);
+                        body.put("parents", parents);
+                        HttpResult res = httpJsonRequest(
+                            "POST",
+                            "https://www.googleapis.com/drive/v3/files/" + encodedId + "/copy?supportsAllDrives=true",
+                            tok,
+                            body.toString(),
+                            20000,
+                            60000
+                        );
+                        if (!res.ok) throw new HttpStatusException(res.status, res.body);
+                    }
+                    return null;
+                });
+                if (updatedToken != null) token = updatedToken;
+
+                item.put("status", "done");
+                item.put("error", "");
+                if (move) {
+                    chunkProcessedIds.add(photoId);
+                }
+            } catch (CancelledException ce) {
+                finalizeCancelledJob(job);
+                return;
+            } catch (Exception e) {
+                try {
+                    item.put("status", "failed");
+                    item.put("error", cleanErrorMessage(e, isEn ? "Transfer error" : "Chyba přenosu"));
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (chunkProcessedIds.size() >= 6 || (i % 6 == 5) || i == items.length() - 1) {
+                recordProcessedIds(job, chunkProcessedIds);
+                persistAndBroadcastJob(job, chunkProcessedIds, true);
+                chunkProcessedIds.clear();
+            } else {
+                recalculateJobCounts(job);
+                maybeUpdateOngoingNotification(job, false);
+            }
+        }
+
+        finalizeJob(job, isEn);
+    }
+
+    private void runGooglePhotosJob(JSONObject job, boolean isEn) {
+        final String jobId = job.optString("id", "");
+        final String accountEmail = job.optString("accountEmail", "");
+        final String targetMode = job.optString("photosTargetMode", "new-album");
+        final String newAlbumTitle = job.optString("newAlbumTitle", "Selectra");
+        final String existingAlbumId = job.optString("existingAlbumId", "");
+        final boolean convertRawToJpg = job.optBoolean("convertRawToJpg", true);
+        JSONArray items = job.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+
+        String photosToken = ensureFreshToken(PHOTOS_OAUTH_SCOPE, "photos", accountEmail, null);
+        if (photosToken == null || photosToken.isEmpty()) {
+            markAllPendingFailed(job, isEn ? "Google Photos authorization expired. Reconnect in Selectra." : "Přihlášení do Google Fotek vypršelo. Připojte se znovu v aplikaci.");
+            finalizeJob(job, isEn);
+            return;
+        }
+
+        // Resolve or create album once (persisted on job as resolvedAlbumId so retries don't duplicate albums)
+        String targetAlbumId = job.optString("resolvedAlbumId", "");
+        if (targetAlbumId.isEmpty()) {
+            if ("existing-album".equals(targetMode)) {
+                targetAlbumId = existingAlbumId;
+            } else if ("new-album".equals(targetMode)) {
+                try {
+                    final String[] createdId = new String[1];
+                    String updatedToken = executeWithNetworkAndRetry(job, isEn, PHOTOS_OAUTH_SCOPE, "photos", accountEmail, photosToken, (tok) -> {
+                        JSONObject payload = new JSONObject();
+                        JSONObject albumObj = new JSONObject();
+                        albumObj.put("title", newAlbumTitle.trim().isEmpty() ? "Selectra" : newAlbumTitle.trim());
+                        payload.put("album", albumObj);
+                        HttpResult res = httpJsonRequest(
+                            "POST",
+                            "https://photoslibrary.googleapis.com/v1/albums",
+                            tok,
+                            payload.toString(),
+                            20000,
+                            45000
+                        );
+                        if (!res.ok) throw new HttpStatusException(res.status, res.body);
+                        JSONObject parsed = new JSONObject(res.body);
+                        createdId[0] = parsed.optString("id", "");
+                        return null;
+                    });
+                    if (updatedToken != null) photosToken = updatedToken;
+                    targetAlbumId = createdId[0] != null ? createdId[0] : "";
+                    if (!targetAlbumId.isEmpty()) {
+                        job.put("resolvedAlbumId", targetAlbumId);
+                        persistAndBroadcastJob(job, null, false);
+                    }
+                } catch (CancelledException ce) {
+                    finalizeCancelledJob(job);
+                    return;
+                } catch (Exception e) {
+                    markAllPendingFailed(job, cleanErrorMessage(e, isEn ? "Failed to create Google Photos album." : "Nepodařilo se vytvořit album v Google Fotkách."));
+                    finalizeJob(job, isEn);
+                    return;
+                }
+            }
+        }
+
+        String driveToken = RUNTIME_TOKENS.get("drive");
+        List<PendingPhotoCommit> pendingCommits = new ArrayList<>();
+        boolean fatalApiDisabled = false;
+        String fatalApiMsg = null;
+
+        for (int i = 0; i < items.length(); i++) {
+            if (isJobCancelled(jobId)) {
+                finalizeCancelledJob(job);
+                return;
+            }
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String itemSt = item.optString("status", "pending");
+            if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
+
+            if (fatalApiDisabled) {
+                try {
+                    item.put("status", "failed");
+                    item.put("error", fatalApiMsg != null ? fatalApiMsg : "Google Photos API error");
+                } catch (Exception ignored) {
+                }
+                continue;
+            }
+
+            final String uriStr = item.optString("uri", "");
+            final String driveFileId = item.optString("driveFileId", "");
+            final String fileName = item.optString("name", "photo.jpg");
+            final String explicitMime = item.optString("mimeType", "");
+            final JSONObject exifHints = item.optJSONObject("exifHints");
+
+            if (uriStr.isEmpty() && !driveFileId.isEmpty() && (driveToken == null || driveToken.isEmpty())) {
+                driveToken = ensureFreshToken(DRIVE_OAUTH_SCOPE, "drive", accountEmail, null);
+            }
+
+            File preparedFile = null;
+            File convertedFile = null;
+            try {
+                boolean isRaw = SelectraNativePlugin.isRawFileNameStatic(fileName);
+                boolean shouldConvertRaw = convertRawToJpg && isRaw;
+                File uploadFile;
+                String finalName = fileName.trim().isEmpty() ? "photo.jpg" : fileName.trim();
+                String finalMime;
+
+                if (!shouldConvertRaw && !uriStr.isEmpty() && SelectraNativePlugin.isFileSchemeUriStatic(uriStr)) {
+                    File directSrc = SelectraNativePlugin.resolveFileFromUriStatic(uriStr);
+                    if (directSrc == null || !directSrc.exists() || !directSrc.isFile()) {
+                        throw new NonRetryableException(isEn ? "Source file was not found in storage." : "Zdrojový soubor nebyl nalezen v úložišti.");
+                    }
+                    uploadFile = directSrc;
+                    finalMime = SelectraNativePlugin.guessShareMimeTypeStatic(finalName, explicitMime);
+                } else {
+                    if (!uriStr.isEmpty()) {
+                        preparedFile = copyUriToTempFile(uriStr, finalName);
+                    } else if (!driveFileId.isEmpty()) {
+                        final File[] dlHolder = new File[1];
+                        String updatedDriveTok = executeWithNetworkAndRetry(job, isEn, DRIVE_OAUTH_SCOPE, "drive", accountEmail, driveToken, (tok) -> {
+                            dlHolder[0] = downloadDriveFileToTemp(driveFileId, tok, finalName);
+                            return null;
+                        });
+                        if (updatedDriveTok != null) driveToken = updatedDriveTok;
+                        preparedFile = dlHolder[0];
+                    } else {
+                        throw new NonRetryableException(isEn ? "Missing photo source." : "Chybí zdroj fotografie.");
+                    }
+
+                    if (shouldConvertRaw) {
+                        convertedFile = SelectraNativePlugin.convertRawFileToJpgWithExifStatic(this, preparedFile, finalName, exifHints);
+                        uploadFile = convertedFile;
+                        finalName = SelectraNativePlugin.replaceExtensionWithJpgStatic(finalName);
+                        finalMime = "image/jpeg";
+                    } else {
+                        uploadFile = preparedFile;
+                        finalMime = SelectraNativePlugin.guessShareMimeTypeStatic(finalName, explicitMime);
+                    }
+                }
+
+                if (uploadFile == null || !uploadFile.exists() || uploadFile.length() <= 0L) {
+                    throw new NonRetryableException(isEn ? "File is empty and cannot be uploaded." : "Soubor je prázdný a nelze ho nahrát.");
+                }
+
+                final File fileToSend = uploadFile;
+                final String mimeToSend = finalMime;
+                final String[] tokenHolder = new String[1];
+
+                String updatedPhotosToken = executeWithNetworkAndRetry(job, isEn, PHOTOS_OAUTH_SCOPE, "photos", accountEmail, photosToken, (tok) -> {
+                    tokenHolder[0] = uploadBytesToGooglePhotos(tok, fileToSend, mimeToSend);
+                    return null;
+                });
+                if (updatedPhotosToken != null) photosToken = updatedPhotosToken;
+
+                if (tokenHolder[0] == null || tokenHolder[0].isEmpty()) {
+                    throw new Exception(isEn ? "Empty upload token returned by Google Photos." : "Google Fotky nevrátily upload token.");
+                }
+
+                pendingCommits.add(new PendingPhotoCommit(item, tokenHolder[0], finalName));
+
+                // Commit every 10 uploaded items so progress persists safely and survives app/device reboot
+                if (pendingCommits.size() >= 10) {
+                    photosToken = flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn);
+                    persistAndBroadcastJob(job, null, true);
+                } else {
+                    // Show interim progress while batch is filling
+                    updateInterimProgressNotification(job, pendingCommits.size());
+                }
+            } catch (CancelledException ce) {
+                // Commit anything already uploaded before exiting
+                if (!pendingCommits.isEmpty()) {
+                    try {
+                        flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn);
+                    } catch (Exception ignored) {
+                    }
+                }
+                finalizeCancelledJob(job);
+                return;
+            } catch (ApiDisabledException ade) {
+                fatalApiDisabled = true;
+                fatalApiMsg = ade.getMessage();
+                try {
+                    item.put("status", "failed");
+                    item.put("error", ade.getMessage());
+                } catch (Exception ignored) {
+                }
+                persistAndBroadcastJob(job, null, true);
+            } catch (Exception e) {
+                try {
+                    item.put("status", "failed");
+                    item.put("error", cleanErrorMessage(e, isEn ? "Upload error" : "Chyba nahrávání"));
+                } catch (Exception ignored) {
+                }
+                persistAndBroadcastJob(job, null, true);
+            } finally {
+                if (convertedFile != null && convertedFile.exists()) {
+                    convertedFile.delete();
+                }
+                if (preparedFile != null && preparedFile.exists()) {
+                    preparedFile.delete();
+                }
+            }
+        }
+
+        if (!pendingCommits.isEmpty()) {
+            try {
+                flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn);
+            } catch (Exception ignored) {
+            }
+            persistAndBroadcastJob(job, null, true);
+        }
+
+        finalizeJob(job, isEn);
+    }
+
+    private String flushGooglePhotosCommits(
+        JSONObject job,
+        List<PendingPhotoCommit> batch,
+        String targetAlbumId,
+        String photosToken,
+        String accountEmail,
+        boolean isEn
+    ) {
+        if (batch.isEmpty()) return photosToken;
+        List<PendingPhotoCommit> toCommit = new ArrayList<>(batch);
+        batch.clear();
+
+        try {
+            JSONObject payload = new JSONObject();
+            if (targetAlbumId != null && !targetAlbumId.isEmpty()) {
+                payload.put("albumId", targetAlbumId);
+            }
+            JSONArray newItems = new JSONArray();
+            for (PendingPhotoCommit pc : toCommit) {
+                JSONObject simple = new JSONObject();
+                simple.put("uploadToken", pc.uploadToken);
+                simple.put("fileName", pc.fileName);
+                JSONObject entry = new JSONObject();
+                entry.put("simpleMediaItem", simple);
+                newItems.put(entry);
+            }
+            payload.put("newMediaItems", newItems);
+            final String payloadStr = payload.toString();
+            final String[] responseBody = new String[1];
+
+            String updatedToken = executeWithNetworkAndRetry(job, isEn, PHOTOS_OAUTH_SCOPE, "photos", accountEmail, photosToken, (tok) -> {
+                HttpResult res = httpJsonRequest(
+                    "POST",
+                    "https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate",
+                    tok,
+                    payloadStr,
+                    25000,
+                    60000
+                );
+                if (!res.ok) throw new HttpStatusException(res.status, res.body);
+                responseBody[0] = res.body;
+                return null;
+            });
+            if (updatedToken != null) photosToken = updatedToken;
+
+            JSONObject resp = new JSONObject(responseBody[0] != null ? responseBody[0] : "{}");
+            JSONArray results = resp.optJSONArray("newMediaItemResults");
+            List<String> doneIds = new ArrayList<>();
+
+            for (int idx = 0; idx < toCommit.size(); idx++) {
+                PendingPhotoCommit pc = toCommit.get(idx);
+                JSONObject r = (results != null && idx < results.length()) ? results.optJSONObject(idx) : null;
+                JSONObject st = r != null ? r.optJSONObject("status") : null;
+                int code = st != null ? st.optInt("code", 0) : 0;
+                if (code == 0) {
+                    pc.item.put("status", "done");
+                    pc.item.put("error", "");
+                    doneIds.add(pc.item.optString("id", ""));
+                } else {
+                    String msg = st != null ? st.optString("message", "") : "";
+                    pc.item.put("status", "failed");
+                    pc.item.put("error", msg.isEmpty() ? (isEn ? "Google Photos rejected item." : "Google Fotky položku odmítly.") : msg);
+                }
+            }
+            recordProcessedIds(job, doneIds);
+        } catch (Exception e) {
+            String msg = cleanErrorMessage(e, isEn ? "Failed to commit uploaded photos." : "Nepodařilo se uložit nahrané fotky do Google Fotek.");
+            for (PendingPhotoCommit pc : toCommit) {
+                try {
+                    pc.item.put("status", "failed");
+                    pc.item.put("error", msg);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return photosToken;
+    }
+
+    private String uploadBytesToGooglePhotos(String token, File fileToUpload, String mimeType) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("https://photoslibrary.googleapis.com/v1/uploads");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(25000);
+            conn.setReadTimeout(120000);
+            conn.setRequestProperty("Authorization", "Bearer " + token.trim());
+            conn.setRequestProperty("Content-type", "application/octet-stream");
+            conn.setRequestProperty("X-Goog-Upload-Content-Type", mimeType);
+            conn.setRequestProperty("X-Goog-Upload-Protocol", "raw");
+            conn.setFixedLengthStreamingMode(fileToUpload.length());
+
+            try (FileInputStream in = new FileInputStream(fileToUpload);
+                 OutputStream out = conn.getOutputStream()) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }
+
+            int status = conn.getResponseCode();
+            InputStream stream = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String body = readStreamAsUtf8(stream).trim();
+            if (status < 200 || status >= 300 || body.isEmpty()) {
+                throw new HttpStatusException(status, body);
+            }
+            return body;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String findOrCreateDriveSubfolder(String token, String parentId, String subfolderName) throws Exception {
+        String cleanName = subfolderName.trim().isEmpty() ? "Liked" : subfolderName.trim();
+        String escapedName = cleanName.replace("'", "\\'");
+        String q = "'" + parentId + "' in parents and name = '" + escapedName + "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
+        String listUrl = "https://www.googleapis.com/drive/v3/files?q=" + URLEncoder.encode(q, "UTF-8")
+            + "&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1";
+        HttpResult listRes = httpJsonRequest("GET", listUrl, token, null, 20000, 30000);
+        if (!listRes.ok) throw new HttpStatusException(listRes.status, listRes.body);
+        JSONObject parsed = new JSONObject(listRes.body);
+        JSONArray files = parsed.optJSONArray("files");
+        if (files != null && files.length() > 0) {
+            String existingId = files.optJSONObject(0).optString("id", "");
+            if (!existingId.isEmpty()) return existingId;
+        }
+
+        JSONObject createBody = new JSONObject();
+        createBody.put("name", cleanName);
+        createBody.put("mimeType", "application/vnd.google-apps.folder");
+        JSONArray parents = new JSONArray();
+        parents.put(parentId);
+        createBody.put("parents", parents);
+
+        HttpResult createRes = httpJsonRequest(
+            "POST",
+            "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name",
+            token,
+            createBody.toString(),
+            20000,
+            30000
+        );
+        if (!createRes.ok) throw new HttpStatusException(createRes.status, createRes.body);
+        return new JSONObject(createRes.body).optString("id", "");
+    }
+
+    private File copyUriToTempFile(String uriStr, String fileName) throws Exception {
+        File cacheDir = new File(getCacheDir(), "bg_upload_tmp");
+        if (!cacheDir.exists()) cacheDir.mkdirs();
+        String safeName = fileName.replaceAll("[^A-Za-z0-9._-]", "_");
+        File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + safeName);
+
+        if (SelectraNativePlugin.isFileSchemeUriStatic(uriStr)) {
+            File src = SelectraNativePlugin.resolveFileFromUriStatic(uriStr);
+            if (src == null || !src.exists() || !src.isFile()) {
+                throw new NonRetryableException("Zdrojový soubor nebyl nalezen v úložišti.");
+            }
+            try (FileInputStream in = new FileInputStream(src);
+                 FileOutputStream out = new FileOutputStream(outFile)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }
+            return outFile;
+        }
+
+        Uri srcUri = Uri.parse(uriStr);
+        try (InputStream in = getContentResolver().openInputStream(srcUri);
+             FileOutputStream out = new FileOutputStream(outFile)) {
+            if (in == null) {
+                throw new NonRetryableException("Nepodařilo se otevřít soubor v úložišti.");
+            }
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+        }
+        return outFile;
+    }
+
+    private File downloadDriveFileToTemp(String driveFileId, String driveToken, String fileName) throws Exception {
+        File cacheDir = new File(getCacheDir(), "bg_upload_tmp");
+        if (!cacheDir.exists()) cacheDir.mkdirs();
+        String safeName = fileName.replaceAll("[^A-Za-z0-9._-]", "_");
+        File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + safeName);
+
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = "https://www.googleapis.com/drive/v3/files/"
+                + URLEncoder.encode(driveFileId.trim(), "UTF-8")
+                + "?alt=media&supportsAllDrives=true";
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setConnectTimeout(25000);
+            conn.setReadTimeout(120000);
+            conn.setRequestProperty("Authorization", "Bearer " + driveToken.trim());
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                String body = readStreamAsUtf8(conn.getErrorStream());
+                throw new HttpStatusException(status, body);
+            }
+            try (InputStream in = conn.getInputStream();
+                 FileOutputStream out = new FileOutputStream(outFile)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }
+            return outFile;
+        } catch (Exception e) {
+            if (outFile.exists()) outFile.delete();
+            throw e;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private interface TokenAction {
+        Object run(String accessToken) throws Exception;
+    }
+
+    /**
+     * Executes a network call with:
+     * 1) Pre-flight connectivity check & automatic wait-for-network (Wi-Fi AND mobile data)
+     * 2) Silent Google OAuth token refresh on HTTP 401
+     * 3) Exponential backoff retry up to 5 attempts on network / 429 / 5xx errors
+     */
+    private String executeWithNetworkAndRetry(
+        JSONObject job,
+        boolean isEn,
+        String oauthScope,
+        String tokenCacheKey,
+        String accountEmail,
+        String initialToken,
+        TokenAction action
+    ) throws Exception {
+        final String jobId = job.optString("id", "");
+        String currentToken = initialToken;
+        boolean tokenRefreshedForThisCall = false;
+
+        for (int attempt = 0; attempt < MAX_RETRY_ATTEMPTS; attempt++) {
+            if (isJobCancelled(jobId)) {
+                throw new CancelledException();
+            }
+
+            if (!isNetworkAvailable(this)) {
+                waitForNetwork(job, isEn);
+                if (isJobCancelled(jobId)) throw new CancelledException();
+                // Restore running state after network comes back
+                updateJobStatus(job, "running", "", true, null);
+            }
+
+            if (currentToken == null || currentToken.isEmpty()) {
+                currentToken = ensureFreshToken(oauthScope, tokenCacheKey, accountEmail, null);
+                if (currentToken == null || currentToken.isEmpty()) {
+                    throw new NonRetryableException(
+                        isEn ? "Google authorization expired." : "Přihlášení ke Google účtu vypršelo."
+                    );
+                }
+            }
+
+            try {
+                action.run(currentToken);
+                if (!"running".equals(job.optString("status", ""))) {
+                    updateJobStatus(job, "running", "", false, null);
+                }
+                return currentToken;
+            } catch (NonRetryableException | ApiDisabledException | CancelledException fatal) {
+                throw fatal;
+            } catch (HttpStatusException hse) {
+                if (isPhotosApiDisabled(hse.status, hse.body)) {
+                    throw new ApiDisabledException(
+                        isEn
+                            ? "Google Photos Library API is disabled or missing permission in Google Cloud."
+                            : "Google Photos Library API není povoleno nebo chybí oprávnění v Google Cloud."
+                    );
+                }
+                if (hse.status == 401 && !tokenRefreshedForThisCall) {
+                    tokenRefreshedForThisCall = true;
+                    String refreshed = ensureFreshToken(oauthScope, tokenCacheKey, accountEmail, currentToken);
+                    if (refreshed != null && !refreshed.isEmpty()) {
+                        currentToken = refreshed;
+                        attempt--; // Don't burn retry budget on silent token refresh
+                        continue;
+                    }
+                    throw new NonRetryableException(
+                        isEn ? "Google session expired. Please sign in again." : "Relace Google vypršela. Přihlaste se prosím znovu."
+                    );
+                }
+                boolean retryable = (hse.status == 429 || hse.status == 408 || hse.status >= 500);
+                if (!retryable || attempt == MAX_RETRY_ATTEMPTS - 1) {
+                    throw hse;
+                }
+                long delayMs = RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)];
+                String detail = isEn
+                    ? ("Retry " + (attempt + 2) + "/" + MAX_RETRY_ATTEMPTS + " (HTTP " + hse.status + ")…")
+                    : ("Automatický pokus " + (attempt + 2) + "/" + MAX_RETRY_ATTEMPTS + " (HTTP " + hse.status + ")…");
+                updateJobStatus(job, "retrying", detail, true, null);
+                sleepInterruptibly(jobId, delayMs);
+            } catch (IOException ioe) {
+                if (!isNetworkAvailable(this)) {
+                    waitForNetwork(job, isEn);
+                    if (isJobCancelled(jobId)) throw new CancelledException();
+                    updateJobStatus(job, "running", "", true, null);
+                    // Don't burn all attempts just because signal dropped temporarily
+                    if (attempt > 0) attempt--;
+                    continue;
+                }
+                if (attempt == MAX_RETRY_ATTEMPTS - 1) {
+                    throw ioe;
+                }
+                long delayMs = RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)];
+                String detail = isEn
+                    ? ("Network error, retrying " + (attempt + 2) + "/" + MAX_RETRY_ATTEMPTS + "…")
+                    : ("Chyba sítě, opakovaný pokus " + (attempt + 2) + "/" + MAX_RETRY_ATTEMPTS + "…");
+                updateJobStatus(job, "retrying", detail, true, null);
+                sleepInterruptibly(jobId, delayMs);
+            }
+        }
+        return currentToken;
+    }
+
+    private boolean isPhotosApiDisabled(int status, @Nullable String body) {
+        if (status != 403 || body == null) return false;
+        String lower = body.toLowerCase(Locale.ROOT);
+        return lower.contains("service_disabled")
+            || lower.contains("has not been used in project")
+            || lower.contains("photoslibrary.googleapis.com")
+            || lower.contains("insufficient authentication scopes");
+    }
+
+    private void waitForNetwork(JSONObject job, boolean isEn) throws CancelledException {
+        final String jobId = job.optString("id", "");
+        String detail = isEn
+            ? "Waiting for network (Wi-Fi or mobile data)…"
+            : "Čekám na připojení k síti (Wi-Fi nebo mobilní data)…";
+        updateJobStatus(job, "waiting-network", detail, true, null);
+
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            final CountDownLatch latch = new CountDownLatch(1);
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    if (isNetworkAvailable(SelectraBackgroundService.this)) {
+                        latch.countDown();
+                    }
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        latch.countDown();
+                    }
+                }
+            };
+            try {
+                cm.registerDefaultNetworkCallback(cb);
+                while (!isNetworkAvailable(this)) {
+                    if (isJobCancelled(jobId) || serviceDestroyed) {
+                        throw new CancelledException();
+                    }
+                    try {
+                        latch.await(2500L, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException ie) {
+                        if (isJobCancelled(jobId) || serviceDestroyed) {
+                            throw new CancelledException();
+                        }
+                    }
+                }
+            } catch (CancelledException ce) {
+                throw ce;
+            } catch (Exception ignored) {
+                // Fallback to polling loop below
+            } finally {
+                try {
+                    cm.unregisterNetworkCallback(cb);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        while (!isNetworkAvailable(this)) {
+            if (isJobCancelled(jobId) || serviceDestroyed) {
+                throw new CancelledException();
+            }
+            sleepInterruptibly(jobId, 2500L);
+        }
+    }
+
+    private static boolean isNetworkAvailable(Context context) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps == null) return false;
+                // Explicitly allow Wi-Fi, Cellular (mobile data), Ethernet, VPN
+                boolean hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                return hasTransport && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            } else {
+                NetworkInfo info = cm.getActiveNetworkInfo();
+                return info != null && info.isConnected();
+            }
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private void sleepInterruptibly(String jobId, long totalMs) throws CancelledException {
+        long endAt = System.currentTimeMillis() + totalMs;
+        while (System.currentTimeMillis() < endAt) {
+            if (isJobCancelled(jobId) || serviceDestroyed) {
+                throw new CancelledException();
+            }
+            long step = Math.min(350L, Math.max(50L, endAt - System.currentTimeMillis()));
+            try {
+                Thread.sleep(step);
+            } catch (InterruptedException e) {
+                if (isJobCancelled(jobId) || serviceDestroyed) {
+                    throw new CancelledException();
+                }
+            }
+        }
+    }
+
+    @Nullable
+    private String ensureFreshToken(
+        String oauthScope,
+        String cacheKey,
+        @Nullable String accountEmail,
+        @Nullable String invalidateToken
+    ) {
+        try {
+            if (invalidateToken != null && !invalidateToken.trim().isEmpty()) {
+                try {
+                    GoogleAuthUtil.clearToken(this, invalidateToken.trim());
+                } catch (Exception ignored) {
+                }
+                RUNTIME_TOKENS.remove(cacheKey);
+            } else {
+                String cached = RUNTIME_TOKENS.get(cacheKey);
+                if (cached != null && !cached.isEmpty()) {
+                    return cached;
+                }
+            }
+
+            Account targetAccount = null;
+            GoogleSignInAccount last = GoogleSignIn.getLastSignedInAccount(this);
+            if (last != null && last.getAccount() != null) {
+                targetAccount = last.getAccount();
+            }
+            if (targetAccount == null && accountEmail != null && !accountEmail.trim().isEmpty()) {
+                targetAccount = new Account(accountEmail.trim(), "com.google");
+            }
+            if (targetAccount == null) {
+                return null;
+            }
+
+            String fresh = GoogleAuthUtil.getToken(this, targetAccount, oauthScope);
+            if (fresh != null && !fresh.trim().isEmpty()) {
+                RUNTIME_TOKENS.put(cacheKey, fresh.trim());
+                return fresh.trim();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Silent token refresh failed for " + cacheKey + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    private HttpResult httpJsonRequest(
+        String method,
+        String urlStr,
+        String bearerToken,
+        @Nullable String jsonBody,
+        int connectTimeoutMs,
+        int readTimeoutMs
+    ) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            // Android's HttpURLConnection supports PATCH on API 21+, use X-HTTP-Method-Override if needed
+            if ("PATCH".equalsIgnoreCase(method)) {
+                try {
+                    conn.setRequestMethod("PATCH");
+                } catch (Exception e) {
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+                }
+            } else {
+                conn.setRequestMethod(method);
+            }
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("Authorization", "Bearer " + bearerToken.trim());
+            conn.setRequestProperty("Accept", "application/json");
+
+            if (jsonBody != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes);
+                    out.flush();
+                }
+            }
+
+            int status = conn.getResponseCode();
+            InputStream stream = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String body = readStreamAsUtf8(stream);
+            return new HttpResult(status, status >= 200 && status < 300, body);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String readStreamAsUtf8(@Nullable InputStream stream) throws IOException {
+        if (stream == null) return "";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        try (InputStream in = stream) {
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private boolean isJobCancelled(String jobId) {
+        return CANCELLED_JOB_IDS.contains(jobId);
+    }
+
+    private void recordProcessedIds(JSONObject job, List<String> newIds) {
+        if (newIds == null || newIds.isEmpty()) return;
+        try {
+            JSONArray existing = job.optJSONArray("processedIds");
+            if (existing == null) existing = new JSONArray();
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < existing.length(); i++) {
+                seen.add(existing.optString(i, ""));
+            }
+            for (String id : newIds) {
+                if (id != null && !id.isEmpty() && !seen.contains(id)) {
+                    existing.put(id);
+                    seen.add(id);
+                }
+            }
+            job.put("processedIds", existing);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void recalculateJobCounts(JSONObject job) {
+        JSONArray items = job.optJSONArray("items");
+        int total = items != null ? items.length() : 0;
+        int succeeded = 0;
+        int failed = 0;
+        int skipped = 0;
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                String st = it.optString("status", "pending");
+                if ("done".equals(st)) succeeded++;
+                else if ("failed".equals(st)) failed++;
+                else if ("skipped".equals(st)) skipped++;
+            }
+        }
+        try {
+            job.put("total", total);
+            job.put("succeededCount", succeeded);
+            job.put("failedCount", failed);
+            job.put("skippedCount", skipped);
+            job.put("done", succeeded + failed + skipped);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void markAllPendingFailed(JSONObject job, String errorMsg) {
+        JSONArray items = job.optJSONArray("items");
+        if (items == null) return;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            String st = it.optString("status", "pending");
+            if ("pending".equals(st)) {
+                try {
+                    it.put("status", "failed");
+                    it.put("error", errorMsg);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private void updateJobStatus(
+        JSONObject job,
+        String status,
+        String statusDetail,
+        boolean forceNotif,
+        @Nullable List<String> chunkProcessedIds
+    ) {
+        try {
+            job.put("status", status);
+            job.put("statusDetail", statusDetail != null ? statusDetail : "");
+        } catch (Exception ignored) {
+        }
+        persistAndBroadcastJob(job, chunkProcessedIds, forceNotif);
+    }
+
+    private void finalizeCancelledJob(JSONObject job) {
+        boolean isEn = "en".equalsIgnoreCase(job.optString("lang", "cs"));
+        recalculateJobCounts(job);
+        try {
+            job.put("status", "cancelled");
+            job.put("statusDetail", "");
+            job.put("completedAtMs", System.currentTimeMillis());
+            job.put("summaryMessage", isEn ? "Cancelled by user." : "Zrušeno uživatelem.");
+        } catch (Exception ignored) {
+        }
+        persistAndBroadcastJob(job, null, false);
+    }
+
+    private void failJobUnexpectedly(String jobId, @Nullable String msg) {
+        if (jobId == null || jobId.isEmpty()) return;
+        JSONObject target = null;
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(this);
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject j = jobs.optJSONObject(i);
+                if (j != null && jobId.equals(j.optString("id", ""))) {
+                    target = j;
+                    break;
+                }
+            }
+        }
+        if (target != null) {
+            boolean isEn = "en".equalsIgnoreCase(target.optString("lang", "cs"));
+            markAllPendingFailed(target, msg != null && !msg.isEmpty() ? msg : (isEn ? "Background task failed." : "Úloha na pozadí selhala."));
+            finalizeJob(target, isEn);
+        }
+    }
+
+    private void finalizeJob(JSONObject job, boolean isEn) {
+        recalculateJobCounts(job);
+        int succeeded = job.optInt("succeededCount", 0);
+        int failed = job.optInt("failedCount", 0);
+        int skipped = job.optInt("skippedCount", 0);
+        String kind = job.optString("kind", "");
+        String targetLabel = job.optString("targetDisplayLabel", job.optString("subfolderName", ""));
+        String sourceKind = job.optString("sourceKind", "local");
+
+        String finalStatus;
+        if (failed > 0) {
+            finalStatus = (succeeded > 0 || skipped > 0) ? "partial" : "error";
+        } else {
+            finalStatus = "done";
+        }
+
+        String summary = buildSummaryMessage(kind, sourceKind, targetLabel, succeeded, failed, skipped, isEn);
+
+        try {
+            job.put("status", finalStatus);
+            job.put("statusDetail", "");
+            job.put("completedAtMs", System.currentTimeMillis());
+            job.put("summaryMessage", summary);
+        } catch (Exception ignored) {
+        }
+
+        persistAndBroadcastJob(job, null, false);
+        postResultNotification(job, isEn);
+    }
+
+    private String buildSummaryMessage(
+        String kind,
+        String sourceKind,
+        String targetLabel,
+        int succeeded,
+        int failed,
+        int skipped,
+        boolean isEn
+    ) {
+        String noun = formatFileNoun(succeeded, isEn);
+        String base;
+        if (succeeded > 0) {
+            if ("google-photos".equals(kind)) {
+                base = isEn
+                    ? ("Uploaded " + succeeded + " " + noun + " to Google Photos" + (targetLabel.isEmpty() ? "." : " (" + targetLabel + ")."))
+                    : ("Nahráno do Google Fotek" + (targetLabel.isEmpty() ? "" : " (" + targetLabel + ")") + ": " + succeeded + " " + noun + ".");
+            } else if ("delete-permanent".equals(kind)) {
+                base = isEn
+                    ? ("Permanently deleted " + succeeded + " " + noun + ".")
+                    : ("Trvale smazáno: " + succeeded + " " + noun + ".");
+            } else if ("delete-trash".equals(kind)) {
+                base = "drive".equals(sourceKind)
+                    ? (isEn ? ("Moved " + succeeded + " " + noun + " to Google Drive Trash.") : ("Přesunuto do koše Google Disku: " + succeeded + " " + noun + "."))
+                    : (isEn ? ("Moved " + succeeded + " " + noun + " to \"_Vyrazene\".") : ("Přesunuto do „_Vyrazene“: " + succeeded + " " + noun + "."));
+            } else if ("export-move".equals(kind)) {
+                base = isEn
+                    ? ("Moved " + succeeded + " " + noun + " to \"" + targetLabel + "\".")
+                    : ("Přesunuto do „" + targetLabel + "“: " + succeeded + " " + noun + ".");
+            } else {
+                base = isEn
+                    ? ("Copied " + succeeded + " " + noun + " to \"" + targetLabel + "\".")
+                    : ("Zkopírováno do „" + targetLabel + "“: " + succeeded + " " + noun + ".");
+            }
+        } else if (skipped > 0 && failed == 0) {
+            base = isEn
+                ? ("All " + skipped + " files already existed at destination.")
+                : ("Všech " + skipped + " souborů už v cíli existovalo.");
+        } else {
+            base = isEn ? "No files were processed." : "Žádné soubory nebyly zpracovány.";
+        }
+
+        if (failed > 0) {
+            String errPart = isEn
+                ? (" (" + failed + " failed)")
+                : (" (" + failed + " selhalo)");
+            return base + errPart;
+        }
+        return base;
+    }
+
+    private static String formatFileNoun(int count, boolean isEn) {
+        if (isEn) return count == 1 ? "file" : "files";
+        int mod10 = count % 10;
+        int mod100 = count % 100;
+        if (count == 1) return "soubor";
+        if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return "soubory";
+        return "souborů";
+    }
+
+    private void persistAndBroadcastJob(
+        JSONObject updatedJob,
+        @Nullable List<String> chunkProcessedIds,
+        boolean updateNotif
+    ) {
+        recalculateJobCounts(updatedJob);
+        String jobId = updatedJob.optString("id", "");
+        JSONArray snapshot;
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(this);
+            boolean replaced = false;
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject existing = jobs.optJSONObject(i);
+                if (existing != null && jobId.equals(existing.optString("id", ""))) {
+                    try {
+                        jobs.put(i, new JSONObject(updatedJob.toString()));
+                        replaced = true;
+                    } catch (Exception ignored) {
+                    }
+                    break;
+                }
+            }
+            if (!replaced) {
+                try {
+                    jobs.put(new JSONObject(updatedJob.toString()));
+                } catch (Exception ignored) {
+                }
+            }
+            trimHistoryLocked(jobs);
+            writeJobsLocked(this, jobs);
+            snapshot = buildPublicJobsSnapshot(jobs);
+        }
+
+        if (updateNotif && !isTerminalStatus(updatedJob.optString("status", ""))) {
+            maybeUpdateOngoingNotification(updatedJob, true);
+        }
+
+        JSONObject meta = null;
+        if (chunkProcessedIds != null && !chunkProcessedIds.isEmpty()) {
+            meta = new JSONObject();
+            try {
+                meta.put("jobId", jobId);
+                meta.put("kind", updatedJob.optString("kind", ""));
+                meta.put("folderId", updatedJob.optString("folderId", ""));
+                JSONArray idsArr = new JSONArray();
+                for (String id : chunkProcessedIds) idsArr.put(id);
+                meta.put("chunkProcessedIds", idsArr);
+            } catch (Exception ignored) {
+            }
+        }
+        notifyStateListener(snapshot, meta);
+    }
+
+    private void updateInterimProgressNotification(JSONObject job, int uncommittedCount) {
+        long now = System.currentTimeMillis();
+        if (now - lastNotificationUpdateMs < 400L) return;
+        lastNotificationUpdateMs = now;
+        recalculateJobCounts(job);
+        int done = Math.min(job.optInt("total", 0), job.optInt("done", 0) + uncommittedCount);
+        int total = job.optInt("total", 0);
+        boolean isEn = "en".equalsIgnoreCase(job.optString("lang", "cs"));
+        String title = job.optString("title", "Selectra");
+        String subtitle = done + " / " + total;
+        String detail = job.optString("statusDetail", "");
+        if (!detail.isEmpty()) subtitle = detail;
+        Notification notif = buildOngoingNotification(title, subtitle, done, total, job.optString("id", ""), isEn);
+        postOngoingNotification(notif);
+    }
+
+    private void maybeUpdateOngoingNotification(JSONObject job, boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && (now - lastNotificationUpdateMs < 450L)) return;
+        lastNotificationUpdateMs = now;
+
+        boolean isEn = "en".equalsIgnoreCase(job.optString("lang", "cs"));
+        int done = job.optInt("done", 0);
+        int total = job.optInt("total", 0);
+        String title = job.optString("title", "Selectra");
+        String detail = job.optString("statusDetail", "");
+        String target = job.optString("subtitle", "");
+        String text;
+        if (!detail.isEmpty()) {
+            text = done + " / " + total + " · " + detail;
+        } else if (!target.isEmpty()) {
+            text = done + " / " + total + " · " + target;
+        } else {
+            text = done + " / " + total;
+        }
+        Notification notif = buildOngoingNotification(title, text, done, total, job.optString("id", ""), isEn);
+        postOngoingNotification(notif);
+    }
+
+    private void postOngoingNotification(Notification notification) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIFICATION_ID_PROGRESS, notification);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Notification buildOngoingNotification(
+        String title,
+        String contentText,
+        int done,
+        int total,
+        @Nullable String jobId,
+        boolean isEn
+    ) {
+        int immutableFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0;
+
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        openIntent.putExtra(EXTRA_OPEN_TAB, TAB_MENU_PROCESSES);
+        PendingIntent openPi = PendingIntent.getActivity(
+            this,
+            42010,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag
+        );
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_PROGRESS_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(0xFFF59E0B)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setContentIntent(openPi);
+
+        if (total > 0) {
+            builder.setProgress(total, Math.min(done, total), false);
+        } else {
+            builder.setProgress(0, 0, true);
+        }
+
+        if (jobId != null && !jobId.isEmpty()) {
+            Intent cancelIntent = new Intent(this, SelectraBackgroundService.class);
+            cancelIntent.setAction(ACTION_CANCEL_JOB);
+            cancelIntent.putExtra(EXTRA_JOB_ID, jobId);
+            PendingIntent cancelPi = PendingIntent.getService(
+                this,
+                42011,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag
+            );
+            builder.addAction(0, isEn ? "Cancel" : "Zrušit", cancelPi);
+        }
+
+        return builder.build();
+    }
+
+    private void postResultNotification(JSONObject job, boolean isEn) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            String jobId = job.optString("id", "");
+            String status = job.optString("status", "done");
+            int failedCount = job.optInt("failedCount", 0);
+            String jobTitle = job.optString("title", "Selectra");
+            String summary = job.optString("summaryMessage", "");
+
+            String notifTitle;
+            if ("done".equals(status)) {
+                notifTitle = (isEn ? "Completed · " : "Dokončeno · ") + jobTitle;
+            } else if ("partial".equals(status)) {
+                notifTitle = (isEn ? "Finished with errors · " : "Dokončeno s chybami · ") + jobTitle;
+            } else {
+                notifTitle = (isEn ? "Task failed · " : "Úloha selhala · ") + jobTitle;
+            }
+
+            int immutableFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0;
+
+            Intent openIntent = new Intent(this, MainActivity.class);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            openIntent.putExtra(EXTRA_OPEN_TAB, TAB_MENU_PROCESSES);
+            PendingIntent openPi = PendingIntent.getActivity(
+                this,
+                resultNotificationId(jobId),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag
+            );
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_RESULT_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setColor(failedCount > 0 ? 0xFFF43F5E : 0xFF10B981)
+                .setContentTitle(notifTitle)
+                .setContentText(summary)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(summary))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(openPi);
+
+            if (failedCount > 0 && !jobId.isEmpty()) {
+                Intent retryIntent = new Intent(this, SelectraBackgroundService.class);
+                retryIntent.setAction(ACTION_RETRY_JOB);
+                retryIntent.putExtra(EXTRA_JOB_ID, jobId);
+                PendingIntent retryPi = PendingIntent.getService(
+                    this,
+                    resultNotificationId(jobId) + 5000,
+                    retryIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag
+                );
+                builder.addAction(0, isEn ? "Retry failed" : "Zkusit znovu", retryPi);
+            }
+
+            nm.notify(resultNotificationId(jobId), builder.build());
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to post result notification: " + e.getMessage());
+        }
+    }
+
+    private void ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        NotificationChannel progressChannel = new NotificationChannel(
+            CHANNEL_PROGRESS_ID,
+            "Průběh procesů na pozadí",
+            NotificationManager.IMPORTANCE_LOW
+        );
+        progressChannel.setDescription("Živý ukazatel nahrávání na Google Fotky, mazání a přenosů na pozadí.");
+        progressChannel.setShowBadge(false);
+        nm.createNotificationChannel(progressChannel);
+
+        NotificationChannel resultChannel = new NotificationChannel(
+            CHANNEL_RESULT_ID,
+            "Dokončené úlohy a chyby",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        resultChannel.setDescription("Upozornění po dokončení nebo chybě úlohy na pozadí.");
+        nm.createNotificationChannel(resultChannel);
+    }
+
+    private static int resultNotificationId(String jobId) {
+        return NOTIFICATION_ID_RESULT_BASE + Math.abs((jobId != null ? jobId : "job").hashCode() % 1000);
+    }
+
+    private static boolean isTerminalStatus(String status) {
+        return "done".equals(status)
+            || "partial".equals(status)
+            || "error".equals(status)
+            || "cancelled".equals(status);
+    }
+
+    private static JSONArray readJobsLocked(Context context) {
+        File file = new File(context.getFilesDir(), JOBS_FILE_NAME);
+        if (!file.exists()) return new JSONArray();
+        try (FileInputStream in = new FileInputStream(file)) {
+            String raw = readStreamAsUtf8(in);
+            if (raw.trim().isEmpty()) return new JSONArray();
+            return new JSONArray(raw);
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private static void writeJobsLocked(Context context, JSONArray jobs) {
+        File file = new File(context.getFilesDir(), JOBS_FILE_NAME);
+        File tmp = new File(context.getFilesDir(), JOBS_FILE_NAME + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(jobs.toString().getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            if (file.exists()) file.delete();
+            if (!tmp.renameTo(file)) {
+                // Fallback direct write
+                try (FileOutputStream direct = new FileOutputStream(file)) {
+                    direct.write(jobs.toString().getBytes(StandardCharsets.UTF_8));
+                    direct.flush();
+                }
+                tmp.delete();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to persist background jobs: " + e.getMessage());
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    private static void trimHistoryLocked(JSONArray jobs) {
+        List<JSONObject> active = new ArrayList<>();
+        List<JSONObject> finished = new ArrayList<>();
+        for (int i = 0; i < jobs.length(); i++) {
+            JSONObject job = jobs.optJSONObject(i);
+            if (job == null) continue;
+            if (isTerminalStatus(job.optString("status", ""))) {
+                finished.add(job);
+            } else {
+                active.add(job);
+            }
+        }
+        if (finished.size() <= MAX_HISTORY_JOBS) return;
+        int dropCount = finished.size() - MAX_HISTORY_JOBS;
+        List<JSONObject> trimmedFinished = finished.subList(dropCount, finished.size());
+        while (jobs.length() > 0) {
+            jobs.remove(jobs.length() - 1);
+        }
+        for (JSONObject j : trimmedFinished) jobs.put(j);
+        for (JSONObject j : active) jobs.put(j);
+    }
+
+    private static JSONArray buildPublicJobsSnapshot(JSONArray internalJobs) {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < internalJobs.length(); i++) {
+            JSONObject job = internalJobs.optJSONObject(i);
+            if (job == null) continue;
+            out.put(buildPublicJobView(job));
+        }
+        return out;
+    }
+
+    private static JSONObject buildPublicJobView(JSONObject job) {
+        JSONObject view = new JSONObject();
+        try {
+            view.put("id", job.optString("id", ""));
+            view.put("kind", job.optString("kind", ""));
+            view.put("sourceKind", job.optString("sourceKind", "local"));
+            view.put("folderId", job.optString("folderId", ""));
+            view.put("title", job.optString("title", ""));
+            view.put("subtitle", job.optString("subtitle", ""));
+            view.put("status", job.optString("status", "queued"));
+            view.put("statusDetail", job.optString("statusDetail", ""));
+            view.put("done", job.optInt("done", 0));
+            view.put("total", job.optInt("total", 0));
+            view.put("succeededCount", job.optInt("succeededCount", 0));
+            view.put("failedCount", job.optInt("failedCount", 0));
+            view.put("skippedCount", job.optInt("skippedCount", 0));
+            view.put("summaryMessage", job.optString("summaryMessage", ""));
+            view.put("createdAtMs", job.optLong("createdAtMs", 0L));
+            view.put("completedAtMs", job.optLong("completedAtMs", 0L));
+            view.put("nativeManaged", true);
+
+            JSONArray processedIds = job.optJSONArray("processedIds");
+            view.put("processedIds", processedIds != null ? new JSONArray(processedIds.toString()) : new JSONArray());
+
+            JSONArray failedItems = new JSONArray();
+            JSONArray items = job.optJSONArray("items");
+            if (items != null) {
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    if (it != null && "failed".equals(it.optString("status", ""))) {
+                        JSONObject f = new JSONObject();
+                        f.put("id", it.optString("id", ""));
+                        f.put("name", it.optString("name", "photo"));
+                        f.put("error", it.optString("error", ""));
+                        failedItems.put(f);
+                    }
+                }
+            }
+            view.put("failedItems", failedItems);
+        } catch (Exception ignored) {
+        }
+        return view;
+    }
+
+    private static void notifyStateListener(JSONArray snapshot, @Nullable JSONObject meta) {
+        StateListener l = stateListener;
+        if (l != null) {
+            try {
+                l.onJobsUpdated(snapshot, meta);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static String cleanErrorMessage(Exception e, String fallback) {
+        if (e == null) return fallback;
+        String m = e.getMessage();
+        if (m == null || m.trim().isEmpty()) return fallback;
+        if (m.length() > 260) return m.substring(0, 260) + "…";
+        return m;
+    }
+
+    private static class PendingPhotoCommit {
+        final JSONObject item;
+        final String uploadToken;
+        final String fileName;
+
+        PendingPhotoCommit(JSONObject item, String uploadToken, String fileName) {
+            this.item = item;
+            this.uploadToken = uploadToken;
+            this.fileName = fileName;
+        }
+    }
+
+    private static class HttpResult {
+        final int status;
+        final boolean ok;
+        final String body;
+
+        HttpResult(int status, boolean ok, String body) {
+            this.status = status;
+            this.ok = ok;
+            this.body = body;
+        }
+    }
+
+    private static class HttpStatusException extends Exception {
+        final int status;
+        final String body;
+
+        HttpStatusException(int status, String body) {
+            super("HTTP " + status + (body != null && !body.isEmpty() ? ": " + body : ""));
+            this.status = status;
+            this.body = body != null ? body : "";
+        }
+    }
+
+    private static class NonRetryableException extends Exception {
+        NonRetryableException(String message) {
+            super(message);
+        }
+    }
+
+    private static class ApiDisabledException extends Exception {
+        ApiDisabledException(String message) {
+            super(message);
+        }
+    }
+
+    private static class CancelledException extends Exception {
+        CancelledException() {
+            super("Cancelled");
+        }
+    }
+}

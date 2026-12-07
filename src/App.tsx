@@ -99,11 +99,16 @@ import {
   BackgroundGooglePhotosJobParams,
   BackgroundTaskItem,
   BackgroundTransferJobParams,
+  buildNativeDeleteJobSpec,
+  buildNativeGooglePhotosJobSpec,
+  buildNativeTransferJobSpec,
+  isBackgroundTaskActive,
+  mapNativeRecordToBackgroundTask,
   runBackgroundDeleteJob,
   runBackgroundGooglePhotosJob,
   runBackgroundTransferJob,
 } from './lib/backgroundTasks';
-import { BackgroundTaskTray } from './components/BackgroundTaskTray';
+import { getCachedGooglePhotosSession } from './lib/googlePhotosApi';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useI18n } from './lib/i18n';
 
@@ -1348,27 +1353,211 @@ export default function App() {
     []
   );
 
-  const handleDismissBackgroundTask = useCallback((taskId: string) => {
-    setBackgroundTasks((prev) => prev.filter((item) => item.id !== taskId));
-  }, []);
-
-  const scheduleAutoDismissTask = useCallback((taskId: string) => {
-    window.setTimeout(() => {
-      setBackgroundTasks((prev) =>
-        prev.filter((item) => !(item.id === taskId && item.status === 'done'))
-      );
-    }, 7000);
-  }, []);
+  const activeFolderIdRef = useRef<string | null>(null);
+  activeFolderIdRef.current = activeFolder?.id ?? null;
 
   const appendMovedOutIds = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
     setMovedOutIds((prev) => {
+      let changed = false;
       const next = new Set(prev);
       for (const id of ids) {
-        next.add(id);
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
       }
-      return next;
+      return changed ? next : prev;
     });
+  }, []);
+
+  const mergeNativeAndLocalTasks = useCallback(
+    (nativeTasks: BackgroundTaskItem[]) => {
+      setBackgroundTasks((prev) => {
+        const localOnly = prev.filter((item) => !item.nativeManaged);
+        return [...nativeTasks, ...localOnly];
+      });
+    },
+    []
+  );
+
+  // Sync persisted native Android background tasks, live updates, movedOutIds, and notification deep-links
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribeNative: (() => void) | null = null;
+
+    const openProcessesSection = () => {
+      setView('menu');
+      window.setTimeout(() => {
+        const el = document.getElementById('menu-processes-section');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    };
+
+    const handleOpenProcessesEvent = () => {
+      openProcessesSection();
+    };
+    window.addEventListener('selectraOpenProcesses', handleOpenProcessesEvent);
+
+    const syncProcessedForActiveFolder = (
+      tasks: BackgroundTaskItem[],
+      meta?: {
+        kind?: string;
+        folderId?: string;
+        chunkProcessedIds?: string[];
+      }
+    ) => {
+      const currentFolderId = activeFolderIdRef.current;
+      if (!currentFolderId) return;
+
+      const idsToRemove: string[] = [];
+      if (
+        meta?.chunkProcessedIds &&
+        meta.chunkProcessedIds.length > 0 &&
+        meta.folderId === currentFolderId &&
+        (meta.kind === 'delete-trash' ||
+          meta.kind === 'delete-permanent' ||
+          meta.kind === 'export-move')
+      ) {
+        idsToRemove.push(...meta.chunkProcessedIds);
+      }
+
+      for (const task of tasks) {
+        if (
+          task.folderId === currentFolderId &&
+          (task.kind === 'delete-trash' ||
+            task.kind === 'delete-permanent' ||
+            task.kind === 'export-move') &&
+          task.processedIds &&
+          task.processedIds.length > 0
+        ) {
+          idsToRemove.push(...task.processedIds);
+        }
+      }
+
+      if (idsToRemove.length > 0) {
+        appendMovedOutIds(idsToRemove);
+      }
+    };
+
+    const native = window.FrameCullNative;
+    if (native?.getBackgroundJobs) {
+      void native.getBackgroundJobs().then((records) => {
+        if (cancelled) return;
+        const mapped = records.map(mapNativeRecordToBackgroundTask);
+        mergeNativeAndLocalTasks(mapped);
+        syncProcessedForActiveFolder(mapped);
+      });
+    }
+
+    if (native?.onBackgroundJobsUpdated) {
+      void native
+        .onBackgroundJobsUpdated((event) => {
+          if (cancelled) return;
+          const mapped = (event.jobs || []).map(mapNativeRecordToBackgroundTask);
+          mergeNativeAndLocalTasks(mapped);
+          syncProcessedForActiveFolder(mapped, event.meta);
+        })
+        .then((unsub) => {
+          if (cancelled) {
+            unsub();
+          } else {
+            unsubscribeNative = unsub;
+          }
+        });
+    }
+
+    if (native?.consumePendingOpenTab) {
+      void native.consumePendingOpenTab().then((pendingTab) => {
+        if (!cancelled && pendingTab === 'menu_processes') {
+          openProcessesSection();
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(
+        'selectraOpenProcesses',
+        handleOpenProcessesEvent
+      );
+      if (unsubscribeNative) {
+        unsubscribeNative();
+      }
+    };
+  }, [appendMovedOutIds, mergeNativeAndLocalTasks]);
+
+  // Also sync any deletions/moves completed while the app was closed when switching folders
+  useEffect(() => {
+    if (!activeFolder?.id) return;
+    const idsToRemove: string[] = [];
+    for (const task of backgroundTasks) {
+      if (
+        task.folderId === activeFolder.id &&
+        (task.kind === 'delete-trash' ||
+          task.kind === 'delete-permanent' ||
+          task.kind === 'export-move') &&
+        task.processedIds &&
+        task.processedIds.length > 0
+      ) {
+        idsToRemove.push(...task.processedIds);
+      }
+    }
+    if (idsToRemove.length > 0) {
+      appendMovedOutIds(idsToRemove);
+    }
+  }, [activeFolder?.id, backgroundTasks, appendMovedOutIds]);
+
+  const handleCancelBackgroundTask = useCallback((taskId: string) => {
+    const native = window.FrameCullNative;
+    if (native?.cancelBackgroundJob) {
+      void native.cancelBackgroundJob(taskId);
+    }
+    setBackgroundTasks((prev) =>
+      prev.map((item) =>
+        item.id === taskId && !item.nativeManaged
+          ? {
+              ...item,
+              status: 'cancelled',
+              completedAtMs: Date.now(),
+              summaryMessage: isEn ? 'Cancelled by user.' : 'Zrušeno uživatelem.',
+            }
+          : item
+      )
+    );
+  }, [isEn]);
+
+  const handleRetryBackgroundTask = useCallback(
+    (taskId: string) => {
+      const native = window.FrameCullNative;
+      if (native?.retryBackgroundJob) {
+        const photosSession = getCachedGooglePhotosSession();
+        void native.retryBackgroundJob(taskId, {
+          driveAccessToken: accessToken,
+          photosAccessToken: photosSession?.accessToken ?? null,
+        });
+      }
+    },
+    [accessToken]
+  );
+
+  const handleClearCompletedBackgroundTasks = useCallback(() => {
+    const native = window.FrameCullNative;
+    if (native?.clearCompletedBackgroundJobs) {
+      void native.clearCompletedBackgroundJobs().then((remaining) => {
+        const mapped = remaining.map(mapNativeRecordToBackgroundTask);
+        setBackgroundTasks((prev) => {
+          const activeLocal = prev.filter(
+            (item) => !item.nativeManaged && isBackgroundTaskActive(item.status)
+          );
+          return [...mapped, ...activeLocal];
+        });
+      });
+      return;
+    }
+    setBackgroundTasks((prev) =>
+      prev.filter((item) => isBackgroundTaskActive(item.status))
+    );
   }, []);
 
   const handleStartBackgroundDelete = useCallback(
@@ -1378,28 +1567,67 @@ export default function App() {
     }) => {
       const { files, executionMode } = params;
       if (files.length === 0) return;
+
+      const native = window.FrameCullNative;
+      const nativeSpec = buildNativeDeleteJobSpec({
+        folder: activeFolder,
+        files,
+        executionMode,
+        accessToken,
+        accountEmail: user?.email || rememberedEmail,
+        lang,
+      });
+
+      if (native?.enqueueBackgroundJob && nativeSpec) {
+        void (async () => {
+          try {
+            if (native.ensureNotificationPermission) {
+              await native.ensureNotificationPermission();
+            }
+            const created = await native.enqueueBackgroundJob!(nativeSpec);
+            const mapped = mapNativeRecordToBackgroundTask(created);
+            setBackgroundTasks((prev) => [
+              mapped,
+              ...prev.filter((item) => item.id !== mapped.id),
+            ]);
+          } catch (err: unknown) {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : isEn
+                  ? 'Background delete failed to start.'
+                  : 'Nepodařilo se spustit mazání na pozadí.';
+            setLastActionSummary(msg);
+          }
+        })();
+        return;
+      }
+
+      // Fallback JS runner when native foreground service is unavailable
       const taskId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const isPermanent = executionMode === 'permanent';
       const title = isPermanent
         ? isEn
           ? `Deleting permanently (${formatNumber(files.length)})`
-          : `Trvale mažu (${formatNumber(files.length)})`
+          : `Trvalé smazání (${formatNumber(files.length)})`
         : isEn
           ? `Moving to Trash (${formatNumber(files.length)})`
-          : `Přesouvám do koše (${formatNumber(files.length)})`;
+          : `Přesun do koše (${formatNumber(files.length)})`;
 
       setBackgroundTasks((prev) => [
-        ...prev.slice(-3),
         {
           id: taskId,
           kind: isPermanent ? 'delete-permanent' : 'delete-trash',
+          folderId: activeFolder?.id,
           title,
+          subtitle: activeFolder?.name,
           done: 0,
           total: files.length,
           status: 'running',
           failedItems: [],
           createdAtMs: Date.now(),
         },
+        ...prev.slice(0, 19),
       ]);
 
       void runBackgroundDeleteJob(
@@ -1440,6 +1668,7 @@ export default function App() {
                     status,
                     summaryMessage: outcome.summaryMessage,
                     failedItems: outcome.failedItems,
+                    processedIds: outcome.processedIds,
                     completedAtMs: Date.now(),
                   }
                 : item
@@ -1447,9 +1676,6 @@ export default function App() {
           );
           if (outcome.processedIds.length > 0) {
             setLastActionSummary(outcome.summaryMessage);
-          }
-          if (!hasErrors) {
-            scheduleAutoDismissTask(taskId);
           }
         })
         .catch((err: unknown) => {
@@ -1476,40 +1702,75 @@ export default function App() {
     [
       activeFolder,
       accessToken,
+      user?.email,
+      rememberedEmail,
       lang,
       isEn,
       formatNumber,
       appendMovedOutIds,
       handleAuthExpired,
-      scheduleAutoDismissTask,
     ]
   );
 
   const handleStartBackgroundTransfer = useCallback(
     (params: BackgroundTransferJobParams) => {
       if (params.files.length === 0) return;
+
+      const native = window.FrameCullNative;
+      const nativeSpec = buildNativeTransferJobSpec({
+        transfer: params,
+        accountEmail: user?.email || rememberedEmail,
+      });
+
+      if (native?.enqueueBackgroundJob && nativeSpec) {
+        void (async () => {
+          try {
+            if (native.ensureNotificationPermission) {
+              await native.ensureNotificationPermission();
+            }
+            const created = await native.enqueueBackgroundJob!(nativeSpec);
+            const mapped = mapNativeRecordToBackgroundTask(created);
+            setBackgroundTasks((prev) => [
+              mapped,
+              ...prev.filter((item) => item.id !== mapped.id),
+            ]);
+          } catch (err: unknown) {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : isEn
+                  ? 'Background transfer failed to start.'
+                  : 'Nepodařilo se spustit přenos na pozadí.';
+            setLastActionSummary(msg);
+          }
+        })();
+        return;
+      }
+
       const taskId = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const isMove = params.transferMode === 'move';
       const title = isMove
         ? isEn
           ? `Moving to "${params.cleanFolderName}"`
-          : `Přesouvám do „${params.cleanFolderName}“`
+          : `Přesun do „${params.cleanFolderName}“`
         : isEn
           ? `Copying to "${params.cleanFolderName}"`
-          : `Kopíruji do „${params.cleanFolderName}“`;
+          : `Kopie do „${params.cleanFolderName}“`;
 
       setBackgroundTasks((prev) => [
-        ...prev.slice(-3),
         {
           id: taskId,
           kind: isMove ? 'export-move' : 'export-copy',
+          folderId: params.folder?.id,
           title,
+          subtitle: params.targetDisplayLabel,
           done: 0,
           total: params.files.length,
           status: 'running',
           failedItems: [],
           createdAtMs: Date.now(),
         },
+        ...prev.slice(0, 19),
       ]);
 
       void runBackgroundTransferJob(params, {
@@ -1541,6 +1802,7 @@ export default function App() {
                     status,
                     summaryMessage: outcome.summaryMessage,
                     failedItems: outcome.failedItems,
+                    processedIds: outcome.processedIds,
                     completedAtMs: Date.now(),
                   }
                 : item
@@ -1548,9 +1810,6 @@ export default function App() {
           );
           if (outcome.processedIds.length > 0) {
             setLastActionSummary(outcome.summaryMessage);
-          }
-          if (!hasErrors) {
-            scheduleAutoDismissTask(taskId);
           }
         })
         .catch((err: unknown) => {
@@ -1574,22 +1833,54 @@ export default function App() {
           );
         });
     },
-    [isEn, appendMovedOutIds, handleAuthExpired, scheduleAutoDismissTask]
+    [user?.email, rememberedEmail, isEn, appendMovedOutIds, handleAuthExpired]
   );
 
   const handleStartBackgroundGooglePhotos = useCallback(
     (params: BackgroundGooglePhotosJobParams) => {
       if (params.files.length === 0) return;
+
+      const native = window.FrameCullNative;
+      const nativeSpec = buildNativeGooglePhotosJobSpec({
+        photos: params,
+        accountEmail: user?.email || rememberedEmail,
+      });
+
+      if (native?.enqueueBackgroundJob && nativeSpec) {
+        void (async () => {
+          try {
+            if (native.ensureNotificationPermission) {
+              await native.ensureNotificationPermission();
+            }
+            const created = await native.enqueueBackgroundJob!(nativeSpec);
+            const mapped = mapNativeRecordToBackgroundTask(created);
+            setBackgroundTasks((prev) => [
+              mapped,
+              ...prev.filter((item) => item.id !== mapped.id),
+            ]);
+          } catch (err: unknown) {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : isEn
+                  ? 'Google Photos upload failed to start.'
+                  : 'Nepodařilo se spustit nahrávání do Google Fotek.';
+            setLastActionSummary(msg);
+          }
+        })();
+        return;
+      }
+
       const taskId = `gp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const title = isEn
-        ? `Uploading to Google Photos`
-        : `Nahrávám do Google Fotek`;
+        ? 'Upload to Google Photos'
+        : 'Nahrát do Google Fotek';
 
       setBackgroundTasks((prev) => [
-        ...prev.slice(-3),
         {
           id: taskId,
           kind: 'google-photos',
+          folderId: params.folder?.id,
           title,
           subtitle: params.targetDisplayLabel,
           done: 0,
@@ -1598,6 +1889,7 @@ export default function App() {
           failedItems: [],
           createdAtMs: Date.now(),
         },
+        ...prev.slice(0, 19),
       ]);
 
       void runBackgroundGooglePhotosJob(params, {
@@ -1625,6 +1917,7 @@ export default function App() {
                     status,
                     summaryMessage: outcome.summaryMessage,
                     failedItems: outcome.failedItems,
+                    processedIds: outcome.processedIds,
                     completedAtMs: Date.now(),
                   }
                 : item
@@ -1632,9 +1925,6 @@ export default function App() {
           );
           if (outcome.processedIds.length > 0) {
             setLastActionSummary(outcome.summaryMessage);
-          }
-          if (!hasErrors) {
-            scheduleAutoDismissTask(taskId);
           }
         })
         .catch((err: unknown) => {
@@ -1658,7 +1948,7 @@ export default function App() {
           );
         });
     },
-    [isEn, scheduleAutoDismissTask]
+    [user?.email, rememberedEmail, isEn]
   );
 
   const handleFinishComplete = useCallback(
@@ -2156,6 +2446,10 @@ export default function App() {
             }}
             initialUpdateCheck={latestUpdateCheck}
             onUpdateCheckChange={setLatestUpdateCheck}
+            backgroundTasks={backgroundTasks}
+            onCancelBackgroundTask={handleCancelBackgroundTask}
+            onRetryBackgroundTask={handleRetryBackgroundTask}
+            onClearCompletedBackgroundTasks={handleClearCompletedBackgroundTasks}
           />
         ) : view === 'select' || view === 'delete' ? (
           <InProgressWorkflowHub
@@ -2214,12 +2508,6 @@ export default function App() {
       )}
 
       <OfflineIndicator />
-
-      <BackgroundTaskTray
-        tasks={backgroundTasks}
-        hasBottomNav={!isStudioFullscreen}
-        onDismissTask={handleDismissBackgroundTask}
-      />
 
       {(accessToken || isLocalFolderActive) && (
         <>

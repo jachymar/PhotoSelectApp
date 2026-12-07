@@ -2005,7 +2005,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                           : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
                       }`}
                     >
-                      {t('Album Selectry', 'Selectra album')}
+                      {t('Existující album', 'Existing album')}
                     </button>
                     <button
                       type="button"

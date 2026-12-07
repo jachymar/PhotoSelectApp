@@ -729,6 +729,22 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const [isZoomed, setIsZoomed] = useState(false);
   const [isMultiTouchPinching, setIsMultiTouchPinching] = useState(false);
   const [showExifPanel, setShowExifPanel] = useState(false);
+  const [isDeleteFinishMenuOpen, setIsDeleteFinishMenuOpen] = useState(false);
+
+  useEffect(() => {
+    setIsDeleteFinishMenuOpen(false);
+  }, [folder.id, isDeleteMode]);
+
+  useEffect(() => {
+    if (!isDeleteFinishMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsDeleteFinishMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDeleteFinishMenuOpen]);
   const [exitingSwipeCard, setExitingSwipeCard] = useState<{
     key: string;
     url?: string;
@@ -7318,63 +7334,20 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             </button>
 
             {isDeleteMode ? (
-              <>
-                <button
-                  type="button"
-                  disabled={reviewedKeptFiles.length === 0}
-                  onClick={() =>
-                    onRequestFinishSelection(
-                      reviewedKeptFiles,
-                      reviewedKeptShotCount,
-                      thumbnailUrlLookup,
-                      {
-                        initialDestinationMode: 'google-photos',
-                        selectionKind: 'kept',
-                      }
-                    )
-                  }
-                  title={
-                    reviewedKeptFiles.length > 0
-                      ? t(
-                          `Exportovat ${formatNumber(reviewedKeptShotCount)} projitých nesmazaných fotek do Google Fotek (vše nalevo od poslední pozice)`,
-                          `Export ${formatNumber(reviewedKeptShotCount)} reviewed kept photos to Google Photos (left of your furthest position)`
-                        )
-                      : t(
-                          'Projděte nejprve alespoň 1 fotku — exportují se jen už projité nesmazané snímky nalevo.',
-                          'Review at least 1 photo first — only reviewed kept shots to the left are exported.'
-                        )
-                  }
-                  aria-label={t(
-                    'Exportovat projité nesmazané fotky do Google Fotek',
-                    'Export reviewed kept photos to Google Photos'
-                  )}
-                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-sky-500/45 bg-sky-500/12 text-sky-200 text-xs font-semibold hover:bg-sky-500/22 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed tabular-nums"
-                >
-                  <CloudUpload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">
-                    {t('Fotky', 'Photos')}
-                  </span>
-                  {reviewedKeptShotCount > 0 && (
-                    <span>({formatNumber(reviewedKeptShotCount)})</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={trashFiles.length === 0}
-                  onClick={() =>
-                    onRequestFinishTrash(
-                      trashFiles,
-                      trashShotsList.length,
-                      thumbnailUrlLookup
-                    )
-                  }
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
-                >
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t('Smazat', 'Delete')}</span>
-                  <span>({formatNumber(trashShotsList.length)})</span>
-                </button>
-              </>
+              <button
+                type="button"
+                disabled={
+                  trashFiles.length === 0 && reviewedKeptFiles.length === 0
+                }
+                onClick={() => setIsDeleteFinishMenuOpen(true)}
+                aria-haspopup="menu"
+                aria-expanded={isDeleteFinishMenuOpen}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-semibold hover:bg-amber-400 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+              >
+                <FolderCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('Dokončit', 'Finish')}</span>
+                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+              </button>
             ) : (
               <button
                 type="button"
@@ -7550,55 +7523,20 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             </button>
 
             {isDeleteMode ? (
-              <>
-                <button
-                  type="button"
-                  disabled={reviewedKeptFiles.length === 0}
-                  onClick={() =>
-                    onRequestFinishSelection(
-                      reviewedKeptFiles,
-                      reviewedKeptShotCount,
-                      thumbnailUrlLookup,
-                      {
-                        initialDestinationMode: 'google-photos',
-                        selectionKind: 'kept',
-                      }
-                    )
-                  }
-                  title={
-                    reviewedKeptFiles.length > 0
-                      ? t(
-                          `Exportovat ${formatNumber(reviewedKeptShotCount)} projitých nesmazaných fotek do Google Fotek (vše nalevo od poslední pozice)`,
-                          `Export ${formatNumber(reviewedKeptShotCount)} reviewed kept photos to Google Photos (left of your furthest position)`
-                        )
-                      : t(
-                          'Projděte nejprve alespoň 1 fotku — exportují se jen už projité nesmazané snímky nalevo.',
-                          'Review at least 1 photo first — only reviewed kept shots to the left are exported.'
-                        )
-                  }
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-500/45 bg-sky-500/12 text-sky-200 text-xs font-semibold hover:bg-sky-500/22 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed tabular-nums"
-                >
-                  <CloudUpload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t('Google Fotky', 'Google Photos')}</span>
-                  <span>({formatNumber(reviewedKeptShotCount)})</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={trashFiles.length === 0}
-                  onClick={() =>
-                    onRequestFinishTrash(
-                      trashFiles,
-                      trashShotsList.length,
-                      thumbnailUrlLookup
-                    )
-                  }
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
-                >
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t('Smazat vybrané', 'Delete selected')}</span>
-                  <span>({formatNumber(trashShotsList.length)})</span>
-                </button>
-              </>
+              <button
+                type="button"
+                disabled={
+                  trashFiles.length === 0 && reviewedKeptFiles.length === 0
+                }
+                onClick={() => setIsDeleteFinishMenuOpen(true)}
+                aria-haspopup="menu"
+                aria-expanded={isDeleteFinishMenuOpen}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-semibold hover:bg-amber-400 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+              >
+                <FolderCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('Dokončit', 'Finish')}</span>
+                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+              </button>
             ) : (
               <button
                 type="button"
@@ -9616,6 +9554,144 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         />
       )}
 
+      {/* Unified Delete-mode Finish Quick Action Menu */}
+      {isDeleteMode && isDeleteFinishMenuOpen && (
+        <div
+          className="fixed inset-0 z-[114] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Dokončit akci', 'Finish action')}
+          onClick={() => setIsDeleteFinishMenuOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-zinc-800 bg-[#141417] shadow-2xl overflow-hidden pb-[max(env(safe-area-inset-bottom,0px),12px)] sm:pb-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+              <div className="w-10 h-1 rounded-full bg-zinc-700" />
+            </div>
+
+            <div className="flex items-center justify-between px-5 pt-3 pb-3 border-b border-zinc-800/80">
+              <div>
+                <h3 className="text-base font-semibold text-white">
+                  {t('Co chcete provést?', 'What would you like to do?')}
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {t(
+                    'Úloha poběží spolehlivě na pozadí — průběh najdete v Menu → Procesy.',
+                    'Tasks run reliably in the background — track progress in Menu → Processes.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDeleteFinishMenuOpen(false)}
+                aria-label={t('Zavřít', 'Close')}
+                className="min-h-[44px] min-w-[44px] -mr-2 inline-flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800/80 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 space-y-2">
+              <button
+                type="button"
+                disabled={trashFiles.length === 0}
+                onClick={() => {
+                  setIsDeleteFinishMenuOpen(false);
+                  onRequestFinishTrash(
+                    trashFiles,
+                    trashShotsList.length,
+                    thumbnailUrlLookup
+                  );
+                }}
+                className="w-full min-h-[68px] flex items-center gap-3.5 px-4 py-3.5 rounded-2xl border border-zinc-800/90 bg-zinc-900/75 hover:bg-rose-500/10 hover:border-rose-500/40 active:scale-[0.99] transition-all text-left cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <div className="w-11 h-11 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-white">
+                      {t('Smazat označené', 'Delete marked')}
+                    </span>
+                    <span className="text-xs font-semibold text-rose-300 tabular-nums shrink-0">
+                      {formatNumber(trashShotsList.length)}{' '}
+                      {plural(
+                        trashShotsList.length,
+                        ['snímek', 'snímky', 'snímků'],
+                        ['shot', 'shots']
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-0.5 leading-snug">
+                    {trashFiles.length > 0
+                      ? t(
+                          `Vybrat RAW / JPG a koš nebo trvalé smazání (${formatNumber(trashFiles.length)} ${plural(trashFiles.length, ['soubor', 'soubory', 'souborů'], ['file', 'files'])})`,
+                          `Choose RAW / JPG and Trash or permanent delete (${formatNumber(trashFiles.length)} ${plural(trashFiles.length, ['soubor', 'soubory', 'souborů'], ['file', 'files'])})`
+                        )
+                      : t(
+                          'Zatím nemáte žádné fotky označené ke smazání.',
+                          'No photos marked for deletion yet.'
+                        )}
+                  </p>
+                </div>
+                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                disabled={reviewedKeptFiles.length === 0}
+                onClick={() => {
+                  setIsDeleteFinishMenuOpen(false);
+                  onRequestFinishSelection(
+                    reviewedKeptFiles,
+                    reviewedKeptShotCount,
+                    thumbnailUrlLookup,
+                    {
+                      initialDestinationMode: 'google-photos',
+                      selectionKind: 'kept',
+                    }
+                  );
+                }}
+                className="w-full min-h-[68px] flex items-center gap-3.5 px-4 py-3.5 rounded-2xl border border-zinc-800/90 bg-zinc-900/75 hover:bg-sky-500/10 hover:border-sky-500/40 active:scale-[0.99] transition-all text-left cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <div className="w-11 h-11 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+                  <CloudUpload className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-white">
+                      {t('Nahrát na Google Fotky', 'Upload to Google Photos')}
+                    </span>
+                    <span className="text-xs font-semibold text-sky-300 tabular-nums shrink-0">
+                      {formatNumber(reviewedKeptShotCount)}{' '}
+                      {plural(
+                        reviewedKeptShotCount,
+                        ['snímek', 'snímky', 'snímků'],
+                        ['shot', 'shots']
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-0.5 leading-snug">
+                    {reviewedKeptFiles.length > 0
+                      ? t(
+                          `Jen projité nesmazané snímky nalevo (${formatNumber(reviewedKeptFiles.length)} ${plural(reviewedKeptFiles.length, ['soubor', 'soubory', 'souborů'], ['file', 'files'])}) · vybrat album`,
+                          `Only reviewed kept shots to the left (${formatNumber(reviewedKeptFiles.length)} ${plural(reviewedKeptFiles.length, ['soubor', 'soubory', 'souborů'], ['file', 'files'])}) · choose album`
+                        )
+                      : t(
+                          'Projděte nejprve alespoň 1 fotku — neprojité napravo se nenahrávají.',
+                          'Review at least 1 photo first — unreviewed shots on the right are excluded.'
+                        )}
+                  </p>
+                </div>
+                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Non-blocking Share / Edit status toast */}
       {photoActionNotice && (
         <div
@@ -9626,7 +9702,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               : 'border-zinc-700 bg-zinc-900/95 text-zinc-100'
           }`}
         >
-          {photoActionBusy && (
+          {photoActionNotice.tone !== 'error' && photoActionBusy && (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
           )}
           <span className="truncate">{photoActionNotice.text}</span>

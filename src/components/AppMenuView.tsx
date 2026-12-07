@@ -64,6 +64,8 @@ import {
 } from '../lib/appSettings';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
+import { BackgroundProcessesSection } from './BackgroundProcessesSection';
+import type { BackgroundTaskItem } from '../lib/backgroundTasks';
 
 interface AppMenuViewProps {
   isAuthenticated: boolean;
@@ -89,6 +91,10 @@ interface AppMenuViewProps {
   ) => void;
   initialUpdateCheck?: UpdateCheckResult | null;
   onUpdateCheckChange?: (result: UpdateCheckResult) => void;
+  backgroundTasks?: BackgroundTaskItem[];
+  onCancelBackgroundTask?: (taskId: string) => void;
+  onRetryBackgroundTask?: (taskId: string) => void;
+  onClearCompletedBackgroundTasks?: () => void;
 }
 
 export const AppMenuView: React.FC<AppMenuViewProps> = ({
@@ -110,6 +116,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onFolderSummaryUpdated,
   initialUpdateCheck = null,
   onUpdateCheckChange,
+  backgroundTasks = [],
+  onCancelBackgroundTask,
+  onRetryBackgroundTask,
+  onClearCompletedBackgroundTasks,
 }) => {
   const { lang, isEn, setLang, t, formatNumber, plural } = useI18n();
   const partialResetOptions = getPartialResetOptions(lang);
@@ -636,7 +646,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         </p>
       </div>
 
-      {/* 0. Language Selector (Čeština / English) */}
+      {/* 0. Background Processes (uploads, deletions, transfers) */}
+      <BackgroundProcessesSection
+        tasks={backgroundTasks}
+        onCancelTask={(id) => onCancelBackgroundTask?.(id)}
+        onRetryTask={(id) => onRetryBackgroundTask?.(id)}
+        onClearCompleted={() => onClearCompletedBackgroundTasks?.()}
+      />
+
+      {/* 1. Language Selector (Čeština / English) */}
       <section
         aria-label={t('Jazyk aplikace', 'App language')}
         className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6"

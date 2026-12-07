@@ -25,6 +25,13 @@ import {
 } from './googlePhotosApi';
 import type { AppLanguage } from './i18n';
 
+import type {
+  NativeBackgroundJobItemSpec,
+  NativeBackgroundJobRecord,
+  NativeBackgroundJobSpec,
+  NativePhotoExifHints,
+} from './localMedia';
+
 export type BackgroundTaskKind =
   | 'delete-trash'
   | 'delete-permanent'
@@ -32,7 +39,15 @@ export type BackgroundTaskKind =
   | 'export-move'
   | 'google-photos';
 
-export type BackgroundTaskStatus = 'running' | 'done' | 'partial' | 'error';
+export type BackgroundTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting-network'
+  | 'retrying'
+  | 'done'
+  | 'partial'
+  | 'error'
+  | 'cancelled';
 
 export interface BackgroundTaskFailedItem {
   id: string;
@@ -43,15 +58,254 @@ export interface BackgroundTaskFailedItem {
 export interface BackgroundTaskItem {
   id: string;
   kind: BackgroundTaskKind;
+  sourceKind?: 'local' | 'drive';
+  folderId?: string;
   title: string;
   subtitle?: string;
   done: number;
   total: number;
+  succeededCount?: number;
+  failedCount?: number;
+  skippedCount?: number;
   status: BackgroundTaskStatus;
+  statusDetail?: string;
   summaryMessage?: string;
   failedItems: BackgroundTaskFailedItem[];
+  processedIds?: string[];
   createdAtMs: number;
   completedAtMs?: number;
+  nativeManaged?: boolean;
+}
+
+export function isBackgroundTaskActive(status: BackgroundTaskStatus): boolean {
+  return (
+    status === 'queued' ||
+    status === 'running' ||
+    status === 'waiting-network' ||
+    status === 'retrying'
+  );
+}
+
+export function mapNativeRecordToBackgroundTask(
+  rec: NativeBackgroundJobRecord
+): BackgroundTaskItem {
+  return {
+    id: rec.id,
+    kind: rec.kind,
+    sourceKind: rec.sourceKind,
+    folderId: rec.folderId,
+    title: rec.title,
+    subtitle: rec.subtitle || undefined,
+    done: typeof rec.done === 'number' ? rec.done : 0,
+    total: typeof rec.total === 'number' ? rec.total : 0,
+    succeededCount: rec.succeededCount,
+    failedCount: rec.failedCount,
+    skippedCount: rec.skippedCount,
+    status: rec.status || 'queued',
+    statusDetail: rec.statusDetail || undefined,
+    summaryMessage: rec.summaryMessage || undefined,
+    failedItems: Array.isArray(rec.failedItems) ? rec.failedItems : [],
+    processedIds: Array.isArray(rec.processedIds) ? rec.processedIds : [],
+    createdAtMs: rec.createdAtMs || Date.now(),
+    completedAtMs: rec.completedAtMs && rec.completedAtMs > 0 ? rec.completedAtMs : undefined,
+    nativeManaged: true,
+  };
+}
+
+function buildExifHintsFromPhoto(
+  file: DrivePhotoFile
+): NativePhotoExifHints | null {
+  const dateTimeOriginal = file.takenAtMs
+    ? new Date(file.takenAtMs).toISOString()
+    : file.modifiedTime;
+  const hints: NativePhotoExifHints = {};
+  if (file.cameraMake) hints.cameraMake = file.cameraMake;
+  if (file.cameraModel) hints.cameraModel = file.cameraModel;
+  if (dateTimeOriginal) hints.dateTimeOriginal = dateTimeOriginal;
+  if (typeof file.isoSpeed === 'number' && file.isoSpeed > 0) {
+    hints.iso = file.isoSpeed;
+  }
+  if (typeof file.aperture === 'number' && file.aperture > 0) {
+    hints.fNumber = file.aperture;
+  }
+  if (typeof file.exposureTime === 'number' && file.exposureTime > 0) {
+    hints.exposureTime = file.exposureTime;
+  }
+  if (typeof file.focalLength === 'number' && file.focalLength > 0) {
+    hints.focalLength = file.focalLength;
+  }
+  return Object.keys(hints).length > 0 ? hints : null;
+}
+
+function mapFileToNativeJobItem(
+  file: DrivePhotoFile,
+  sourceKind: 'local' | 'drive',
+  folderId?: string
+): NativeBackgroundJobItemSpec {
+  return {
+    id: file.id,
+    name: file.name,
+    uri: sourceKind === 'local' ? file.nativeUri || null : null,
+    driveFileId: sourceKind === 'drive' ? file.id : null,
+    sourceParentId: sourceKind === 'drive' ? file.parents?.[0] || folderId || null : null,
+    mimeType: file.mimeType || null,
+    exifHints: buildExifHintsFromPhoto(file),
+  };
+}
+
+export function buildNativeDeleteJobSpec(params: {
+  folder: DriveFolder | null | undefined;
+  files: DrivePhotoFile[];
+  executionMode: 'trash' | 'permanent';
+  accessToken: string | null | undefined;
+  accountEmail: string | null | undefined;
+  lang: AppLanguage;
+}): NativeBackgroundJobSpec | null {
+  const { folder, files, executionMode, accessToken, accountEmail, lang } = params;
+  if (files.length === 0) return null;
+  const rawSource = folder?.sourceKind || files[0]?.sourceKind || 'drive';
+  if (rawSource !== 'android-saf' && rawSource !== 'drive') return null;
+
+  const sourceKind: 'local' | 'drive' = rawSource === 'android-saf' ? 'local' : 'drive';
+  const isPermanent = executionMode === 'permanent';
+  const isEn = lang === 'en';
+  const title = isPermanent
+    ? isEn
+      ? `Delete permanently (${formatCount(files.length, lang)})`
+      : `Trvalé smazání (${formatCount(files.length, lang)})`
+    : isEn
+      ? `Move to Trash (${formatCount(files.length, lang)})`
+      : `Přesun do koše (${formatCount(files.length, lang)})`;
+
+  return {
+    kind: isPermanent ? 'delete-permanent' : 'delete-trash',
+    sourceKind,
+    lang,
+    title,
+    subtitle: folder?.name || undefined,
+    folderId: folder?.id || '',
+    targetFolderId: folder?.id || '',
+    subfolderName: '_Vyrazene',
+    targetDisplayLabel: isPermanent
+      ? isEn
+        ? 'Permanent delete'
+        : 'Trvalé smazání'
+      : sourceKind === 'local'
+        ? '_Vyrazene'
+        : isEn
+          ? 'Google Drive Trash'
+          : 'Koš Google Disku',
+    accountEmail: accountEmail || null,
+    driveAccessToken: sourceKind === 'drive' ? accessToken || null : null,
+    items: files.map((f) => mapFileToNativeJobItem(f, sourceKind, folder?.id)),
+  };
+}
+
+export function buildNativeTransferJobSpec(params: {
+  transfer: BackgroundTransferJobParams;
+  accountEmail: string | null | undefined;
+}): NativeBackgroundJobSpec | null {
+  const { transfer, accountEmail } = params;
+  if (transfer.files.length === 0) return null;
+  if (transfer.destinationMode === 'external' && transfer.externalWebDirHandle) {
+    return null;
+  }
+  const rawSource =
+    transfer.folder?.sourceKind || transfer.files[0]?.sourceKind || 'drive';
+  if (rawSource !== 'android-saf' && rawSource !== 'drive') return null;
+
+  const sourceKind: 'local' | 'drive' = rawSource === 'android-saf' ? 'local' : 'drive';
+  const isMove = transfer.transferMode === 'move';
+  const isEn = transfer.lang === 'en';
+  const targetFolderId =
+    sourceKind === 'local'
+      ? transfer.destinationMode === 'external' && transfer.externalSafFolder
+        ? transfer.externalSafFolder.id
+        : transfer.folder?.id || ''
+      : transfer.folder?.id || '';
+
+  const subfolderName =
+    sourceKind === 'local' &&
+    transfer.destinationMode === 'external' &&
+    !transfer.useSubfolderInExternal
+      ? '.'
+      : transfer.cleanFolderName;
+
+  const title = isMove
+    ? isEn
+      ? `Move to "${transfer.cleanFolderName}"`
+      : `Přesun do „${transfer.cleanFolderName}“`
+    : isEn
+      ? `Copy to "${transfer.cleanFolderName}"`
+      : `Kopie do „${transfer.cleanFolderName}“`;
+
+  const driveBaseParentId =
+    transfer.destinationMode === 'subfolder'
+      ? transfer.folder?.id || ''
+      : (transfer.selectedExternalDriveFolder || transfer.fallbackDriveParent).id;
+
+  return {
+    kind: isMove ? 'export-move' : 'export-copy',
+    sourceKind,
+    lang: transfer.lang,
+    title,
+    subtitle: transfer.targetDisplayLabel,
+    folderId: transfer.folder?.id || '',
+    targetFolderId,
+    subfolderName,
+    targetDisplayLabel: transfer.targetDisplayLabel,
+    skipDuplicates:
+      subfolderName.trim().toLowerCase() === 'liked' ||
+      transfer.existingInTargetNames.size > 0,
+    driveTargetFolderId: transfer.cachedTargetDriveFolderId || '',
+    driveUseSubfolder:
+      transfer.destinationMode === 'subfolder' || transfer.useSubfolderInExternal,
+    driveBaseParentId,
+    driveSubfolderName: transfer.cleanFolderName,
+    accountEmail: accountEmail || null,
+    driveAccessToken: sourceKind === 'drive' ? transfer.accessToken || null : null,
+    skippedCount: transfer.skippedExistingCount || 0,
+    items: transfer.files.map((f) =>
+      mapFileToNativeJobItem(f, sourceKind, transfer.folder?.id)
+    ),
+  };
+}
+
+export function buildNativeGooglePhotosJobSpec(params: {
+  photos: BackgroundGooglePhotosJobParams;
+  accountEmail: string | null | undefined;
+}): NativeBackgroundJobSpec | null {
+  const { photos, accountEmail } = params;
+  if (photos.files.length === 0) return null;
+  const rawSource =
+    photos.folder?.sourceKind || photos.files[0]?.sourceKind || 'drive';
+  if (rawSource !== 'android-saf' && rawSource !== 'drive') return null;
+
+  const sourceKind: 'local' | 'drive' = rawSource === 'android-saf' ? 'local' : 'drive';
+  const isEn = photos.lang === 'en';
+  const title = isEn ? 'Upload to Google Photos' : 'Nahrát do Google Fotek';
+
+  return {
+    kind: 'google-photos',
+    sourceKind,
+    lang: photos.lang,
+    title,
+    subtitle: photos.targetDisplayLabel,
+    folderId: photos.folder?.id || '',
+    targetDisplayLabel: photos.targetDisplayLabel,
+    photosTargetMode: photos.targetMode,
+    newAlbumTitle: photos.newAlbumTitle,
+    existingAlbumId: photos.existingAlbumId,
+    existingAlbumTitle: photos.existingAlbumTitle || '',
+    convertRawToJpg: photos.convertRawToJpg,
+    accountEmail: accountEmail || null,
+    driveAccessToken: sourceKind === 'drive' ? photos.driveAccessToken || null : null,
+    photosAccessToken: photos.photosAccessToken,
+    skippedCount: photos.skippedExistingCount || 0,
+    items: photos.files.map((f) =>
+      mapFileToNativeJobItem(f, sourceKind, photos.folder?.id)
+    ),
+  };
 }
 
 export interface BackgroundTaskCallbacks {
