@@ -149,11 +149,31 @@ public class SelectraNativePlugin extends Plugin {
 
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService thumbExecutor = Executors.newFixedThreadPool(3);
+    private final ExecutorService bgControlExecutor = Executors.newSingleThreadExecutor();
     private GoogleSignInAccount pendingConsentAccount = null;
     private GoogleSignInAccount pendingPhotosConsentAccount = null;
     private String pendingSignInLoginHint = null;
     private boolean pendingSignInUsedWebClient = false;
     private volatile File pendingUpdateApkFile = null;
+
+    private static JSArray toJsArray(JSONArray src) {
+        JSArray out = new JSArray();
+        if (src == null) return out;
+        for (int i = 0; i < src.length(); i++) {
+            Object val = src.opt(i);
+            if (val instanceof JSONObject) {
+                try {
+                    out.put(new JSObject(val.toString()));
+                } catch (Exception ignored) {
+                }
+            } else if (val instanceof JSONArray) {
+                out.put(toJsArray((JSONArray) val));
+            } else if (val != null) {
+                out.put(val);
+            }
+        }
+        return out;
+    }
 
     @Override
     public void load() {
@@ -161,7 +181,7 @@ public class SelectraNativePlugin extends Plugin {
         SelectraBackgroundService.setStateListener((jobsSnapshot, meta) -> {
             try {
                 JSObject payload = new JSObject();
-                payload.put("jobs", JSArray.from(jobsSnapshot.toString()));
+                payload.put("jobs", toJsArray(jobsSnapshot));
                 if (meta != null) {
                     payload.put("meta", new JSObject(meta.toString()));
                 }
@@ -5058,7 +5078,7 @@ public class SelectraNativePlugin extends Plugin {
             call.reject("Chybí definice úlohy na pozadí.");
             return;
         }
-        ioExecutor.execute(() -> {
+        bgControlExecutor.execute(() -> {
             try {
                 JSONObject spec = new JSONObject(jobObj.toString());
                 JSONObject created = SelectraBackgroundService.enqueueJob(getContext(), spec);
@@ -5073,11 +5093,11 @@ public class SelectraNativePlugin extends Plugin {
 
     @PluginMethod
     public void getBackgroundJobs(PluginCall call) {
-        ioExecutor.execute(() -> {
+        bgControlExecutor.execute(() -> {
             try {
                 JSONArray jobs = SelectraBackgroundService.getPublicJobsSnapshot(getContext());
                 JSObject ret = new JSObject();
-                ret.put("jobs", JSArray.from(jobs.toString()));
+                ret.put("jobs", toJsArray(jobs));
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("Nepodařilo se načíst seznam procesů: " + e.getMessage(), e);
@@ -5092,7 +5112,7 @@ public class SelectraNativePlugin extends Plugin {
             call.reject("Chybí ID úlohy.");
             return;
         }
-        ioExecutor.execute(() -> {
+        bgControlExecutor.execute(() -> {
             boolean ok = SelectraBackgroundService.cancelJob(getContext(), jobId.trim());
             JSObject ret = new JSObject();
             ret.put("cancelled", ok);
@@ -5109,7 +5129,7 @@ public class SelectraNativePlugin extends Plugin {
             call.reject("Chybí ID úlohy.");
             return;
         }
-        ioExecutor.execute(() -> {
+        bgControlExecutor.execute(() -> {
             boolean ok = SelectraBackgroundService.retryJob(getContext(), jobId.trim(), driveToken, photosToken);
             JSObject ret = new JSObject();
             ret.put("retried", ok);
@@ -5119,11 +5139,11 @@ public class SelectraNativePlugin extends Plugin {
 
     @PluginMethod
     public void clearCompletedBackgroundJobs(PluginCall call) {
-        ioExecutor.execute(() -> {
+        bgControlExecutor.execute(() -> {
             try {
                 JSONArray remaining = SelectraBackgroundService.clearCompletedJobs(getContext());
                 JSObject ret = new JSObject();
-                ret.put("jobs", JSArray.from(remaining.toString()));
+                ret.put("jobs", toJsArray(remaining));
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("Nepodařilo se vymazat dokončené procesy: " + e.getMessage(), e);

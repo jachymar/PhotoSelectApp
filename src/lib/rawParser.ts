@@ -380,8 +380,8 @@ const mediaCache = new Map<string, MediaCacheEntry>();
 const workerDecodedBitmapPool = new Map<string, ImageBitmap>();
 const retainedMediaFileIds = new Set<string>();
 const mediaEvictionListeners = new Set<(fileId: string, evictedUrl: string) => void>();
-const BASE_MAX_MEDIA_CACHE_SIZE = 22;
-const BASE_WORKER_BITMAP_POOL_SIZE = 8;
+const BASE_MAX_MEDIA_CACHE_SIZE = 12;
+const BASE_WORKER_BITMAP_POOL_SIZE = 5;
 let activeSeriesCacheBudget = 0;
 
 function getEffectiveWorkerBitmapPoolLimit(): number {
@@ -598,6 +598,25 @@ function isUrlStillReferencedInMediaCache(url: string, ignoreKey: string): boole
   return false;
 }
 
+function scheduleRevokeObjectUrl(url: string): void {
+  // Brief delay lets any in-flight swipe exit ghost card finish painting before releasing the blob backing store
+  if (typeof window !== 'undefined') {
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore already-revoked URL
+      }
+    }, 350);
+  } else {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore already-revoked URL
+    }
+  }
+}
+
 function evictMediaCacheKey(evictKey: string): void {
   const oldest = mediaCache.get(evictKey);
   const evictedFileId = extractFileIdFromCacheKey(evictKey);
@@ -619,23 +638,25 @@ function evictMediaCacheKey(evictKey: string): void {
     oldest.media.isObjectUrl &&
     !isUrlStillReferencedInMediaCache(oldest.media.url, evictKey)
   ) {
-    URL.revokeObjectURL(oldest.media.url);
+    scheduleRevokeObjectUrl(oldest.media.url);
   }
 }
 
 /**
- * Aggressively trims non-retained entries from RAM cache and GPU decoded pool,
- * especially when entering open-series mode or stepping forward through large folders.
+ * Aggressively trims non-retained entries from RAM cache and GPU decoded pool
+ * on every photo step so long culling sessions keep RAM/VRAM flat.
  */
 export function trimMediaMemoryCache(keepIds?: Iterable<string>): void {
   if (keepIds) {
     setRetainedMediaFileIds(keepIds);
   }
   const limit = getEffectiveMediaCacheLimit();
-  const targetSize = activeSeriesCacheBudget > 0 ? Math.max(limit, retainedMediaFileIds.size + 2) : limit;
 
-  // First pass: drop any non-retained entries when above a minimal non-retained cushion
-  const maxAllowed = activeSeriesCacheBudget > 0 ? retainedMediaFileIds.size + 2 : targetSize;
+  // Immediately drop passed photos outside the active sliding window (leaving at most 2 non-retained entries as cushion)
+  const maxAllowed =
+    retainedMediaFileIds.size > 0
+      ? Math.min(limit, retainedMediaFileIds.size + 2)
+      : limit;
   if (mediaCache.size > maxAllowed) {
     for (const k of Array.from(mediaCache.keys())) {
       if (mediaCache.size <= maxAllowed) break;
@@ -655,6 +676,7 @@ export function trimMediaMemoryCache(keepIds?: Iterable<string>): void {
   }
   trimDecodedImagePool(retainedUrls);
   trimWorkerBitmapPool();
+  trimFilmstripCache(retainedMediaFileIds);
 }
 
 function setCacheEntry(key: string, value: ResolvedPhotoMedia, pinned = false) {
@@ -719,7 +741,21 @@ interface FilmstripCacheEntry {
 }
 
 const filmstripCache = new Map<string, FilmstripCacheEntry>();
-const MAX_FILMSTRIP_CACHE_SIZE = 450;
+const MAX_FILMSTRIP_CACHE_SIZE = 120;
+
+function trimFilmstripCache(keepIds?: Set<string>): void {
+  const target = 90;
+  if (filmstripCache.size <= target) return;
+  for (const key of Array.from(filmstripCache.keys())) {
+    if (filmstripCache.size <= target) break;
+    if (keepIds && keepIds.has(key)) continue;
+    const entry = filmstripCache.get(key);
+    filmstripCache.delete(key);
+    if (entry?.isObjectUrl) {
+      scheduleRevokeObjectUrl(entry.url);
+    }
+  }
+}
 
 function setFilmstripCacheEntry(key: string, value: FilmstripCacheEntry) {
   if (filmstripCache.has(key)) {
@@ -789,6 +825,10 @@ export function clearMediaCache() {
   for (const fileId of Array.from(workerDecodedBitmapPool.keys())) {
     closeAndDeleteWorkerBitmap(fileId);
   }
+  for (const img of decodedImageLockPool.values()) {
+    releaseDecodedImageElement(img);
+  }
+  decodedImageLockPool.clear();
   clearFilmstripCache();
 }
 
@@ -1227,11 +1267,28 @@ export async function resolveFilmstripThumbnailUrl(
  */
 const decodedImageLockPool = new Map<string, HTMLImageElement>();
 const inFlightImageDecodes = new Map<string, Promise<void>>();
-const BASE_DECODED_IMAGE_POOL_SIZE = 6;
+const BASE_DECODED_IMAGE_POOL_SIZE = 4;
+
+function releaseDecodedImageElement(img: HTMLImageElement | undefined): void {
+  if (!img) return;
+  img.onload = null;
+  img.onerror = null;
+  try {
+    img.src = '';
+  } catch {
+    // Ignore detach error
+  }
+}
+
+function evictDecodedImageUrl(url: string): void {
+  const img = decodedImageLockPool.get(url);
+  decodedImageLockPool.delete(url);
+  releaseDecodedImageElement(img);
+}
 
 function getEffectiveDecodedPoolLimit(): number {
   if (activeSeriesCacheBudget > 0) {
-    return Math.min(28, Math.max(BASE_DECODED_IMAGE_POOL_SIZE, activeSeriesCacheBudget + 2));
+    return Math.min(20, Math.max(BASE_DECODED_IMAGE_POOL_SIZE, activeSeriesCacheBudget + 2));
   }
   return BASE_DECODED_IMAGE_POOL_SIZE;
 }
@@ -1240,8 +1297,8 @@ export function trimDecodedImagePool(keepUrls?: Set<string>): void {
   const limit = getEffectiveDecodedPoolLimit();
   if (keepUrls && keepUrls.size > 0) {
     for (const url of Array.from(decodedImageLockPool.keys())) {
-      if (!keepUrls.has(url) && decodedImageLockPool.size > Math.min(limit, keepUrls.size + 1)) {
-        decodedImageLockPool.delete(url);
+      if (!keepUrls.has(url)) {
+        evictDecodedImageUrl(url);
       }
     }
   }
@@ -1250,7 +1307,7 @@ export function trimDecodedImagePool(keepUrls?: Set<string>): void {
     if (keepUrls && keepUrls.size > 0) {
       for (const url of decodedImageLockPool.keys()) {
         if (!keepUrls.has(url)) {
-          decodedImageLockPool.delete(url);
+          evictDecodedImageUrl(url);
           evicted = true;
           break;
         }
@@ -1259,7 +1316,7 @@ export function trimDecodedImagePool(keepUrls?: Set<string>): void {
     if (!evicted) {
       const oldestKey = decodedImageLockPool.keys().next().value;
       if (!oldestKey) break;
-      decodedImageLockPool.delete(oldestKey);
+      evictDecodedImageUrl(oldestKey);
     }
   }
 }
@@ -1293,6 +1350,8 @@ export function predecodeAndRetainImage(
       if (retainInPool) {
         decodedImageLockPool.set(url, img);
         trimDecodedImagePool();
+      } else {
+        releaseDecodedImageElement(img);
       }
       resolve();
     };
@@ -1302,12 +1361,11 @@ export function predecodeAndRetainImage(
       settled = true;
       window.clearTimeout(timer);
       inFlightImageDecodes.delete(url);
+      releaseDecodedImageElement(img);
       reject(err);
     };
 
     const timer = window.setTimeout(() => {
-      img.onload = null;
-      img.onerror = null;
       finishErr(new Error('Image load timed out'));
     }, timeoutMs);
 

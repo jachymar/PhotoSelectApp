@@ -60,6 +60,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * True native Android Foreground Service (foregroundServiceType="dataSync") that executes
@@ -94,21 +96,27 @@ public class SelectraBackgroundService extends Service {
     private static final String PHOTOS_OAUTH_SCOPE =
         "oauth2:https://www.googleapis.com/auth/photoslibrary.appendonly https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata";
 
+    private static final int MAX_CONCURRENT_JOBS = 1;
     private static final Object STORE_LOCK = new Object();
     private static final Set<String> CANCELLED_JOB_IDS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> RUNNING_JOB_IDS = ConcurrentHashMap.newKeySet();
     private static final ConcurrentHashMap<String, String> RUNTIME_TOKENS = new ConcurrentHashMap<>();
+    private static final AtomicLong TEMP_FILE_SEQ = new AtomicLong(0L);
 
     public interface StateListener {
         void onJobsUpdated(JSONArray jobsSnapshot, @Nullable JSONObject meta);
     }
 
     private static volatile StateListener stateListener = null;
+    private static volatile SelectraBackgroundService activeInstance = null;
 
-    private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor();
-    private final AtomicBoolean isProcessingQueue = new AtomicBoolean(false);
+    private final ExecutorService workerExecutor = Executors.newFixedThreadPool(MAX_CONCURRENT_JOBS);
+    private final AtomicInteger activeWorkerCount = new AtomicInteger(0);
+    private final Object wakeLockSync = new Object();
+    private final AtomicLong lastNotificationUpdateMs = new AtomicLong(0L);
     private volatile boolean serviceDestroyed = false;
+    private volatile int latestStartId = -1;
     private PowerManager.WakeLock wakeLock = null;
-    private long lastNotificationUpdateMs = 0L;
 
     public static void setStateListener(@Nullable StateListener listener) {
         stateListener = listener;
@@ -247,6 +255,11 @@ public class SelectraBackgroundService extends Service {
 
         notifyStateListener(snapshot, null);
         startQueueService(appCtx);
+        SelectraBackgroundService runningSvc = activeInstance;
+        if (runningSvc != null && !runningSvc.serviceDestroyed) {
+            runningSvc.refreshAggregateNotification(null, 0, true);
+            runningSvc.scheduleQueueDrain();
+        }
         return buildPublicJobView(jobSpec);
     }
 
@@ -288,6 +301,10 @@ public class SelectraBackgroundService extends Service {
             snapshot = buildPublicJobsSnapshot(jobs);
         }
         notifyStateListener(snapshot, null);
+        SelectraBackgroundService runningSvc = activeInstance;
+        if (runningSvc != null && !runningSvc.serviceDestroyed) {
+            runningSvc.refreshAggregateNotification(null, 0, true);
+        }
         return found;
     }
 
@@ -353,6 +370,11 @@ public class SelectraBackgroundService extends Service {
             }
             notifyStateListener(snapshot, null);
             startQueueService(appCtx);
+            SelectraBackgroundService runningSvc = activeInstance;
+            if (runningSvc != null && !runningSvc.serviceDestroyed) {
+                runningSvc.refreshAggregateNotification(null, 0, true);
+                runningSvc.scheduleQueueDrain();
+            }
         }
         return requeued;
     }
@@ -399,6 +421,8 @@ public class SelectraBackgroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
+        serviceDestroyed = false;
         ensureNotificationChannels();
     }
 
@@ -410,6 +434,9 @@ public class SelectraBackgroundService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        activeInstance = this;
+        serviceDestroyed = false;
+        latestStartId = startId;
         ensureNotificationChannels();
 
         String action = intent != null ? intent.getAction() : ACTION_START_QUEUE;
@@ -418,9 +445,9 @@ public class SelectraBackgroundService extends Service {
             if (jobId != null && !jobId.isEmpty()) {
                 cancelJob(this, jobId);
             }
-            if (!hasPendingJobs()) {
+            if (!hasPendingJobs() && activeWorkerCount.get() == 0) {
                 stopForegroundCompat();
-                stopSelf();
+                stopSelf(startId);
                 return START_NOT_STICKY;
             }
         } else if (ACTION_RETRY_JOB.equals(action)) {
@@ -430,16 +457,9 @@ public class SelectraBackgroundService extends Service {
             }
         }
 
-        // Immediately enter foreground on Android 8+ so the system never throws ForegroundServiceDidNotStartInTimeException
-        Notification initialNotif = buildOngoingNotification(
-            "Selectra",
-            "Připravuji úlohy na pozadí…",
-            0,
-            0,
-            null,
-            false
-        );
-        startForegroundCompat(initialNotif);
+        // Immediately enter/refresh foreground on Android 8+ with real active job progress
+        Notification activeNotif = buildAggregateOngoingNotification(null, 0);
+        startForegroundCompat(activeNotif);
 
         scheduleQueueDrain();
         return START_STICKY;
@@ -448,6 +468,10 @@ public class SelectraBackgroundService extends Service {
     @Override
     public void onDestroy() {
         serviceDestroyed = true;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        RUNNING_JOB_IDS.clear();
         releaseWakeLock();
         workerExecutor.shutdownNow();
         super.onDestroy();
@@ -481,93 +505,155 @@ public class SelectraBackgroundService extends Service {
     }
 
     private void acquireWakeLock() {
-        try {
-            if (wakeLock == null) {
-                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                if (pm != null) {
-                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Selectra:BackgroundWorker");
-                    wakeLock.setReferenceCounted(false);
+        synchronized (wakeLockSync) {
+            try {
+                if (wakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Selectra:BackgroundWorker");
+                        wakeLock.setReferenceCounted(false);
+                    }
                 }
+                if (wakeLock != null) {
+                    // Acquire/refresh for up to 45 minutes per job
+                    wakeLock.acquire(45L * 60L * 1000L);
+                }
+            } catch (Exception ignored) {
             }
-            if (wakeLock != null && !wakeLock.isHeld()) {
-                // Acquire for up to 45 minutes per job, re-acquired if needed
-                wakeLock.acquire(45L * 60L * 1000L);
-            }
-        } catch (Exception ignored) {
         }
     }
 
     private void releaseWakeLock() {
-        try {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
+        synchronized (wakeLockSync) {
+            try {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
     }
 
     private boolean hasPendingJobs() {
         synchronized (STORE_LOCK) {
-            JSONArray jobs = readJobsLocked(this);
-            for (int i = 0; i < jobs.length(); i++) {
-                JSONObject job = jobs.optJSONObject(i);
-                if (job != null && !isTerminalStatus(job.optString("status", ""))) {
-                    return true;
-                }
-            }
+            return hasPendingJobsLocked(false);
+        }
+    }
+
+    private boolean hasPendingJobsLocked(boolean unclaimedOnly) {
+        JSONArray jobs = readJobsLocked(this);
+        for (int i = 0; i < jobs.length(); i++) {
+            JSONObject job = jobs.optJSONObject(i);
+            if (job == null) continue;
+            String st = job.optString("status", "");
+            String id = job.optString("id", "");
+            if (isTerminalStatus(st) || isJobCancelled(id)) continue;
+            if (unclaimedOnly && RUNNING_JOB_IDS.contains(id)) continue;
+            return true;
         }
         return false;
     }
 
     private void scheduleQueueDrain() {
-        if (!isProcessingQueue.compareAndSet(false, true)) {
-            return;
-        }
-        workerExecutor.execute(() -> {
-            acquireWakeLock();
+        if (serviceDestroyed) return;
+
+        while (!serviceDestroyed && activeWorkerCount.get() < MAX_CONCURRENT_JOBS) {
+            final JSONObject claimedJob = pickAndClaimNextPendingJob();
+            if (claimedJob == null) {
+                break;
+            }
+            final String claimedId = optCleanString(claimedJob, "id", "");
+            activeWorkerCount.incrementAndGet();
             try {
-                while (!serviceDestroyed) {
-                    JSONObject nextJob = pickNextPendingJob();
-                    if (nextJob == null) {
-                        break;
-                    }
-                    // Refresh WakeLock timeout per job
+                workerExecutor.execute(() -> {
                     acquireWakeLock();
                     try {
-                        processJob(nextJob);
-                    } catch (Exception e) {
-                        Log.e(TAG, "Unexpected error processing job: " + e.getMessage(), e);
-                        failJobUnexpectedly(nextJob.optString("id", ""), e.getMessage());
+                        processJob(claimedJob);
+                    } catch (Throwable t) {
+                        Log.e(TAG, "Unexpected error processing job " + claimedId + ": " + t.getMessage(), t);
+                        failJobUnexpectedly(claimedId, t.getMessage());
+                    } finally {
+                        if (!claimedId.isEmpty()) {
+                            RUNNING_JOB_IDS.remove(claimedId);
+                        }
+                        int remaining = activeWorkerCount.decrementAndGet();
+                        if (!serviceDestroyed) {
+                            scheduleQueueDrain();
+                            boolean shouldStop = false;
+                            int stopId = latestStartId;
+                            synchronized (STORE_LOCK) {
+                                if (activeWorkerCount.get() == 0
+                                    && RUNNING_JOB_IDS.isEmpty()
+                                    && !hasPendingJobsLocked(false)) {
+                                    shouldStop = true;
+                                }
+                            }
+                            if (shouldStop) {
+                                releaseWakeLock();
+                                stopForegroundCompat();
+                                if (stopId >= 0) {
+                                    stopSelf(stopId);
+                                } else {
+                                    stopSelf();
+                                }
+                            } else if (remaining > 0 || activeWorkerCount.get() > 0) {
+                                refreshAggregateNotification(null, 0, true);
+                            }
+                        } else if (remaining <= 0) {
+                            releaseWakeLock();
+                        }
                     }
+                });
+            } catch (Exception submitErr) {
+                if (!claimedId.isEmpty()) {
+                    RUNNING_JOB_IDS.remove(claimedId);
                 }
-            } finally {
-                releaseWakeLock();
-                isProcessingQueue.set(false);
-                if (!serviceDestroyed) {
-                    if (hasPendingJobs()) {
-                        scheduleQueueDrain();
-                    } else {
-                        stopForegroundCompat();
-                        stopSelf();
-                    }
+                activeWorkerCount.decrementAndGet();
+                Log.e(TAG, "Failed to submit job " + claimedId + " to executor: " + submitErr.getMessage(), submitErr);
+                break;
+            }
+        }
+
+        // If nothing is running and nothing is queued, cleanly stop the foreground service
+        if (!serviceDestroyed && activeWorkerCount.get() == 0) {
+            boolean shouldStop = false;
+            int stopId = latestStartId;
+            synchronized (STORE_LOCK) {
+                if (activeWorkerCount.get() == 0
+                    && RUNNING_JOB_IDS.isEmpty()
+                    && !hasPendingJobsLocked(false)) {
+                    shouldStop = true;
                 }
             }
-        });
+            if (shouldStop) {
+                releaseWakeLock();
+                stopForegroundCompat();
+                if (stopId >= 0) {
+                    stopSelf(stopId);
+                } else {
+                    stopSelf();
+                }
+            }
+        }
     }
 
     @Nullable
-    private JSONObject pickNextPendingJob() {
+    private JSONObject pickAndClaimNextPendingJob() {
         synchronized (STORE_LOCK) {
             JSONArray jobs = readJobsLocked(this);
             for (int i = 0; i < jobs.length(); i++) {
                 JSONObject job = jobs.optJSONObject(i);
                 if (job == null) continue;
                 String st = job.optString("status", "");
-                if (!isTerminalStatus(st)) {
-                    try {
-                        return new JSONObject(job.toString());
-                    } catch (Exception ignored) {
-                    }
+                String id = job.optString("id", "");
+                if (id.isEmpty() || isTerminalStatus(st)) continue;
+                if (isJobCancelled(id)) continue;
+                if (RUNNING_JOB_IDS.contains(id)) continue;
+                RUNNING_JOB_IDS.add(id);
+                try {
+                    return new JSONObject(job.toString());
+                } catch (Exception ignored) {
+                    RUNNING_JOB_IDS.remove(id);
                 }
             }
         }
@@ -1364,6 +1450,14 @@ public class SelectraBackgroundService extends Service {
                 final String mimeToSend = finalMime;
                 final String[] tokenHolder = new String[1];
 
+                if (!isJobCancelled(jobId)) {
+                    int activeNum = Math.min(items.length(), job.optInt("done", 0) + pendingCommits.size() + 1);
+                    String activeDetail = isEn
+                        ? ("Uploading " + activeNum + " / " + items.length() + " · " + finalName)
+                        : ("Nahrávám " + activeNum + " / " + items.length() + " · " + finalName);
+                    updateJobStatus(job, "running", activeDetail, true, null);
+                }
+
                 String updatedPhotosToken = executeWithNetworkAndRetry(job, isEn, PHOTOS_OAUTH_SCOPE, "photos", accountEmail, photosToken, (tok) -> {
                     tokenHolder[0] = uploadBytesToGooglePhotos(tok, fileToSend, mimeToSend);
                     return null;
@@ -1376,12 +1470,18 @@ public class SelectraBackgroundService extends Service {
 
                 pendingCommits.add(new PendingPhotoCommit(item, tokenHolder[0], finalName));
 
-                // Commit every 10 uploaded items so progress persists safely and survives app/device reboot
-                if (pendingCommits.size() >= 10) {
+                // Commit every 4 uploaded items so progress persists quickly and survives app/device reboot
+                if (pendingCommits.size() >= 4) {
                     photosToken = flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn);
+                    job.put("statusDetail", "");
                     persistAndBroadcastJob(job, null, true);
                 } else {
-                    // Show interim progress while batch is filling
+                    int uploadedSoFar = Math.min(items.length(), job.optInt("done", 0) + pendingCommits.size());
+                    String batchDetail = isEn
+                        ? ("Uploaded " + uploadedSoFar + " / " + items.length() + " (saving batch…)")
+                        : ("Nahráno " + uploadedSoFar + " / " + items.length() + " (ukládám dávku…)");
+                    job.put("statusDetail", batchDetail);
+                    persistAndBroadcastJob(job, null, false);
                     updateInterimProgressNotification(job, pendingCommits.size());
                 }
             } catch (CancelledException ce) {
@@ -1605,7 +1705,7 @@ public class SelectraBackgroundService extends Service {
         File cacheDir = new File(getCacheDir(), "bg_upload_tmp");
         if (!cacheDir.exists()) cacheDir.mkdirs();
         String safeName = fileName.replaceAll("[^A-Za-z0-9._-]", "_");
-        File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + safeName);
+        File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + TEMP_FILE_SEQ.incrementAndGet() + "_" + safeName);
 
         if (SelectraNativePlugin.isFileSchemeUriStatic(uriStr)) {
             File src = SelectraNativePlugin.resolveFileFromUriStatic(uriStr);
@@ -1644,7 +1744,7 @@ public class SelectraBackgroundService extends Service {
         File cacheDir = new File(getCacheDir(), "bg_upload_tmp");
         if (!cacheDir.exists()) cacheDir.mkdirs();
         String safeName = fileName.replaceAll("[^A-Za-z0-9._-]", "_");
-        File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + safeName);
+        File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + TEMP_FILE_SEQ.incrementAndGet() + "_" + safeName);
 
         String currentUrl = "https://www.googleapis.com/drive/v3/files/"
             + URLEncoder.encode(driveFileId.trim(), "UTF-8")
@@ -2255,6 +2355,10 @@ public class SelectraBackgroundService extends Service {
     ) {
         recalculateJobCounts(updatedJob);
         String jobId = updatedJob.optString("id", "");
+        String nextStatus = updatedJob.optString("status", "");
+        if (isJobCancelled(jobId) && !isTerminalStatus(nextStatus)) {
+            return;
+        }
         JSONArray snapshot;
         synchronized (STORE_LOCK) {
             JSONArray jobs = readJobsLocked(this);
@@ -2281,8 +2385,8 @@ public class SelectraBackgroundService extends Service {
             snapshot = buildPublicJobsSnapshot(jobs);
         }
 
-        if (updateNotif && !isTerminalStatus(updatedJob.optString("status", ""))) {
-            maybeUpdateOngoingNotification(updatedJob, true);
+        if (updateNotif && !isTerminalStatus(nextStatus)) {
+            refreshAggregateNotification(updatedJob, 0, true);
         }
 
         JSONObject meta = null;
@@ -2302,42 +2406,162 @@ public class SelectraBackgroundService extends Service {
     }
 
     private void updateInterimProgressNotification(JSONObject job, int uncommittedCount) {
-        long now = System.currentTimeMillis();
-        if (now - lastNotificationUpdateMs < 400L) return;
-        lastNotificationUpdateMs = now;
         recalculateJobCounts(job);
-        int done = Math.min(job.optInt("total", 0), job.optInt("done", 0) + uncommittedCount);
-        int total = job.optInt("total", 0);
-        boolean isEn = "en".equalsIgnoreCase(job.optString("lang", "cs"));
-        String title = job.optString("title", "Selectra");
-        String subtitle = done + " / " + total;
-        String detail = job.optString("statusDetail", "");
-        if (!detail.isEmpty()) subtitle = detail;
-        Notification notif = buildOngoingNotification(title, subtitle, done, total, job.optString("id", ""), isEn);
-        postOngoingNotification(notif);
+        refreshAggregateNotification(job, uncommittedCount, false);
     }
 
     private void maybeUpdateOngoingNotification(JSONObject job, boolean force) {
-        long now = System.currentTimeMillis();
-        if (!force && (now - lastNotificationUpdateMs < 450L)) return;
-        lastNotificationUpdateMs = now;
+        refreshAggregateNotification(job, 0, force);
+    }
 
-        boolean isEn = "en".equalsIgnoreCase(job.optString("lang", "cs"));
-        int done = job.optInt("done", 0);
-        int total = job.optInt("total", 0);
-        String title = job.optString("title", "Selectra");
-        String detail = job.optString("statusDetail", "");
-        String target = job.optString("subtitle", "");
-        String text;
-        if (!detail.isEmpty()) {
-            text = done + " / " + total + " · " + detail;
-        } else if (!target.isEmpty()) {
-            text = done + " / " + total + " · " + target;
-        } else {
-            text = done + " / " + total;
-        }
-        Notification notif = buildOngoingNotification(title, text, done, total, job.optString("id", ""), isEn);
+    private void refreshAggregateNotification(@Nullable JSONObject focusJob, int focusUncommitted, boolean force) {
+        long now = System.currentTimeMillis();
+        long prev = lastNotificationUpdateMs.get();
+        if (!force && (now - prev < 400L)) return;
+        lastNotificationUpdateMs.set(now);
+        Notification notif = buildAggregateOngoingNotification(focusJob, focusUncommitted);
         postOngoingNotification(notif);
+    }
+
+    private Notification buildAggregateOngoingNotification(@Nullable JSONObject focusJob, int focusUncommitted) {
+        List<JSONObject> activeJobs = new ArrayList<>();
+        String focusId = focusJob != null ? focusJob.optString("id", "") : "";
+        synchronized (STORE_LOCK) {
+            JSONArray jobs = readJobsLocked(this);
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject j = jobs.optJSONObject(i);
+                if (j == null) continue;
+                String st = j.optString("status", "");
+                String jid = j.optString("id", "");
+                if (!isTerminalStatus(st) && !isJobCancelled(jid)) {
+                    if (focusJob != null && !focusId.isEmpty() && focusId.equals(jid)) {
+                        activeJobs.add(focusJob);
+                    } else {
+                        activeJobs.add(j);
+                    }
+                }
+            }
+        }
+        if (activeJobs.isEmpty() && focusJob != null && !isTerminalStatus(focusJob.optString("status", ""))) {
+            activeJobs.add(focusJob);
+        }
+
+        if (activeJobs.isEmpty()) {
+            return buildOngoingNotification(
+                "Selectra",
+                "Připravuji úlohy na pozadí…",
+                0,
+                0,
+                null,
+                false,
+                null,
+                null
+            );
+        }
+
+        // Put currently running/retrying/waiting-network job first, followed by queued jobs in FIFO order
+        JSONObject primary = null;
+        List<JSONObject> queuedList = new ArrayList<>();
+        for (JSONObject j : activeJobs) {
+            String st = j.optString("status", "queued");
+            if (primary == null && !"queued".equals(st)) {
+                primary = j;
+            } else {
+                queuedList.add(j);
+            }
+        }
+        if (primary == null) {
+            primary = activeJobs.get(0);
+            queuedList = activeJobs.size() > 1 ? activeJobs.subList(1, activeJobs.size()) : new ArrayList<>();
+        }
+
+        boolean isEn = "en".equalsIgnoreCase(primary.optString("lang", "cs"));
+        int extra = (focusJob != null && primary.optString("id", "").equals(focusId)) ? focusUncommitted : 0;
+        int total = primary.optInt("total", 0);
+        int done = Math.min(total, primary.optInt("done", 0) + extra);
+        String primaryTitle = primary.optString("title", "Selectra");
+        String detail = primary.optString("statusDetail", "");
+        String target = primary.optString("subtitle", "");
+        String primaryProgressLine;
+        if (!detail.isEmpty()) {
+            primaryProgressLine = detail;
+        } else if (!target.isEmpty()) {
+            primaryProgressLine = done + " / " + total + " · " + target;
+        } else {
+            primaryProgressLine = done + " / " + total;
+        }
+
+        if (queuedList.isEmpty()) {
+            return buildOngoingNotification(
+                primaryTitle,
+                primaryProgressLine,
+                done,
+                total,
+                primary.optString("id", ""),
+                isEn,
+                null,
+                null
+            );
+        }
+
+        int queuedCount = queuedList.size();
+        String titleWithQueue = isEn
+            ? (primaryTitle + " · +" + queuedCount + " queued")
+            : (primaryTitle + " · +" + queuedCount + " ve frontě");
+
+        JSONObject nextQueued = queuedList.get(0);
+        String nextTitle = nextQueued.optString("title", "Selectra");
+        int nextTotal = nextQueued.optInt("total", 0);
+        String nextLabel = nextTotal > 0 ? (nextTitle + " (" + nextTotal + ")") : nextTitle;
+        String compactText = isEn
+            ? (done + "/" + total + " · Next: " + nextLabel)
+            : (done + "/" + total + " · Další: " + nextLabel);
+
+        List<String> inboxLines = new ArrayList<>();
+        inboxLines.add(
+            (isEn ? "Running: " : "Probíhá: ")
+                + primaryTitle + " (" + done + "/" + total + ")"
+        );
+        int maxLines = Math.min(queuedList.size(), 4);
+        for (int i = 0; i < maxLines; i++) {
+            JSONObject q = queuedList.get(i);
+            String qTitle = q.optString("title", "Selectra");
+            int qTotal = q.optInt("total", 0);
+            String qSub = q.optString("subtitle", "");
+            StringBuilder line = new StringBuilder();
+            line.append(isEn ? ("Queue #" + (i + 1) + ": ") : ((i + 1) + ". ve frontě: "));
+            line.append(qTitle);
+            if (qTotal > 0) {
+                line.append(" (").append(qTotal).append(" ").append(formatFileNoun(qTotal, isEn)).append(")");
+            }
+            if (!qSub.isEmpty()) {
+                line.append(" · ").append(qSub);
+            }
+            inboxLines.add(line.toString());
+        }
+        if (queuedList.size() > maxLines) {
+            int more = queuedList.size() - maxLines;
+            inboxLines.add(isEn ? ("… and " + more + " more in queue") : ("… a další " + more + " ve frontě"));
+        }
+
+        String summaryText = isEn
+            ? (queuedCount + (queuedCount == 1 ? " task waiting in queue" : " tasks waiting in queue"))
+            : (queuedCount == 1
+                ? "Ve frontě čeká 1 další proces"
+                : (queuedCount >= 2 && queuedCount <= 4
+                    ? ("Ve frontě čekají " + queuedCount + " další procesy")
+                    : ("Ve frontě čeká " + queuedCount + " dalších procesů")));
+
+        return buildOngoingNotification(
+            titleWithQueue,
+            compactText,
+            done,
+            total,
+            primary.optString("id", ""),
+            isEn,
+            inboxLines,
+            summaryText
+        );
     }
 
     private void postOngoingNotification(Notification notification) {
@@ -2356,7 +2580,9 @@ public class SelectraBackgroundService extends Service {
         int done,
         int total,
         @Nullable String jobId,
-        boolean isEn
+        boolean isEn,
+        @Nullable List<String> inboxLines,
+        @Nullable String inboxSummary
     ) {
         int immutableFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0;
 
@@ -2381,6 +2607,18 @@ public class SelectraBackgroundService extends Service {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setContentIntent(openPi);
+
+        if (inboxLines != null && !inboxLines.isEmpty()) {
+            NotificationCompat.InboxStyle inbox = new NotificationCompat.InboxStyle();
+            inbox.setBigContentTitle(title);
+            for (String line : inboxLines) {
+                inbox.addLine(line);
+            }
+            if (inboxSummary != null && !inboxSummary.isEmpty()) {
+                inbox.setSummaryText(inboxSummary);
+            }
+            builder.setStyle(inbox);
+        }
 
         if (total > 0) {
             builder.setProgress(total, Math.min(done, total), false);

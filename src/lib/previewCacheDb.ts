@@ -208,7 +208,7 @@ export function deserializeVisualFingerprint(
   };
 }
 
-const MAX_MEMORY_MICRO_URLS = 2500;
+const MAX_MEMORY_MICRO_URLS = 800;
 
 export function getCachedMicroThumbMemoryUrl(fileId: string): string | null {
   const existing = memoryMicroUrls.get(fileId);

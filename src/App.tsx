@@ -222,12 +222,18 @@ export default function App() {
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskItem[]>(
     []
   );
+  const backgroundTasksRef = useRef<BackgroundTaskItem[]>(backgroundTasks);
+  backgroundTasksRef.current = backgroundTasks;
+  const notificationPermissionRequestedRef = useRef(false);
+
   // Instant tap-outside-to-dismiss confirmation screen when a background job starts
   const [bgStartedNotice, setBgStartedNotice] = useState<{
     kind: BackgroundTaskKind;
     title: string;
     subtitle?: string;
     count: number;
+    queued?: boolean;
+    queuePosition?: number;
   } | null>(null);
 
   // Finish Trash modal state (Mazání)
@@ -1474,25 +1480,8 @@ export default function App() {
     []
   );
 
-  // Sync persisted native Android background tasks, live updates, movedOutIds, and notification deep-links
-  useEffect(() => {
-    let cancelled = false;
-    let unsubscribeNative: (() => void) | null = null;
-
-    const openProcessesSection = () => {
-      setView('menu');
-      window.setTimeout(() => {
-        const el = document.getElementById('menu-processes-section');
-        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 120);
-    };
-
-    const handleOpenProcessesEvent = () => {
-      openProcessesSection();
-    };
-    window.addEventListener('selectraOpenProcesses', handleOpenProcessesEvent);
-
-    const syncProcessedForActiveFolder = (
+  const syncProcessedForActiveFolder = useCallback(
+    (
       tasks: BackgroundTaskItem[],
       meta?: {
         kind?: string;
@@ -1531,23 +1520,70 @@ export default function App() {
       if (idsToRemove.length > 0) {
         appendMovedOutIds(idsToRemove);
       }
+    },
+    [appendMovedOutIds]
+  );
+
+  const refreshNativeBackgroundJobs = useCallback(async () => {
+    const native = window.FrameCullNative;
+    if (!native?.getBackgroundJobs) return;
+    try {
+      const records = await native.getBackgroundJobs();
+      if (!Array.isArray(records)) return;
+      const mapped = records.map(mapNativeRecordToBackgroundTask);
+      mergeNativeAndLocalTasks(mapped);
+      syncProcessedForActiveFolder(mapped);
+    } catch {
+      // Ignore transient bridge errors; keep existing tasks intact
+    }
+  }, [mergeNativeAndLocalTasks, syncProcessedForActiveFolder]);
+
+  const requestNotificationPermissionNonBlocking = useCallback(() => {
+    if (notificationPermissionRequestedRef.current) return;
+    const native = window.FrameCullNative;
+    if (!native?.ensureNotificationPermission) return;
+    notificationPermissionRequestedRef.current = true;
+    void native.ensureNotificationPermission().catch(() => {
+      notificationPermissionRequestedRef.current = false;
+    });
+  }, []);
+
+  // Sync persisted native Android background tasks, live updates, movedOutIds, and notification deep-links
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribeNative: (() => void) | null = null;
+
+    const openProcessesSection = () => {
+      setView('menu');
+      void refreshNativeBackgroundJobs();
+      window.setTimeout(() => {
+        const el = document.getElementById('menu-processes-section');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
     };
 
-    const native = window.FrameCullNative;
-    if (native?.getBackgroundJobs) {
-      void native.getBackgroundJobs().then((records) => {
-        if (cancelled) return;
-        const mapped = records.map(mapNativeRecordToBackgroundTask);
-        mergeNativeAndLocalTasks(mapped);
-        syncProcessedForActiveFolder(mapped);
-      });
-    }
+    const handleOpenProcessesEvent = () => {
+      openProcessesSection();
+    };
+    window.addEventListener('selectraOpenProcesses', handleOpenProcessesEvent);
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshNativeBackgroundJobs();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    void refreshNativeBackgroundJobs();
+
+    const native = window.FrameCullNative;
     if (native?.onBackgroundJobsUpdated) {
       void native
         .onBackgroundJobsUpdated((event) => {
           if (cancelled) return;
-          const mapped = (event.jobs || []).map(mapNativeRecordToBackgroundTask);
+          if (!Array.isArray(event?.jobs)) return;
+          const mapped = event.jobs.map(mapNativeRecordToBackgroundTask);
           mergeNativeAndLocalTasks(mapped);
           syncProcessedForActiveFolder(mapped, event.meta);
         })
@@ -1574,11 +1610,24 @@ export default function App() {
         'selectraOpenProcesses',
         handleOpenProcessesEvent
       );
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
       if (unsubscribeNative) {
         unsubscribeNative();
       }
     };
-  }, [appendMovedOutIds, mergeNativeAndLocalTasks]);
+  }, [
+    mergeNativeAndLocalTasks,
+    syncProcessedForActiveFolder,
+    refreshNativeBackgroundJobs,
+  ]);
+
+  // Always re-sync native background processes when user opens Menu → Procesy
+  useEffect(() => {
+    if (view === 'menu') {
+      void refreshNativeBackgroundJobs();
+    }
+  }, [view, refreshNativeBackgroundJobs]);
 
   // Also sync any deletions/moves completed while the app was closed when switching folders
   useEffect(() => {
@@ -1673,10 +1722,25 @@ export default function App() {
 
       const startedKind: BackgroundTaskKind =
         executionMode === 'permanent' ? 'delete-permanent' : 'delete-trash';
+      const activeNow = backgroundTasksRef.current.filter((item) =>
+        isBackgroundTaskActive(item.status)
+      );
+      const isQueuedBehindActive = activeNow.length > 0;
+      const queuePosition = isQueuedBehindActive
+        ? activeNow.filter((item) => item.status === 'queued').length + 1
+        : 0;
+
       setBgStartedNotice({
         kind: startedKind,
-        title:
-          executionMode === 'permanent'
+        title: isQueuedBehindActive
+          ? executionMode === 'permanent'
+            ? isEn
+              ? 'Permanent deletion queued'
+              : 'Trvalé mazání přidáno do fronty'
+            : isEn
+              ? 'Move to Trash queued'
+              : 'Přesun do koše přidán do fronty'
+          : executionMode === 'permanent'
             ? isEn
               ? 'Permanent deletion started'
               : 'Trvalé mazání začalo'
@@ -1685,20 +1749,50 @@ export default function App() {
               : 'Přesun do koše začal',
         subtitle: activeFolder?.name,
         count: files.length,
+        queued: isQueuedBehindActive,
+        queuePosition,
       });
 
       if (native?.enqueueBackgroundJob && nativeSpec) {
+        const optimisticId = `opt-del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setBackgroundTasks((prev) => [
+          {
+            id: optimisticId,
+            kind: startedKind,
+            sourceKind: nativeSpec.sourceKind,
+            folderId: activeFolder?.id,
+            title: nativeSpec.title,
+            subtitle: nativeSpec.subtitle,
+            done: 0,
+            total: files.length,
+            status: 'queued',
+            statusDetail: isQueuedBehindActive
+              ? isEn
+                ? 'Queued behind active task…'
+                : 'Čeká ve frontě na dokončení aktuálního procesu…'
+              : isEn
+                ? 'Starting…'
+                : 'Spouštím…',
+            failedItems: [],
+            createdAtMs: Date.now(),
+            nativeManaged: true,
+          },
+          ...prev,
+        ]);
+
+        requestNotificationPermissionNonBlocking();
+
         void (async () => {
           try {
-            if (native.ensureNotificationPermission) {
-              await native.ensureNotificationPermission();
-            }
             const created = await native.enqueueBackgroundJob!(nativeSpec);
             const mapped = mapNativeRecordToBackgroundTask(created);
-            setBackgroundTasks((prev) => [
-              mapped,
-              ...prev.filter((item) => item.id !== mapped.id),
-            ]);
+            setBackgroundTasks((prev) => {
+              const withoutOpt = prev.filter((item) => item.id !== optimisticId);
+              if (withoutOpt.some((item) => item.id === mapped.id)) {
+                return withoutOpt;
+              }
+              return [mapped, ...withoutOpt];
+            });
           } catch (err: unknown) {
             const msg =
               err instanceof Error
@@ -1706,6 +1800,9 @@ export default function App() {
                 : isEn
                   ? 'Background delete failed to start.'
                   : 'Nepodařilo se spustit mazání na pozadí.';
+            setBackgroundTasks((prev) =>
+              prev.filter((item) => item.id !== optimisticId)
+            );
             setBgStartedNotice(null);
             setLastActionSummary(msg);
           }
@@ -1819,6 +1916,7 @@ export default function App() {
       formatNumber,
       appendMovedOutIds,
       handleAuthExpired,
+      requestNotificationPermissionNonBlocking,
     ]
   );
 
@@ -1832,10 +1930,27 @@ export default function App() {
         accountEmail: user?.email || rememberedEmail,
       });
 
+      const startedKind: BackgroundTaskKind =
+        params.transferMode === 'move' ? 'export-move' : 'export-copy';
+      const activeNow = backgroundTasksRef.current.filter((item) =>
+        isBackgroundTaskActive(item.status)
+      );
+      const isQueuedBehindActive = activeNow.length > 0;
+      const queuePosition = isQueuedBehindActive
+        ? activeNow.filter((item) => item.status === 'queued').length + 1
+        : 0;
+
       setBgStartedNotice({
-        kind: params.transferMode === 'move' ? 'export-move' : 'export-copy',
-        title:
-          params.transferMode === 'move'
+        kind: startedKind,
+        title: isQueuedBehindActive
+          ? params.transferMode === 'move'
+            ? isEn
+              ? 'Move queued'
+              : 'Přesun přidán do fronty'
+            : isEn
+              ? 'Copy queued'
+              : 'Kopírování přidáno do fronty'
+          : params.transferMode === 'move'
             ? isEn
               ? 'Moving photos started'
               : 'Přesun fotek začal'
@@ -1844,20 +1959,50 @@ export default function App() {
               : 'Kopírování fotek začalo',
         subtitle: params.targetDisplayLabel,
         count: params.files.length,
+        queued: isQueuedBehindActive,
+        queuePosition,
       });
 
       if (native?.enqueueBackgroundJob && nativeSpec) {
+        const optimisticId = `opt-exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setBackgroundTasks((prev) => [
+          {
+            id: optimisticId,
+            kind: startedKind,
+            sourceKind: nativeSpec.sourceKind,
+            folderId: params.folder?.id,
+            title: nativeSpec.title,
+            subtitle: nativeSpec.subtitle,
+            done: 0,
+            total: params.files.length,
+            status: 'queued',
+            statusDetail: isQueuedBehindActive
+              ? isEn
+                ? 'Queued behind active task…'
+                : 'Čeká ve frontě na dokončení aktuálního procesu…'
+              : isEn
+                ? 'Starting…'
+                : 'Spouštím…',
+            failedItems: [],
+            createdAtMs: Date.now(),
+            nativeManaged: true,
+          },
+          ...prev,
+        ]);
+
+        requestNotificationPermissionNonBlocking();
+
         void (async () => {
           try {
-            if (native.ensureNotificationPermission) {
-              await native.ensureNotificationPermission();
-            }
             const created = await native.enqueueBackgroundJob!(nativeSpec);
             const mapped = mapNativeRecordToBackgroundTask(created);
-            setBackgroundTasks((prev) => [
-              mapped,
-              ...prev.filter((item) => item.id !== mapped.id),
-            ]);
+            setBackgroundTasks((prev) => {
+              const withoutOpt = prev.filter((item) => item.id !== optimisticId);
+              if (withoutOpt.some((item) => item.id === mapped.id)) {
+                return withoutOpt;
+              }
+              return [mapped, ...withoutOpt];
+            });
           } catch (err: unknown) {
             const msg =
               err instanceof Error
@@ -1865,6 +2010,9 @@ export default function App() {
                 : isEn
                   ? 'Background transfer failed to start.'
                   : 'Nepodařilo se spustit přenos na pozadí.';
+            setBackgroundTasks((prev) =>
+              prev.filter((item) => item.id !== optimisticId)
+            );
             setBgStartedNotice(null);
             setLastActionSummary(msg);
           }
@@ -1958,7 +2106,14 @@ export default function App() {
           );
         });
     },
-    [user?.email, rememberedEmail, isEn, appendMovedOutIds, handleAuthExpired]
+    [
+      user?.email,
+      rememberedEmail,
+      isEn,
+      appendMovedOutIds,
+      handleAuthExpired,
+      requestNotificationPermissionNonBlocking,
+    ]
   );
 
   const handleStartBackgroundGooglePhotos = useCallback(
@@ -1973,27 +2128,69 @@ export default function App() {
         accountEmail: photosAccountEmail,
       });
 
+      const activeNow = backgroundTasksRef.current.filter((item) =>
+        isBackgroundTaskActive(item.status)
+      );
+      const isQueuedBehindActive = activeNow.length > 0;
+      const queuePosition = isQueuedBehindActive
+        ? activeNow.filter((item) => item.status === 'queued').length + 1
+        : 0;
+
       setBgStartedNotice({
         kind: 'google-photos',
-        title: isEn
-          ? 'Google Photos upload started'
-          : 'Nahrávání na Google Fotky začalo',
+        title: isQueuedBehindActive
+          ? isEn
+            ? 'Google Photos upload queued'
+            : 'Nahrávání do Google Fotek ve frontě'
+          : isEn
+            ? 'Google Photos upload started'
+            : 'Nahrávání na Google Fotky začalo',
         subtitle: params.targetDisplayLabel,
         count: params.files.length,
+        queued: isQueuedBehindActive,
+        queuePosition,
       });
 
       if (native?.enqueueBackgroundJob && nativeSpec) {
+        const optimisticId = `opt-gp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setBackgroundTasks((prev) => [
+          {
+            id: optimisticId,
+            kind: 'google-photos',
+            sourceKind: nativeSpec.sourceKind,
+            folderId: params.folder?.id,
+            title: nativeSpec.title,
+            subtitle: nativeSpec.subtitle,
+            done: 0,
+            total: params.files.length,
+            status: 'queued',
+            statusDetail: isQueuedBehindActive
+              ? isEn
+                ? 'Queued behind active task…'
+                : 'Čeká ve frontě na dokončení aktuálního procesu…'
+              : isEn
+                ? 'Starting…'
+                : 'Spouštím…',
+            failedItems: [],
+            createdAtMs: Date.now(),
+            nativeManaged: true,
+          },
+          ...prev,
+        ]);
+
+        requestNotificationPermissionNonBlocking();
+
         void (async () => {
           try {
-            if (native.ensureNotificationPermission) {
-              await native.ensureNotificationPermission();
-            }
             const created = await native.enqueueBackgroundJob!(nativeSpec);
             const mapped = mapNativeRecordToBackgroundTask(created);
-            setBackgroundTasks((prev) => [
-              mapped,
-              ...prev.filter((item) => item.id !== mapped.id),
-            ]);
+            setBackgroundTasks((prev) => {
+              const withoutOpt = prev.filter((item) => item.id !== optimisticId);
+              if (withoutOpt.some((item) => item.id === mapped.id)) {
+                return withoutOpt;
+              }
+              return [mapped, ...withoutOpt];
+            });
           } catch (err: unknown) {
             const msg =
               err instanceof Error
@@ -2001,6 +2198,9 @@ export default function App() {
                 : isEn
                   ? 'Google Photos upload failed to start.'
                   : 'Nepodařilo se spustit nahrávání do Google Fotek.';
+            setBackgroundTasks((prev) =>
+              prev.filter((item) => item.id !== optimisticId)
+            );
             setBgStartedNotice(null);
             setLastActionSummary(msg);
           }
@@ -2085,7 +2285,7 @@ export default function App() {
           );
         });
     },
-    [user?.email, rememberedEmail, isEn]
+    [user?.email, rememberedEmail, isEn, requestNotificationPermissionNonBlocking]
   );
 
   const handleFinishComplete = useCallback(
@@ -2232,11 +2432,13 @@ export default function App() {
       trashFiles: DrivePhotoFile[],
       tShotCount: number
     ) => {
-      setPickedFilesQueue(files);
-      setPickedShotCount(shotCount);
-      setPickedThumbs(thumbnails);
-      setTrashFilesQueue(trashFiles);
-      setTrashShotCount(tShotCount);
+      startTransition(() => {
+        setPickedFilesQueue(files);
+        setPickedShotCount(shotCount);
+        setPickedThumbs(thumbnails);
+        setTrashFilesQueue(trashFiles);
+        setTrashShotCount(tShotCount);
+      });
     },
     []
   );
@@ -2247,11 +2449,13 @@ export default function App() {
       shardMap: ShardEntriesMap,
       resumeTarget?: FolderResumeTarget
     ) => {
-      setActiveFolderDecisions(entries);
-      setActiveFolderShardMap(shardMap);
-      if (resumeTarget) {
-        setActiveFolderResumeTarget(resumeTarget);
-      }
+      startTransition(() => {
+        setActiveFolderDecisions(entries);
+        setActiveFolderShardMap(shardMap);
+        if (resumeTarget) {
+          setActiveFolderResumeTarget(resumeTarget);
+        }
+      });
     },
     []
   );
@@ -2741,10 +2945,15 @@ export default function App() {
             <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-300">
               <Bell className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span>
-                {t(
-                  'Běží na pozadí, takže můžete dál vybírat fotky nebo aplikaci zavřít. Průběh uvidíte v notifikaci telefonu a v Menu → Procesy.',
-                  'Running in the background so you can keep culling or close the app. Track progress in the Android notification and Menu → Processes.'
-                )}
+                {bgStartedNotice.queued
+                  ? t(
+                      `Spustí se automaticky po dokončení probíhajícího procesu (${bgStartedNotice.queuePosition ?? 1}. ve frontě). Pořadí a průběh uvidíte v notifikaci i v Menu → Procesy.`,
+                      `Starts automatically after the current task finishes (#${bgStartedNotice.queuePosition ?? 1} in queue). Track progress and queue order in the notification and Menu → Processes.`
+                    )
+                  : t(
+                      'Běží na pozadí, takže můžete dál vybírat fotky nebo aplikaci zavřít. Průběh uvidíte v notifikaci a v Menu → Procesy.',
+                      'Running in the background so you can keep culling or close the app. Track progress in the Android notification and Menu → Processes.'
+                    )}
               </span>
             </div>
 

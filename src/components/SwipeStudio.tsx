@@ -100,6 +100,7 @@ import {
   updatePhotosCulledStateIncremental,
 } from '../lib/previewCacheDb';
 import {
+  beginActiveGesture,
   beginForegroundPhotoLoad,
   isSystemBusyForBackground,
   isTouchGestureActive,
@@ -888,15 +889,39 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const desiredEntriesRef = useRef(desiredEntries);
   desiredEntriesRef.current = desiredEntries;
 
+  const onPersistedStateChangeRef = useRef(onPersistedStateChange);
+  onPersistedStateChangeRef.current = onPersistedStateChange;
+  const persistedNotifyDirtyRef = useRef(false);
+
   useEffect(() => {
     if (!ratingsHydrated || !onPersistedStateChange) return;
-    const cursor = currentResumeCursorRef.current;
-    onPersistedStateChange(
-      desiredEntries,
-      shardMapRef.current,
-      cursor ? { ...cursor, updatedAtMs: Date.now() } : undefined
-    );
+    persistedNotifyDirtyRef.current = true;
+    const timer = window.setTimeout(() => {
+      persistedNotifyDirtyRef.current = false;
+      const cursor = currentResumeCursorRef.current;
+      onPersistedStateChange(
+        desiredEntriesRef.current,
+        shardMapRef.current,
+        cursor ? { ...cursor, updatedAtMs: Date.now() } : undefined
+      );
+    }, 650);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [desiredEntries, ratingsHydrated, onPersistedStateChange]);
+
+  useEffect(() => {
+    return () => {
+      if (!persistedNotifyDirtyRef.current) return;
+      persistedNotifyDirtyRef.current = false;
+      const cursor = currentResumeCursorRef.current;
+      onPersistedStateChangeRef.current?.(
+        desiredEntriesRef.current,
+        shardMapRef.current,
+        cursor ? { ...cursor, updatedAtMs: Date.now() } : undefined
+      );
+    };
+  }, []);
 
   const flushPersistence = useCallback(async () => {
     if (!ratingsHydrated) return;
@@ -2287,37 +2312,22 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     culledFileIds,
   ]);
 
-  // Prioritize missing EXIF timestamps forward-first from the currently displayed photo (with 4-left cushion)
+  // Collect primary files missing EXIF timestamps once per folder/photo list update
+  // (the background EXIF enricher dynamically orders batches around displayedShotRef.current).
   const missingExifPhotos = useMemo(() => {
     const stemHasTime = new Set<string>();
     for (const p of activePhotos) {
       if (p.takenAtMs !== null) stemHasTime.add(p.stem);
     }
-    const missingEntries: { file: DrivePhotoFile; dist: number }[] = [];
-    const centerIdx = displayedShot
-      ? Math.max(
-          0,
-          allOrderedShots.findIndex((s) => s.id === displayedShot.id)
-        )
-      : 0;
+    const missing: DrivePhotoFile[] = [];
     for (let i = 0; i < allOrderedShots.length; i++) {
       const s = allOrderedShots[i];
       if (s.takenAtMs === null && !stemHasTime.has(s.stem)) {
-        const dist =
-          i >= centerIdx
-            ? i - centerIdx
-            : centerIdx - i <= 4
-              ? 50 + (centerIdx - i)
-              : 100000 + (centerIdx - i);
-        missingEntries.push({
-          file: s.primary,
-          dist,
-        });
+        missing.push(s.primary);
       }
     }
-    missingEntries.sort((a, b) => a.dist - b.dist);
-    return missingEntries.map((e) => e.file);
-  }, [activePhotos, allOrderedShots, displayedShot]);
+    return missing;
+  }, [activePhotos, allOrderedShots]);
 
   const thumbnailUrlLookup = useMemo(() => {
     const map: Record<string, string> = {};
@@ -2333,16 +2343,44 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const thumbnailUrlLookupRef = useRef(thumbnailUrlLookup);
   thumbnailUrlLookupRef.current = thumbnailUrlLookup;
 
+  const latestSelectionPayloadRef = useRef<{
+    pickedFiles: DrivePhotoFile[];
+    pickedCount: number;
+    trashFiles: DrivePhotoFile[];
+    trashCount: number;
+  }>({
+    pickedFiles,
+    pickedCount: pickedShotsList.length,
+    trashFiles,
+    trashCount: trashShotsList.length,
+  });
+  latestSelectionPayloadRef.current = {
+    pickedFiles,
+    pickedCount: pickedShotsList.length,
+    trashFiles,
+    trashCount: trashShotsList.length,
+  };
+  const onSelectionUpdateRef = useRef(onSelectionUpdate);
+  onSelectionUpdateRef.current = onSelectionUpdate;
+  const selectionNotifyDirtyRef = useRef(false);
+
   useEffect(() => {
-    if (onSelectionUpdate) {
+    if (!onSelectionUpdate) return;
+    selectionNotifyDirtyRef.current = true;
+    const timer = window.setTimeout(() => {
+      selectionNotifyDirtyRef.current = false;
+      const p = latestSelectionPayloadRef.current;
       onSelectionUpdate(
-        pickedFiles,
-        pickedShotsList.length,
+        p.pickedFiles,
+        p.pickedCount,
         thumbnailUrlLookupRef.current,
-        trashFiles,
-        trashShotsList.length
+        p.trashFiles,
+        p.trashCount
       );
-    }
+    }, 450);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [
     pickedFiles,
     pickedShotsList.length,
@@ -2350,6 +2388,21 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     trashShotsList.length,
     onSelectionUpdate,
   ]);
+
+  useEffect(() => {
+    return () => {
+      if (!selectionNotifyDirtyRef.current) return;
+      selectionNotifyDirtyRef.current = false;
+      const p = latestSelectionPayloadRef.current;
+      onSelectionUpdateRef.current?.(
+        p.pickedFiles,
+        p.pickedCount,
+        thumbnailUrlLookupRef.current,
+        p.trashFiles,
+        p.trashCount
+      );
+    };
+  }, []);
 
   const loadingRef = useRef(new Set<string>());
   const inFlightLoadsRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -2374,7 +2427,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const vramTargetsRef = useRef<Set<string>>(new Set());
   const vramPredecodedUrlsRef = useRef<Set<string>>(new Set());
 
-  // Keep a tight working window in RAM (or the full open series when comparing) and prune stale React map entries.
+  // Keep a tight working window in RAM/VRAM (or the full open series when comparing) and prune passed photos on every step.
   // Decoupled from sharpMediaMap/tempPreviewMap so background preview arrivals never trigger O(N) cache trims.
   useEffect(() => {
     const retained = new Set<string>();
@@ -2416,69 +2469,75 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     vramTargetsRef.current = vramTargets;
     setRetainedMediaFileIds(retained);
 
-    // Immediately release non-series RAM/VRAM when entering an open series or when cache exceeds tight ceiling
+    // Always trim non-retained passed photos from RAM/VRAM on every photo step so memory stays flat over 500+ swipes
+    trimMediaMemoryCache(retained);
+
     const maxReactMapSize = isComparisonActive
-      ? Math.max(24, activeComparisonShots.length + 10)
-      : 24;
-    if (
-      isComparisonActive ||
-      Object.keys(sharpMediaMapRef.current).length > maxReactMapSize
-    ) {
-      trimMediaMemoryCache(retained);
-    }
+      ? Math.max(16, activeComparisonShots.length + 6)
+      : 12;
 
-    // Prune React media state maps outside the retained window so component state never balloons over long sessions
+    // Prune React media state maps outside the retained window in a low-priority transition so swiping never stutters
     if (Object.keys(sharpMediaMapRef.current).length > maxReactMapSize) {
-      setSharpMediaMap((prev) => {
-        const keys = Object.keys(prev);
-        if (keys.length <= maxReactMapSize) return prev;
-        const next: Record<string, ResolvedPhotoMedia> = {};
-        let keptNonRetained = 0;
-        const maxExtra = 8;
-        for (let i = keys.length - 1; i >= 0; i--) {
-          const k = keys[i];
-          if (retained.has(k)) {
-            next[k] = prev[k];
-          } else if (keptNonRetained < maxExtra) {
-            next[k] = prev[k];
-            keptNonRetained++;
+      startTransition(() => {
+        setSharpMediaMap((prev) => {
+          const keys = Object.keys(prev);
+          if (keys.length <= maxReactMapSize) return prev;
+          const next: Record<string, ResolvedPhotoMedia> = {};
+          let keptNonRetained = 0;
+          const maxExtra = 3;
+          for (let i = keys.length - 1; i >= 0; i--) {
+            const k = keys[i];
+            if (retained.has(k)) {
+              next[k] = prev[k];
+            } else if (keptNonRetained < maxExtra) {
+              next[k] = prev[k];
+              keptNonRetained++;
+            }
           }
-        }
-        return next;
+          return next;
+        });
       });
     }
 
-    if (Object.keys(tempPreviewMapRef.current).length > maxReactMapSize + 12) {
-      setTempPreviewMap((prev) => {
-        const keys = Object.keys(prev);
-        if (keys.length <= maxReactMapSize + 12) return prev;
-        const next: Record<string, string> = {};
-        let keptNonRetained = 0;
-        for (let i = keys.length - 1; i >= 0; i--) {
-          const k = keys[i];
-          if (retained.has(k)) {
-            next[k] = prev[k];
-          } else if (keptNonRetained < 10) {
-            next[k] = prev[k];
-            keptNonRetained++;
+    if (Object.keys(tempPreviewMapRef.current).length > maxReactMapSize + 4) {
+      startTransition(() => {
+        setTempPreviewMap((prev) => {
+          const keys = Object.keys(prev);
+          if (keys.length <= maxReactMapSize + 4) return prev;
+          const next: Record<string, string> = {};
+          let keptNonRetained = 0;
+          for (let i = keys.length - 1; i >= 0; i--) {
+            const k = keys[i];
+            if (retained.has(k)) {
+              next[k] = prev[k];
+            } else if (keptNonRetained < 3) {
+              next[k] = prev[k];
+              keptNonRetained++;
+            }
           }
-        }
-        return next;
+          return next;
+        });
       });
     }
 
-    // Pre-decode any already-available URLs in the new VRAM target window
+    // Pre-decode any already-available URLs in the new VRAM target window and prune stale tracked URLs
+    const activeVramUrls = new Set<string>();
     for (const fileId of vramTargets) {
       const sharpUrl = sharpMediaMapRef.current[fileId]?.url;
       const tempUrl = tempPreviewMapRef.current[fileId];
       const url = sharpUrl || tempUrl;
-      if (url && !vramPredecodedUrlsRef.current.has(url)) {
-        vramPredecodedUrlsRef.current.add(url);
-        predecodeAndRetainImage(url, 12_000, true);
+      if (url) {
+        activeVramUrls.add(url);
+        if (!vramPredecodedUrlsRef.current.has(url)) {
+          vramPredecodedUrlsRef.current.add(url);
+          predecodeAndRetainImage(url, 12_000, true);
+        }
       }
     }
-    if (vramPredecodedUrlsRef.current.size > 96) {
-      vramPredecodedUrlsRef.current.clear();
+    for (const trackedUrl of Array.from(vramPredecodedUrlsRef.current)) {
+      if (!activeVramUrls.has(trackedUrl)) {
+        vramPredecodedUrlsRef.current.delete(trackedUrl);
+      }
     }
   }, [
     displayedPhoto,
@@ -2520,19 +2579,23 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         delete bgSharpBufferRef.current[fileId];
       }
       if (sharpMediaMapRef.current[fileId]?.url === evictedUrl) {
-        setSharpMediaMap((prev) => {
-          if (prev[fileId]?.url !== evictedUrl) return prev;
-          const next = { ...prev };
-          delete next[fileId];
-          return next;
+        startTransition(() => {
+          setSharpMediaMap((prev) => {
+            if (prev[fileId]?.url !== evictedUrl) return prev;
+            const next = { ...prev };
+            delete next[fileId];
+            return next;
+          });
         });
       }
       if (tempPreviewMapRef.current[fileId] === evictedUrl) {
-        setTempPreviewMap((prev) => {
-          if (prev[fileId] !== evictedUrl) return prev;
-          const next = { ...prev };
-          delete next[fileId];
-          return next;
+        startTransition(() => {
+          setTempPreviewMap((prev) => {
+            if (prev[fileId] !== evictedUrl) return prev;
+            const next = { ...prev };
+            delete next[fileId];
+            return next;
+          });
         });
       }
     });
@@ -2645,12 +2708,17 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       if (existingInFlight) {
         if (isBackground) return;
         const releaseJoinFg = beginForegroundPhotoLoad();
-        setUpgradingMap((prev) => ({ ...prev, [key]: true }));
+        setUpgradingMap((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
         try {
           await existingInFlight;
         } finally {
           releaseJoinFg();
-          setUpgradingMap((prev) => ({ ...prev, [key]: false }));
+          setUpgradingMap((prev) => {
+            if (!prev[key]) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
         }
         if (!effectiveForceRaw && !needsSeriesUpgrade) {
           const bufferedAfter = bgSharpBufferRef.current[key];
@@ -2669,7 +2737,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
       const releaseFg = !isBackground ? beginForegroundPhotoLoad() : null;
       if (!isBackground) {
-        setUpgradingMap((prev) => ({ ...prev, [key]: true }));
+        setUpgradingMap((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
         setErrorMap((prev) => {
           if (!prev[key]) return prev;
           const next = { ...prev };
@@ -2794,7 +2862,12 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           inFlightLoadsRef.current.delete(lockKey);
           releaseFg?.();
           if (!isBackground || displayedShotRef.current?.primary.id === key) {
-            setUpgradingMap((prev) => ({ ...prev, [key]: false }));
+            setUpgradingMap((prev) => {
+              if (!prev[key]) return prev;
+              const next = { ...prev };
+              delete next[key];
+              return next;
+            });
           }
         }
       })();
@@ -3120,13 +3193,25 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       };
     };
 
+    let releaseTouchGesture: (() => void) | null = null;
+    const endTouchGestureGate = () => {
+      if (releaseTouchGesture) {
+        const fn = releaseTouchGesture;
+        releaseTouchGesture = null;
+        fn();
+      }
+    };
+
     const onTouchStart = (e: TouchEvent) => {
       if (!currentDisplayUrlRef.current) return;
       if (e.target instanceof Element && e.target.closest('button')) return;
       if (e.cancelable) {
         e.preventDefault();
       }
-      markInteractionActive(260);
+      if (!releaseTouchGesture) {
+        releaseTouchGesture = beginActiveGesture(12_000, 320);
+      }
+      markInteractionActive(360);
       swipeAnimControlsRef.current?.stop();
       swipeAnimControlsRef.current = null;
 
@@ -3272,6 +3357,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       const g = activeGesture;
       if (!g) {
         setIsMultiTouchPinching(false);
+        if (e.touches.length === 0) {
+          endTouchGestureGate();
+        }
         return;
       }
 
@@ -3302,6 +3390,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
       setIsMultiTouchPinching(false);
       activeGesture = null;
+      endTouchGestureGate();
 
       if (e.type === 'touchend') {
         if (g.mode === 'swipe' && !g.hadMultiTouch) {
@@ -3358,6 +3447,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     containerEl.addEventListener('touchcancel', onTouchEnd, { passive: false });
 
     return () => {
+      endTouchGestureGate();
       containerEl.removeEventListener('touchstart', onTouchStart);
       containerEl.removeEventListener('touchmove', onTouchMove);
       containerEl.removeEventListener('touchend', onTouchEnd);
@@ -3925,12 +4015,19 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         updatedAtMs: Date.now(),
       };
       writeLocalResumePosition(folder.id, resumeObj);
+    }, 400);
+
+    const parentSyncTimer = window.setTimeout(() => {
+      const resumeObj = {
+        ...nextCursor,
+        updatedAtMs: Date.now(),
+      };
       onPersistedStateChange?.(
         desiredEntriesRef.current,
         shardMapRef.current,
         resumeObj
       );
-    }, 180);
+    }, 900);
 
     if (cursorSyncTimerRef.current !== null) {
       window.clearTimeout(cursorSyncTimerRef.current);
@@ -3938,10 +4035,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     cursorSyncTimerRef.current = window.setTimeout(() => {
       cursorSyncTimerRef.current = null;
       void flushPersistence();
-    }, 900);
+    }, 1100);
 
     return () => {
       window.clearTimeout(localTimer);
+      window.clearTimeout(parentSyncTimer);
     };
   }, [
     ratingsHydrated,
@@ -4267,7 +4365,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
   const triggerCardExitGhost = useCallback(
     (dir: 'left' | 'right' | null, explicitStartX?: number) => {
-      markInteractionActive(260);
+      markInteractionActive(550);
       swipeAnimControlsRef.current?.stop();
       swipeAnimControlsRef.current = null;
       const startX =
@@ -4373,7 +4471,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       }
 
       setUndoStack((prev) => [
-        ...prev.slice(-79),
+        ...prev.slice(-39),
         {
           files: shot.files,
           prevEntries: prevSnapshot,
@@ -4494,7 +4592,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       triggerCardExitGhost(exitDir, startX);
 
       setUndoStack((prev) => [
-        ...prev.slice(-79),
+        ...prev.slice(-39),
         {
           files: allTargetFiles,
           prevEntries: prevSnapshot,
@@ -4635,7 +4733,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         triggerCardExitGhost('left', startX);
 
         setUndoStack((prev) => [
-          ...prev.slice(-79),
+          ...prev.slice(-39),
           {
             files: allTargetFiles,
             prevEntries: prevSnapshot,
