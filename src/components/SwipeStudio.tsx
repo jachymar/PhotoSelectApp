@@ -64,7 +64,9 @@ import {
   DrivePhotoFile,
   LIKED_SUBFOLDER_NAME,
   formatBytes,
+  getDriveRateLimitWaitMs,
   getFileStem,
+  waitForDriveRateLimitClear,
 } from '../lib/driveApi';
 import {
   ResolvedPhotoMedia,
@@ -110,6 +112,7 @@ import {
   NEXT_QUEUE_DECODE_COUNT,
   previewDecodeWorkerClient,
 } from '../lib/previewDecodeWorkerClient';
+import { ResilientCr3BatchManager } from '../lib/resilientCr3BatchManager';
 import { fingerprintWorkerClient } from '../lib/fingerprintWorkerClient';
 import {
   ManualLockedSeries,
@@ -662,6 +665,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const [rememberedAutoSeries, setRememberedAutoSeries] = useState<
     RememberedAutoSeriesEntry[]
   >([]);
+  const [rememberedAutoSeriesMeta, setRememberedAutoSeriesMeta] = useState<{
+    sensitivity: SimilaritySensitivity;
+    visualEnabled: boolean;
+  } | null>(null);
   const rememberedTimestampsRef = useRef<
     Record<string, { ms: number; label: string }>
   >({});
@@ -675,12 +682,16 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     total: number;
   } | null>(null);
 
+  const [reconnectSeq, setReconnectSeq] = useState(0);
+  const prevAccessTokenRef = useRef<string | null | undefined>(accessToken);
   const microThumbsMapRef = useRef(microThumbsMap);
   microThumbsMapRef.current = microThumbsMap;
 
   // Hydrate persistent gallery micro-thumbnails and remembered folder series/fingerprints on folder open
   useEffect(() => {
     let cancelled = false;
+    setRememberedAutoSeries([]);
+    setRememberedAutoSeriesMeta(null);
 
     const ramSnap = getCachedMediaSnapshot();
     if (Object.keys(ramSnap).length > 0) {
@@ -706,7 +717,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       }
       if (mem.autoSeries.length > 0) {
         setRememberedAutoSeries(mem.autoSeries);
+        setRememberedAutoSeriesMeta({
+          sensitivity: mem.sensitivity,
+          visualEnabled: mem.visualEnabled,
+        });
         setGallerySeriesEnabled(true);
+      } else {
+        setRememberedAutoSeries([]);
+        setRememberedAutoSeriesMeta(null);
       }
     });
 
@@ -1529,6 +1547,13 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
               await waitForBackgroundSlot(controller.signal);
               if (controller.signal.aborted || studioUnmountedRef.current) break;
+              if (!isLocalSource) {
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                  break;
+                }
+                await waitForDriveRateLimitClear(controller.signal);
+                if (controller.signal.aborted || studioUnmountedRef.current) break;
+              }
 
               const existingLocalUrl =
                 sharpMediaMapRef.current[file.id]?.url ||
@@ -1545,8 +1570,13 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
               if (controller.signal.aborted || studioUnmountedRef.current) break;
 
-              // Only mark as attempted when the job genuinely completed (never on abort/cancel!)
-              if (!res.aborted) {
+              // Only mark as attempted when genuinely completed (never on abort, offline, or Drive rate-limit!)
+              const transientDriveFailure =
+                !isLocalSource &&
+                !res.fingerprint &&
+                ((typeof navigator !== 'undefined' && navigator.onLine === false) ||
+                  getDriveRateLimitWaitMs() > 0);
+              if (!res.aborted && !transientDriveFailure) {
                 attemptedFingerprintIdsRef.current.add(file.id);
               }
 
@@ -1564,14 +1594,22 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             }
           };
 
-          const workerCount = Math.min(3, chunk.length);
+          if (
+            !isLocalSource &&
+            typeof navigator !== 'undefined' &&
+            navigator.onLine === false
+          ) {
+            break;
+          }
+
+          const workerCount = Math.min(isLocalSource ? 3 : 2, chunk.length);
           await Promise.all(
             Array.from({ length: workerCount }, () => runWorker())
           );
 
           if (!controller.signal.aborted && !studioUnmountedRef.current) {
             flushBatchWhenIdle();
-            await abortableSleep(12);
+            await abortableSleep(isLocalSource ? 12 : 120);
           }
         }
       } finally {
@@ -1597,6 +1635,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     pendingResumeTarget,
     allOrderedShots.length,
     accessToken,
+    isLocalSource,
+    reconnectSeq,
   ]);
 
   const analyzedVisualCount = useMemo(() => {
@@ -1618,6 +1658,26 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       calibration: effectiveCalibration,
     });
     if (rememberedAutoSeries.length === 0) return liveGroups;
+    if (
+      rememberedAutoSeriesMeta &&
+      (rememberedAutoSeriesMeta.sensitivity !== similaritySensitivity ||
+        rememberedAutoSeriesMeta.visualEnabled !== visualSimilarityEnabled)
+    ) {
+      return liveGroups;
+    }
+
+    const shotIndexById = new Map<string, number>();
+    for (let i = 0; i < allOrderedShots.length; i++) {
+      shotIndexById.set(allOrderedShots[i].id, i);
+    }
+
+    const hasShotFingerprint = (shot: PhotoShotItem): boolean => {
+      if (fingerprintsMap[shot.primary.id]) return true;
+      for (const f of shot.files) {
+        if (fingerprintsMap[f.id]) return true;
+      }
+      return false;
+    };
 
     const coveredShotIds = new Set<string>();
     for (const g of liveGroups) {
@@ -1625,17 +1685,51 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     }
     const merged = [...liveGroups];
     for (const rem of rememberedAutoSeries) {
-      const matchedShots = rem.shotIds
-        .map((id) => shotsById.get(id))
-        .filter((s): s is PhotoShotItem => Boolean(s));
-      if (
-        matchedShots.length >= 2 &&
-        matchedShots.every((s) => !coveredShotIds.has(s.id))
-      ) {
-        for (const s of matchedShots) coveredShotIds.add(s.id);
+      const indexed: Array<{ idx: number; shot: PhotoShotItem }> = [];
+      const seen = new Set<string>();
+      for (const id of rem.shotIds) {
+        if (seen.has(id)) continue;
+        const shot = shotsById.get(id);
+        const idx = shot ? shotIndexById.get(shot.id) : undefined;
+        if (!shot || idx === undefined) continue;
+        seen.add(id);
+        indexed.push({ idx, shot });
+      }
+      if (indexed.length < 2) continue;
+      indexed.sort((a, b) => a.idx - b.idx);
+
+      // Strictly split remembered auto-series into contiguous adjacent runs (currIdx === prevIdx + 1)
+      const runs: PhotoShotItem[][] = [];
+      let currentRun: PhotoShotItem[] = [indexed[0].shot];
+      let prevIdx = indexed[0].idx;
+      for (let k = 1; k < indexed.length; k++) {
+        if (indexed[k].idx === prevIdx + 1) {
+          currentRun.push(indexed[k].shot);
+        } else {
+          if (currentRun.length >= 2) runs.push(currentRun);
+          currentRun = [indexed[k].shot];
+        }
+        prevIdx = indexed[k].idx;
+      }
+      if (currentRun.length >= 2) runs.push(currentRun);
+
+      for (let r = 0; r < runs.length; r++) {
+        const run = runs[r];
+        if (!run.every((s) => !coveredShotIds.has(s.id))) continue;
+        // Once live fingerprints exist for every shot in this run, liveGroups is authoritative —
+        // never resurrect a cached group that the current adjacent-only threshold rejected.
+        if (
+          visualSimilarityEnabled &&
+          run.every((s) => hasShotFingerprint(s))
+        ) {
+          continue;
+        }
+        const distinctStems = new Set(run.map((s) => s.stem));
+        if (distinctStems.size < 2) continue;
+        for (const s of run) coveredShotIds.add(s.id);
         merged.push({
-          id: rem.id,
-          shots: matchedShots,
+          id: runs.length === 1 ? rem.id : `${rem.id}-r${r}`,
+          shots: run,
           startTimeMs: rem.startTimeMs,
           endTimeMs: rem.endTimeMs,
           durationSec: rem.durationSec,
@@ -1654,6 +1748,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     similaritySensitivity,
     effectiveCalibration,
     rememberedAutoSeries,
+    rememberedAutoSeriesMeta,
   ]);
 
   // Locked manual series ALWAYS resolve first and stay intact even when auto-series on the filmstrip is OFF
@@ -2592,7 +2687,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             nextPeekPhotoIdRef.current === key ||
             activeComparisonIdsRef.current.has(key);
 
-          if (!forceRawDecode && isHotVisible()) {
+          if (isHotVisible()) {
             const instantCachedThumb =
               (!file.sourceKind || file.sourceKind === 'drive'
                 ? getFastPreviewThumbnailUrl(file.thumbnailLink)
@@ -2605,7 +2700,12 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 prev[key] ? prev : { ...prev, [key]: instantCachedThumb }
               );
             }
-            if (file.isRaw && (!instantCachedThumb || isLocalSource)) {
+            // For local RAWs, extract an instant embedded preview; for Drive RAWs, avoid firing a
+            // duplicate parallel `alt=media` download when resolvePhotoMedia is already decoding full RAW.
+            if (
+              file.isRaw &&
+              (isLocalSource || (!instantCachedThumb && !effectiveForceRaw))
+            ) {
               resolveFastTempRawPreview(accessToken, file)
                 .then((tempUrl) => {
                   if (tempUrl) {
@@ -2661,6 +2761,20 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         } catch (err: unknown) {
           if (err instanceof AuthExpiredError) {
             onAuthExpired();
+            if (
+              !isLocalSource &&
+              typeof navigator !== 'undefined' &&
+              navigator.onLine === false &&
+              (!isBackground || displayedShotRef.current?.primary.id === key)
+            ) {
+              setErrorMap((prev) => ({
+                ...prev,
+                [key]: tr(
+                  'Chybí připojení k internetu. Jakmile se obnoví, fotky se znovu načtou.',
+                  'No internet connection. Photos will reload automatically once back online.'
+                ),
+              }));
+            }
             return;
           }
           if (!isBackground || displayedShotRef.current?.primary.id === key) {
@@ -3429,19 +3543,31 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           vramPredecodedUrlsRef.current.add(resolvedUrl);
           predecodeAndRetainImage(resolvedUrl, 12_000, true);
         }
-        // Allow 1 automatic retry if the frame didn't reach high quality on first attempt
-        if (!isFrameHighQualityReady(shot) && prevAttempts + 1 < 2) {
+        // Allow 1 automatic retry with backoff when online if the frame didn't reach high quality on first attempt
+        const canRetryOnline =
+          isLocalSource ||
+          typeof navigator === 'undefined' ||
+          navigator.onLine !== false;
+        if (!isFrameHighQualityReady(shot) && prevAttempts + 1 < 2 && canRetryOnline) {
           claimedIds.delete(fileId);
+          await new Promise<void>((r) => window.setTimeout(r, 850));
+          if (cancelled) return;
         }
         refreshSeriesProgress();
       }
     };
 
-    const concurrency = Math.min(3, Math.max(1, total - initialReady));
+    const concurrency = Math.min(
+      isLocalSource ? 3 : 2,
+      Math.max(1, total - initialReady)
+    );
     void Promise.all(
       Array.from({ length: concurrency }, () => runSeriesWorker())
     ).then(() => {
-      refreshSeriesProgress();
+      if (!cancelled) {
+        // Clear the loading spinner badge once all workers complete so it never sticks at 0/N offline
+        setSeriesPreloadStatus(null);
+      }
     });
 
     return () => {
@@ -3452,6 +3578,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     ratingsHydrated,
     pendingResumeTarget,
     loadPhotoProgressive,
+    isLocalSource,
+    reconnectSeq,
   ]);
 
   // Keep open-series quality indicator synchronized as off-thread Worker finishes decoding the next 3 frames
@@ -3610,6 +3738,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     isComparisonActive,
     isFolderFullyCulled,
     loadPhotoProgressive,
+    reconnectSeq,
   ]);
 
   // Pre-warm the 8 bottom-filmstrip thumbnails to the LEFT (+4 right) as soon as a resume target matches,
@@ -3824,10 +3953,47 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   ]);
 
   const detailErrorRetryRef = useRef<Record<string, number>>({});
+
+  // Automatically recover failed Drive loads when internet reconnects or when a refreshed OAuth token arrives
+  useEffect(() => {
+    if (isLocalSource) return;
+    const triggerRecovery = () => {
+      detailErrorRetryRef.current = {};
+      loadingRef.current.clear();
+      inFlightLoadsRef.current.clear();
+      setErrorMap({});
+      setReconnectSeq((n) => n + 1);
+    };
+
+    window.addEventListener('online', triggerRecovery);
+    return () => {
+      window.removeEventListener('online', triggerRecovery);
+    };
+  }, [isLocalSource]);
+
+  useEffect(() => {
+    const prevToken = prevAccessTokenRef.current;
+    prevAccessTokenRef.current = accessToken;
+    if (!isLocalSource && accessToken && prevToken && accessToken !== prevToken) {
+      detailErrorRetryRef.current = {};
+      loadingRef.current.clear();
+      inFlightLoadsRef.current.clear();
+      setErrorMap({});
+      setReconnectSeq((n) => n + 1);
+    }
+  }, [accessToken, isLocalSource]);
+
   const handleImageElementError = useCallback(
     (file: DrivePhotoFile) => {
+      const failedUrl =
+        sharpMediaMapRef.current[file.id]?.url ||
+        tempPreviewMapRef.current[file.id];
       invalidateThumbnailCache(file.id);
-      void deleteCachedDetailPreviewsForFile(file.id);
+      // Only evict persisted IDB detail previews when a local blob URL itself failed to decode —
+      // never wipe valid cached CR3 previews just because a remote Drive CDN thumbnail failed offline!
+      if (failedUrl?.startsWith('blob:')) {
+        void deleteCachedDetailPreviewsForFile(file.id);
+      }
       delete bgSharpBufferRef.current[file.id];
 
       const attempt = (detailErrorRetryRef.current[file.id] || 0) + 1;
@@ -3900,7 +4066,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         return;
       }
       invalidateThumbnailCache(targetFile.id);
-      void deleteCachedDetailPreviewsForFile(targetFile.id);
       loadingRef.current.delete(targetFile.id);
       loadingRef.current.delete(`${targetFile.id}:raw`);
       inFlightLoadsRef.current.delete(targetFile.id);
@@ -3909,7 +4074,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         forceRawDecode: targetFile.isRaw,
         background: false,
       });
-    }, 4500);
+    }, 12_000);
 
     return () => {
       window.clearTimeout(watchdogTimer);
@@ -3921,6 +4086,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     activeDisplayedUrl,
     activeDisplayedError,
     loadPhotoProgressive,
+    reconnectSeq,
   ]);
 
   // Build complete set of shot IDs belonging to the series being exited/skipped so we never land inside the same burst
@@ -5512,9 +5678,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     };
   }, []);
 
-  // Automatic continuous off-thread high-quality preview pre-warmer:
-  // silently converts & stores upcoming folder previews into IndexedDB via the decode Worker
-  // (0 VRAM / 0 main-thread RAM bloat), automatically pausing during gestures & open series.
+  // Automatic continuous off-thread high-quality CR3/RAW preview stream powered by
+  // ResilientCr3BatchManager: tracks failing CR3/RAW items in a retry queue, pauses cleanly
+  // if network is lost for >30s, persists the exact index position to localStorage, and
+  // automatically resumes once connectivity is restored.
   useEffect(() => {
     if (
       !ratingsHydrated ||
@@ -5527,7 +5694,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     }
 
     const controller = new AbortController();
-    const attemptedPrewarmIds = new Set<string>();
 
     const abortableSleep = (ms: number): Promise<void> =>
       new Promise((resolve) => {
@@ -5553,84 +5719,82 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       const { detailFileIds } = await getCachedFolderFileIds(folder.id);
       if (controller.signal.aborted || studioUnmountedRef.current) return;
 
-      const pickNextShot = (): PhotoShotItem | null => {
-        const shots = allOrderedShotsRef.current;
-        const n = shots.length;
-        if (n === 0) return null;
-        const activeId = displayedShotRef.current?.id;
-        const foundIdx = activeId
-          ? shots.findIndex((s) => s.id === activeId)
+      const shotsSnapshot = allOrderedShotsRef.current;
+      if (shotsSnapshot.length === 0) return;
+
+      const activeId = displayedShotRef.current?.id;
+      const foundActiveIdx = activeId
+        ? shotsSnapshot.findIndex((s) => s.id === activeId)
+        : 0;
+      const initialStartIndex =
+        foundActiveIdx >= 0
+          ? Math.min(shotsSnapshot.length - 1, foundActiveIdx + 4)
           : 0;
-        const centerIdx = foundIdx === -1 ? 0 : foundIdx;
 
-        const isCandidate = (shot: PhotoShotItem | undefined): boolean => {
-          if (!shot) return false;
-          const id = shot.primary.id;
-          if (attemptedPrewarmIds.has(id) || detailFileIds.has(id)) {
-            return false;
+      const batchManager = new ResilientCr3BatchManager<PhotoShotItem>({
+        folderId: folder.id,
+        items: shotsSnapshot,
+        getDescriptor: (shot) => ({
+          fileId: shot.primary.id,
+          fileName: shot.primary.name,
+          fileExtension: shot.primary.fileExtension,
+          isRaw: shot.primary.isRaw,
+        }),
+        requiresNetwork: !isLocalSource,
+        concurrency: isLocalSource ? 2 : 1,
+        itemSpacingMs: isLocalSource ? 20 : 350,
+        networkPauseThresholdMs: 30_000,
+        maxRawRetries: 5,
+        maxStandardRetries: 3,
+        initialStartIndex,
+        shouldSkip: (shot) =>
+          detailFileIds.has(shot.primary.id) ||
+          previewDecodeWorkerClient.isFileDecoding(shot.primary.id),
+        waitForSlot: (slotSignal) => waitForBackgroundSlot(slotSignal),
+        onAuthExpired: () => {
+          if (!controller.signal.aborted && !studioUnmountedRef.current) {
+            onAuthExpired();
           }
-          if (previewDecodeWorkerClient.isFileDecoding(id)) return false;
-          return true;
-        };
-
-        // 1) Forward runway right after the immediate 5-shot lookahead window (+4..+48)
-        for (let i = centerIdx + 4; i < Math.min(n, centerIdx + 49); i++) {
-          if (isCandidate(shots[i])) {
-            attemptedPrewarmIds.add(shots[i].primary.id);
-            return shots[i];
+        },
+        processItem: async (shot, _index, { signal: itemSignal }) => {
+          if (itemSignal.aborted || studioUnmountedRef.current) {
+            return { outcome: 'skip' };
           }
-        }
-        // 2) Short backward context (-1..-8)
-        for (let i = centerIdx - 1; i >= Math.max(0, centerIdx - 8); i--) {
-          if (isCandidate(shots[i])) {
-            attemptedPrewarmIds.add(shots[i].primary.id);
-            return shots[i];
+          const res =
+            await previewDecodeWorkerClient.prewarmFileToIdbCacheDetailed(
+              shot.primary,
+              {
+                accessToken,
+                folderId: folder.id,
+                isCulled: culledFileIdsRef.current.has(shot.primary.id),
+                signal: itemSignal,
+                onAuthExpired,
+              }
+            );
+          if (res.authExpired) {
+            throw new AuthExpiredError();
           }
-        }
-        // 3) Rest of folder forward
-        for (let i = centerIdx + 49; i < n; i++) {
-          if (isCandidate(shots[i])) {
-            attemptedPrewarmIds.add(shots[i].primary.id);
-            return shots[i];
-          }
-        }
-        // 4) Earlier shots toward start of folder
-        for (let i = centerIdx - 9; i >= 0; i--) {
-          if (isCandidate(shots[i])) {
-            attemptedPrewarmIds.add(shots[i].primary.id);
-            return shots[i];
-          }
-        }
-        return null;
-      };
-
-      const runPrewarmWorker = async () => {
-        while (!controller.signal.aborted && !studioUnmountedRef.current) {
-          await waitForBackgroundSlot(controller.signal);
-          if (controller.signal.aborted || studioUnmountedRef.current) break;
-
-          const shot = pickNextShot();
-          if (!shot) break;
-
-          const ok = await previewDecodeWorkerClient.prewarmFileToIdbCache(
-            shot.primary,
-            {
-              accessToken,
-              folderId: folder.id,
-              isCulled: culledFileIdsRef.current.has(shot.primary.id),
-              signal: controller.signal,
-              onAuthExpired,
-            }
-          );
-          if (ok) {
+          if (res.ok) {
             detailFileIds.add(shot.primary.id);
+            return { outcome: res.skipped ? 'skip' : 'success' };
           }
+          if (res.skipped) {
+            return { outcome: 'skip' };
+          }
+          if (res.networkError) {
+            return {
+              outcome: 'network-error',
+              errorMessage: res.error,
+            };
+          }
+          return {
+            outcome: 'retryable-error',
+            errorMessage: res.error,
+          };
+        },
+      });
 
-          await abortableSleep(20);
-        }
-      };
-
-      await Promise.all([runPrewarmWorker(), runPrewarmWorker()]);
+      await batchManager.run(controller.signal);
     })();
 
     return () => {
@@ -5645,6 +5809,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     folder.id,
     accessToken,
     onAuthExpired,
+    isLocalSource,
   ]);
 
   // Incrementally enrich missing EXIF capture timestamps outward from the active photo
@@ -5667,7 +5832,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     const controller = new AbortController();
 
     void (async () => {
-      const batchSize = 3;
+      const batchSize = isLocalSource ? 3 : 2;
       while (
         !controller.signal.aborted &&
         !studioUnmountedRef.current &&
@@ -5680,6 +5845,19 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           activeBurstRef.current
         ) {
           break;
+        }
+        if (!isLocalSource) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            break;
+          }
+          await waitForDriveRateLimitClear(controller.signal);
+          if (
+            controller.signal.aborted ||
+            studioUnmountedRef.current ||
+            activeBurstRef.current
+          ) {
+            break;
+          }
         }
 
         const pendingAll = missingExifPhotosRef.current.filter(
@@ -5718,7 +5896,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 }
               }
             } catch {
-              if (!controller.signal.aborted) {
+              const transientDriveErr =
+                !isLocalSource &&
+                ((typeof navigator !== 'undefined' && navigator.onLine === false) ||
+                  getDriveRateLimitWaitMs() > 0);
+              if (!controller.signal.aborted && !transientDriveErr) {
                 enrichedAttemptedIdsRef.current.add(file.id);
               }
             }
@@ -5734,7 +5916,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         }
 
         if (!controller.signal.aborted && !studioUnmountedRef.current) {
-          await new Promise((r) => window.setTimeout(r, 40));
+          await new Promise((r) =>
+            window.setTimeout(r, isLocalSource ? 40 : 180)
+          );
         }
       }
     })();
@@ -5749,6 +5933,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     missingExifPhotos.length,
     onUpdatePhotoTimestamps,
     accessToken,
+    isLocalSource,
+    reconnectSeq,
   ]);
 
   const currentSharp = displayedPhoto
@@ -6127,7 +6313,15 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        void loadPhotoProgressive(displayedPhoto, true);
+                        detailErrorRetryRef.current[displayedPhoto.id] = 0;
+                        loadingRef.current.delete(displayedPhoto.id);
+                        loadingRef.current.delete(`${displayedPhoto.id}:raw`);
+                        inFlightLoadsRef.current.delete(displayedPhoto.id);
+                        inFlightLoadsRef.current.delete(`${displayedPhoto.id}:raw`);
+                        void loadPhotoProgressive(displayedPhoto, {
+                          forceRawDecode: displayedPhoto.isRaw,
+                          background: false,
+                        });
                       }}
                       className="px-4 py-2 rounded-lg bg-zinc-800 text-xs font-medium text-zinc-100 hover:bg-zinc-700 cursor-pointer"
                     >
@@ -7371,27 +7565,29 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
         {/* Tier 2 on Mobile/Tablet (scroll-safe horizontal strip) / Right Unified Row on Desktop */}
         <div className="flex items-center lg:justify-end gap-1.5 sm:gap-2 w-full lg:w-auto min-w-0 overflow-x-auto no-scrollbar">
-          {/* Non-interactive Workspace Indicator (strictly separated Výběr vs Mazání — no switcher inside studio) */}
+          {/* Non-interactive compact mode icon (no text or button chrome) */}
           <span
-            className={`min-h-[32px] lg:min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] sm:text-xs font-semibold whitespace-nowrap shrink-0 select-none ${
+            title={
               isDeleteMode
-                ? 'border-rose-500/40 bg-rose-500/12 text-rose-300'
-                : 'border-amber-500/40 bg-amber-500/12 text-amber-300'
+                ? t('Režim mazání', 'Delete mode')
+                : t('Režim výběru', 'Select mode')
+            }
+            aria-label={
+              isDeleteMode
+                ? t('Režim mazání', 'Delete mode')
+                : t('Režim výběru', 'Select mode')
+            }
+            className={`inline-flex items-center justify-center px-1 shrink-0 select-none ${
+              isDeleteMode ? 'text-rose-400' : 'text-amber-400'
             }`}
           >
             {isDeleteMode ? (
-              <>
-                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('Mazání', 'Delete')}</span>
-              </>
+              <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
             ) : (
-              <>
-                <Star
-                  className="w-3.5 h-3.5 fill-amber-400/35 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>{t('Výběr', 'Select')}</span>
-              </>
+              <Star
+                className="w-4 h-4 fill-amber-400/35 shrink-0"
+                aria-hidden="true"
+              />
             )}
           </span>
 

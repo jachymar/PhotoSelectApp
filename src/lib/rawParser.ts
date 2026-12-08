@@ -1,5 +1,9 @@
 import exifr from 'exifr';
-import { DrivePhotoFile, fetchDriveFileBytes } from './driveApi';
+import {
+  AuthExpiredError,
+  DrivePhotoFile,
+  fetchDriveFileBytes,
+} from './driveApi';
 import { readLocalFileBytes } from './localMedia';
 import { getIntlLocale, tr } from './i18n';
 import {
@@ -42,7 +46,7 @@ export async function fetchPhotoBytes(
   range?: { start: number; end: number },
   signal?: AbortSignal
 ): Promise<ArrayBuffer> {
-  const timeoutMs = range ? 14_000 : 22_000;
+  const timeoutMs = range ? 24_000 : 34_000;
   if (file.sourceKind && file.sourceKind !== 'drive') {
     return await withTimeout(
       readLocalFileBytes(file, range, signal),
@@ -1726,12 +1730,27 @@ export async function resolvePhotoMedia(
     return cached.media;
   }
 
-  // Hydrate persistent IndexedDB detail preview before touching disk/RAW/Drive
-  const idbCached =
-    (await getCachedDetailPreview(cacheKey)) ||
-    (!options.preferFullRawDecode
-      ? await getCachedDetailPreview(`${file.id}:full`)
-      : null);
+  // Hydrate persistent IndexedDB detail preview before touching disk/RAW/Drive.
+  // Also reuse an already-converted high-res `:auto` CR3/RAW preview when `:full` is requested
+  // (e.g. inside an open series or offline) so we never redownload CR3 files already cached in IDB!
+  const isOfflineNow =
+    !isLocal && typeof navigator !== 'undefined' && navigator.onLine === false;
+  const primaryIdb = await getCachedDetailPreview(cacheKey);
+  const secondaryIdb = primaryIdb
+    ? null
+    : await getCachedDetailPreview(
+        options.preferFullRawDecode ? `${file.id}:auto` : `${file.id}:full`
+      );
+  const usableSecondary =
+    secondaryIdb &&
+    (!options.preferFullRawDecode ||
+      secondaryIdb.source === 'raw-embedded' ||
+      secondaryIdb.source === 'local-media' ||
+      secondaryIdb.source === 'drive-media' ||
+      isOfflineNow)
+      ? secondaryIdb
+      : null;
+  const idbCached = primaryIdb || usableSecondary;
   if (idbCached && !options.signal?.aborted) {
     let resolvedExif = mergeExifWithDrive(file, idbCached.exif);
     if (isLocal && !hasCameraExifDetails(resolvedExif)) {
@@ -1972,11 +1991,24 @@ export async function resolvePhotoMedia(
       }
     }
 
-    const extracted = await extractRawEmbeddedPreviewBlob(
-      token,
-      file,
-      options.signal
-    );
+    let rawExtractError: unknown = null;
+    let extracted: { blob: Blob; exif?: ParsedExif } | null = null;
+    try {
+      extracted = await extractRawEmbeddedPreviewBlob(
+        token,
+        file,
+        options.signal
+      );
+    } catch (err: unknown) {
+      if (
+        err instanceof AuthExpiredError ||
+        (err as { name?: string })?.name === 'AbortError'
+      ) {
+        throw err;
+      }
+      rawExtractError = err;
+    }
+
     if (extracted) {
       const url = URL.createObjectURL(extracted.blob);
       const resolved: ResolvedPhotoMedia = {
@@ -1999,8 +2031,39 @@ export async function resolvePhotoMedia(
       return resolved;
     }
 
-    // Fallback to Drive thumbnail if RAW had no embedded JPEG
-    if (thumbUrl) {
+    // Fallback 1: If Drive RAW download failed (offline / rate limit / timeout),
+    // reuse any lower-tier cached preview or micro-thumb from IndexedDB instead of showing an error.
+    if (secondaryIdb?.blob && secondaryIdb.blob.size > 0) {
+      const url = URL.createObjectURL(secondaryIdb.blob);
+      const resolved: ResolvedPhotoMedia = {
+        url,
+        source: secondaryIdb.source,
+        exif: mergeExifWithDrive(file, secondaryIdb.exif),
+        isObjectUrl: true,
+      };
+      setCacheEntry(cacheKey, resolved, pinInMemory);
+      return resolved;
+    }
+
+    if (isOfflineNow) {
+      const cachedMicro = await getCachedMicroThumbBlob(file.id).catch(
+        () => null
+      );
+      if (cachedMicro && cachedMicro.size > 0) {
+        const url = URL.createObjectURL(cachedMicro);
+        const resolved: ResolvedPhotoMedia = {
+          url,
+          source: 'drive-thumbnail',
+          exif: mergeExifWithDrive(file),
+          isObjectUrl: true,
+        };
+        setCacheEntry(cacheKey, resolved, pinInMemory);
+        return resolved;
+      }
+    }
+
+    // Fallback 2: Drive CDN thumbnail if online and available (avoids dead screen on temporary Drive 403/429)
+    if (thumbUrl && !isOfflineNow) {
       const resolved: ResolvedPhotoMedia = {
         url: thumbUrl,
         source: 'drive-thumbnail',
@@ -2009,6 +2072,10 @@ export async function resolvePhotoMedia(
       };
       setCacheEntry(cacheKey, resolved, pinInMemory);
       return resolved;
+    }
+
+    if (rawExtractError) {
+      throw rawExtractError;
     }
 
     throw new Error(

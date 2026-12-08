@@ -57,9 +57,12 @@ export interface SerializedVisualFingerprint {
   aspectRatio: number;
 }
 
+export const AUTO_SERIES_GROUPING_VERSION = 2;
+
 export interface FolderSeriesMemoryRecord {
   folderId: string;
   folderName: string;
+  groupingVersion?: number;
   autoSeries: RememberedAutoSeriesEntry[];
   fingerprints: Record<string, SerializedVisualFingerprint>;
   enrichedTimestamps: Record<string, { ms: number; label: string }>;
@@ -205,7 +208,7 @@ export function deserializeVisualFingerprint(
   };
 }
 
-const MAX_MEMORY_MICRO_URLS = 500;
+const MAX_MEMORY_MICRO_URLS = 2500;
 
 export function getCachedMicroThumbMemoryUrl(fileId: string): string | null {
   const existing = memoryMicroUrls.get(fileId);
@@ -403,7 +406,7 @@ export async function getCachedMicroThumbBlob(
 
 export async function loadMicroThumbUrlsForFolder(
   folderId: string,
-  maxItems = 250
+  maxItems = 2500
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   if (!folderId || maxItems <= 0) return out;
@@ -572,6 +575,8 @@ export async function loadFolderSeriesMemory(folderId: string): Promise<{
   autoSeries: RememberedAutoSeriesEntry[];
   fingerprints: Record<string, VisualFingerprint>;
   enrichedTimestamps: Record<string, { ms: number; label: string }>;
+  sensitivity: SimilaritySensitivity;
+  visualEnabled: boolean;
   isFolderCulled: boolean;
   folderCulledAtMs: number | null;
   updatedAtMs: number;
@@ -600,10 +605,19 @@ export async function loadFolderSeriesMemory(folderId: string): Promise<{
         fps[id] = deserializeVisualFingerprint(rawFp);
       }
     }
+    // Discard cached autoSeries from older grouping versions so strict adjacent-only grouping
+    // immediately takes effect using the preserved fingerprints & timestamps.
+    const validAutoSeries =
+      rec.groupingVersion === AUTO_SERIES_GROUPING_VERSION &&
+      Array.isArray(rec.autoSeries)
+        ? rec.autoSeries
+        : [];
     return {
-      autoSeries: Array.isArray(rec.autoSeries) ? rec.autoSeries : [],
+      autoSeries: validAutoSeries,
       fingerprints: fps,
       enrichedTimestamps: rec.enrichedTimestamps || {},
+      sensitivity: rec.sensitivity || 'balanced',
+      visualEnabled: rec.visualEnabled !== false,
       isFolderCulled: Boolean(rec.isFolderCulled),
       folderCulledAtMs: rec.folderCulledAtMs ?? null,
       updatedAtMs: rec.updatedAtMs || 0,
@@ -659,6 +673,7 @@ export async function saveFolderSeriesMemory(params: {
         const record: FolderSeriesMemoryRecord = {
           folderId: params.folderId,
           folderName: params.folderName || existing?.folderName || 'Složka',
+          groupingVersion: AUTO_SERIES_GROUPING_VERSION,
           autoSeries: params.autoSeries,
           fingerprints: mergedFps,
           enrichedTimestamps: mergedTs,

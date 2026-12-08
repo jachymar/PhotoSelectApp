@@ -1,4 +1,8 @@
-import { DrivePhotoFile } from './driveApi';
+import {
+  DrivePhotoFile,
+  getDriveRateLimitWaitMs,
+  waitForDriveRateLimitClear,
+} from './driveApi';
 import {
   waitForBackgroundSlot,
   waitForPreviewSlot,
@@ -412,10 +416,24 @@ class PreviewDecodeWorkerManager {
 
       // Prepare worker payload (check IndexedDB first so even cached blobs decode off-thread!)
       const cacheKey = `${item.file.id}:${item.variant}`;
+      const isDriveFile = !item.file.sourceKind || item.file.sourceKind === 'drive';
+      const isOfflineNow =
+        isDriveFile && typeof navigator !== 'undefined' && navigator.onLine === false;
+      const primaryIdb = await getCachedDetailPreview(cacheKey);
+      const secondaryIdb = primaryIdb
+        ? null
+        : await getCachedDetailPreview(
+            item.preferFullRawDecode ? `${item.file.id}:auto` : `${item.file.id}:full`
+          );
       const idbCached =
-        (await getCachedDetailPreview(cacheKey)) ||
-        (!item.preferFullRawDecode
-          ? await getCachedDetailPreview(`${item.file.id}:full`)
+        primaryIdb ||
+        (secondaryIdb &&
+        (!item.preferFullRawDecode ||
+          secondaryIdb.source === 'raw-embedded' ||
+          secondaryIdb.source === 'local-media' ||
+          secondaryIdb.source === 'drive-media' ||
+          isOfflineNow)
+          ? secondaryIdb
           : null);
 
       if (controller.signal.aborted || !this.desiredFileIds.has(item.file.id)) {
@@ -632,10 +650,10 @@ class PreviewDecodeWorkerManager {
 
   /**
    * Silently downloads & decodes a single file off the main thread in the Web Worker
-   * and persists its high-quality preview JPEG + micro-thumb directly into IndexedDB
-   * without transferring ImageBitmaps or bloating main-thread RAM.
+   * and persists its high-quality preview JPEG + micro-thumb directly into IndexedDB,
+   * returning structured status for the ResilientCr3BatchManager retry & network monitor.
    */
-  public async prewarmFileToIdbCache(
+  public async prewarmFileToIdbCacheDetailed(
     file: DrivePhotoFile,
     options: {
       accessToken?: string | null;
@@ -644,32 +662,54 @@ class PreviewDecodeWorkerManager {
       signal?: AbortSignal;
       onAuthExpired?: () => void;
     }
-  ): Promise<boolean> {
+  ): Promise<{
+    ok: boolean;
+    skipped?: boolean;
+    authExpired?: boolean;
+    networkError?: boolean;
+    error?: string;
+  }> {
     if (!file?.id || !options.folderId || options.signal?.aborted) {
-      return false;
+      return { ok: false, skipped: true };
     }
     if (this.activeJobsByFileId.has(file.id)) {
-      return false;
+      return { ok: false, skipped: true };
     }
 
     const cacheKey = `${file.id}:auto`;
     try {
       const existing = await getCachedDetailPreview(cacheKey);
       if (existing?.blob && existing.blob.size > 0) {
-        return true;
+        return { ok: true, skipped: true };
       }
     } catch {
       // Proceed to decode
     }
 
-    if (options.signal?.aborted) return false;
+    if (options.signal?.aborted) return { ok: false, skipped: true };
+    const isDriveSource = !file.sourceKind || file.sourceKind === 'drive';
+    if (isDriveSource) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return {
+          ok: false,
+          networkError: true,
+          error: 'No internet connection',
+        };
+      }
+      if (getDriveRateLimitWaitMs() > 0) {
+        await waitForDriveRateLimitClear(options.signal);
+        if (options.signal?.aborted) return { ok: false, skipped: true };
+      }
+    }
     await waitForBackgroundSlot(options.signal);
     if (options.signal?.aborted || this.activeJobsByFileId.has(file.id)) {
-      return false;
+      return { ok: false, skipped: true };
     }
 
     const worker = this.ensureWorker();
-    if (!worker) return false;
+    if (!worker) {
+      return { ok: false, error: 'Worker unavailable' };
+    }
 
     const sourceKind = file.sourceKind || 'drive';
     const transfers: Transferable[] = [];
@@ -699,7 +739,7 @@ class PreviewDecodeWorkerManager {
           file,
           options.signal || new AbortController().signal
         );
-        if (options.signal?.aborted) return false;
+        if (options.signal?.aborted) return { ok: false, skipped: true };
         if (prepared.preFetchedUrl) {
           payload.preFetchedUrl = prepared.preFetchedUrl;
         }
@@ -714,8 +754,11 @@ class PreviewDecodeWorkerManager {
           payload.preFetchedBuffer = prepared.preFetchedBuffer;
           transfers.push(prepared.preFetchedBuffer);
         }
-      } catch {
-        return false;
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Android SAF read failed',
+        };
       }
     }
 
@@ -759,7 +802,7 @@ class PreviewDecodeWorkerManager {
     if (options.signal) {
       if (options.signal.aborted) {
         this.activeJobsByJobId.delete(jobId);
-        return false;
+        return { ok: false, skipped: true };
       }
       options.signal.addEventListener('abort', onExternalAbort, { once: true });
     }
@@ -793,14 +836,34 @@ class PreviewDecodeWorkerManager {
       }
 
       if (options.signal?.aborted || controller.signal.aborted) {
-        return false;
+        return { ok: false, skipped: true };
       }
 
       if (workerResponse.type === 'error') {
         if (workerResponse.authExpired) {
           options.onAuthExpired?.();
+          return {
+            ok: false,
+            authExpired: true,
+            error: workerResponse.error || 'Authentication expired',
+          };
         }
-        return false;
+        const errText = (workerResponse.error || '').toLowerCase();
+        const isNetErr =
+          isDriveSource &&
+          ((typeof navigator !== 'undefined' && navigator.onLine === false) ||
+            errText.includes('připojení k internetu') ||
+            errText.includes('failed to fetch') ||
+            errText.includes('network') ||
+            errText.includes('load failed') ||
+            errText.includes('timeout') ||
+            errText.includes('timed out') ||
+            errText.includes('aborted'));
+        return {
+          ok: false,
+          networkError: isNetErr,
+          error: workerResponse.error || 'Preview decode failed',
+        };
       }
 
       if (workerResponse.blob && workerResponse.blob.size > 0) {
@@ -827,16 +890,39 @@ class PreviewDecodeWorkerManager {
             skipMemoryUrl: true,
           });
         }
-        return true;
+        return { ok: true };
       }
 
-      return false;
-    } catch {
-      return false;
+      return { ok: false, error: 'Empty decoded preview blob' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Preview decode error';
+      const isNetErr =
+        isDriveSource &&
+        (typeof navigator !== 'undefined' && navigator.onLine === false);
+      return { ok: false, networkError: isNetErr, error: msg };
     } finally {
       options.signal?.removeEventListener('abort', onExternalAbort);
       this.activeJobsByJobId.delete(jobId);
     }
+  }
+
+  /**
+   * Silently downloads & decodes a single file off the main thread in the Web Worker
+   * and persists its high-quality preview JPEG + micro-thumb directly into IndexedDB
+   * without transferring ImageBitmaps or bloating main-thread RAM.
+   */
+  public async prewarmFileToIdbCache(
+    file: DrivePhotoFile,
+    options: {
+      accessToken?: string | null;
+      folderId: string;
+      isCulled?: boolean;
+      signal?: AbortSignal;
+      onAuthExpired?: () => void;
+    }
+  ): Promise<boolean> {
+    const res = await this.prewarmFileToIdbCacheDetailed(file, options);
+    return res.ok;
   }
 }
 

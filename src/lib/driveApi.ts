@@ -155,15 +155,105 @@ export function isSupportedPhoto(file: {
   return { supported: false, isRaw: false, ext };
 }
 
+let driveRateLimitUntilMs = 0;
+
+export function getDriveRateLimitWaitMs(): number {
+  return Math.max(0, driveRateLimitUntilMs - Date.now());
+}
+
+export function noteDriveRateLimit(cooldownMs = 3500): void {
+  const clamped = Math.max(1500, Math.min(15_000, cooldownMs));
+  const until = Date.now() + clamped;
+  if (until > driveRateLimitUntilMs) {
+    driveRateLimitUntilMs = until;
+  }
+}
+
+export async function waitForDriveRateLimitClear(
+  signal?: AbortSignal
+): Promise<void> {
+  const waitMs = getDriveRateLimitWaitMs();
+  if (waitMs <= 0) return;
+  await new Promise<void>((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, waitMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function parseRetryAfterMs(headerVal: string | null): number | null {
+  if (!headerVal) return null;
+  const secs = Number(headerVal);
+  if (Number.isFinite(secs) && secs > 0) {
+    return Math.min(12_000, Math.round(secs * 1000));
+  }
+  return null;
+}
+
+async function isDriveRetryable403(response: Response): Promise<boolean> {
+  if (response.status !== 403) return false;
+  try {
+    const text = (await response.clone().text()).toLowerCase();
+    return (
+      text.includes('ratelimitexceeded') ||
+      text.includes('userratelimitexceeded') ||
+      text.includes('downloadquotaexceeded') ||
+      text.includes('backenderror') ||
+      text.includes('sharingratelimitexceeded') ||
+      text.includes('too many requests')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function driveFetch(
   url: string,
   token: string,
   init: RequestInit = {},
-  retries = 2,
-  timeoutMs = 16_000
+  retries = 3,
+  timeoutMs = 20_000
 ): Promise<Response> {
   let attempt = 0;
   while (true) {
+    if (init.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error(
+        tr(
+          'Chybí připojení k internetu. Jakmile se obnoví, fotky se znovu načtou.',
+          'No internet connection. Photos will reload automatically once back online.'
+        )
+      );
+    }
+
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${token}`);
 
@@ -196,10 +286,19 @@ async function driveFetch(
       if (init.signal?.aborted) {
         throw err;
       }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error(
+          tr(
+            'Chybí připojení k internetu. Jakmile se obnoví, fotky se znovu načtou.',
+            'No internet connection. Photos will reload automatically once back online.'
+          )
+        );
+      }
       if (attempt < retries) {
         attempt++;
-        const delayMs = 450 * Math.pow(2, attempt - 1);
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        const jitter = Math.floor(Math.random() * 250);
+        const delayMs = Math.min(6000, 650 * Math.pow(2, attempt - 1) + jitter);
+        await sleepWithAbort(delayMs, init.signal ?? undefined);
         continue;
       }
       if (timedOut) {
@@ -220,15 +319,28 @@ async function driveFetch(
       throw new AuthExpiredError();
     }
 
-    // Retry transient rate limits or 5xx Drive errors
+    const retryable403 =
+      response.status === 403 && (await isDriveRetryable403(response));
+    const isRateLimited = response.status === 429 || retryable403;
+    const isTransientServer = response.status >= 500;
+
+    if (isRateLimited) {
+      const retryAfter = parseRetryAfterMs(response.headers.get('Retry-After'));
+      noteDriveRateLimit(retryAfter ? retryAfter * 1.5 : 4000 * (attempt + 1));
+    }
+
+    // Retry transient rate limits (429 / 403 rateLimitExceeded) or 5xx Drive errors
     if (
-      (response.status === 429 || response.status >= 500) &&
+      (isRateLimited || isTransientServer) &&
       attempt < retries &&
       !init.signal?.aborted
     ) {
       attempt++;
-      const delayMs = 450 * Math.pow(2, attempt - 1);
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const retryAfter = parseRetryAfterMs(response.headers.get('Retry-After'));
+      const jitter = Math.floor(Math.random() * 350);
+      const delayMs =
+        retryAfter ?? Math.min(8000, 800 * Math.pow(2, attempt - 1) + jitter);
+      await sleepWithAbort(delayMs, init.signal ?? undefined);
       continue;
     }
 

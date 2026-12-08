@@ -142,6 +142,37 @@ async function fetchWithTimeout(
   }
 }
 
+async function sleepInWorker(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function isWorkerDriveRateLimit403(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  try {
+    const txt = (await res.clone().text()).toLowerCase();
+    return (
+      txt.includes('ratelimitexceeded') ||
+      txt.includes('userratelimitexceeded') ||
+      txt.includes('downloadquotaexceeded') ||
+      txt.includes('backenderror') ||
+      txt.includes('too many requests')
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function fetchDriveBytesInWorker(
   token: string,
   fileId: string,
@@ -158,15 +189,60 @@ async function fetchDriveBytesInWorker(
     fileId
   )}?alt=media&supportsAllDrives=true`;
 
-  const timeoutMs = range ? 14_000 : 22_000;
-  const res = await fetchWithTimeout(url, { headers, signal }, timeoutMs);
-  if (res.status === 401) {
-    throw new WorkerAuthExpiredError();
+  const timeoutMs = range ? 20_000 : 28_000;
+  const maxRetries = 2;
+  let attempt = 0;
+
+  while (true) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Chybí připojení k internetu.');
+    }
+
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(url, { headers, signal }, timeoutMs);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('Chybí připojení k internetu.');
+      }
+      if (attempt < maxRetries) {
+        attempt++;
+        const delayMs = 750 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 300);
+        await sleepInWorker(delayMs, signal);
+        continue;
+      }
+      throw err;
+    }
+
+    if (res.status === 401) {
+      throw new WorkerAuthExpiredError();
+    }
+
+    const retryable =
+      res.status === 429 ||
+      res.status >= 500 ||
+      (res.status === 403 && (await isWorkerDriveRateLimit403(res)));
+
+    if (retryable && attempt < maxRetries && !signal.aborted) {
+      attempt++;
+      const retryAfterSec = Number(res.headers.get('Retry-After') || 0);
+      const delayMs =
+        Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(10_000, retryAfterSec * 1000)
+          : 900 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 350);
+      await sleepInWorker(delayMs, signal);
+      continue;
+    }
+
+    if (!res.ok && res.status !== 206) {
+      throw new Error(`Nepodařilo se stáhnout náhled souboru (${res.status}).`);
+    }
+    return await res.arrayBuffer();
   }
-  if (!res.ok && res.status !== 206) {
-    throw new Error(`Nepodařilo se stáhnout náhled souboru (${res.status}).`);
-  }
-  return await res.arrayBuffer();
 }
 
 async function readSliceInWorker(
@@ -802,13 +878,29 @@ async function handleDecodeJob(
     // If we still need a real Blob (preferFullRawDecode, missing thumbnailLink, or cacheOnly after CDN CORS block)
     if (!resolvedBlob) {
       if (payload.isRaw) {
-        const extracted = await extractRawPreviewBlobInWorker(payload, signal);
+        let extracted: { blob: Blob; exif?: ParsedExif } | null = null;
+        let rawErr: unknown = null;
+        try {
+          extracted = await extractRawPreviewBlobInWorker(payload, signal);
+        } catch (err) {
+          if (
+            err instanceof WorkerAuthExpiredError ||
+            (err as { name?: string })?.name === 'AbortError'
+          ) {
+            throw err;
+          }
+          rawErr = err;
+        }
         if (extracted) {
           resolvedBlob = extracted.blob;
           resolvedExif = extracted.exif;
           resolvedSource = 'raw-embedded';
           allowDownscale = Boolean(payload.cacheOnly);
-        } else if (driveThumbUrl) {
+        } else if (
+          driveThumbUrl &&
+          !payload.cacheOnly &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
           if (signal.aborted) return;
           workerScope.postMessage({
             type: 'decoded',
@@ -818,6 +910,8 @@ async function handleDecodeJob(
             source: 'drive-thumbnail',
           });
           return;
+        } else if (rawErr) {
+          throw rawErr;
         } else {
           throw new Error(
             `Soubor ${payload.name} neobsahuje čitelný náhled JPEG.`

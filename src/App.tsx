@@ -641,16 +641,82 @@ export default function App() {
     }
   }, [abortFolderStream]);
 
+  // Proactively silently refresh the native Android Google Drive OAuth token every 40 minutes
+  // (and on reconnect/resume after >35 min) so culling 600+ photos never hits an expired 1-hour token.
+  const lastDriveTokenRefreshAtRef = useRef<number>(Date.now());
+  useEffect(() => {
+    if (!accessToken) return;
+    lastDriveTokenRefreshAtRef.current = Date.now();
+    if (!window.FrameCullNative?.silentRefreshDriveToken) return;
+
+    let cancelled = false;
+    const maybeSilentRefresh = async (force: boolean) => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      const elapsed = Date.now() - lastDriveTokenRefreshAtRef.current;
+      if (!force && elapsed < 35 * 60 * 1000) return;
+
+      const refreshed = await trySilentNativeDriveRefresh(false);
+      if (cancelled) return;
+      if (refreshed?.accessToken) {
+        lastDriveTokenRefreshAtRef.current = Date.now();
+        if (refreshed.user) {
+          setUser(refreshed.user);
+        }
+        setAccessToken((prev) =>
+          prev === refreshed.accessToken ? prev : refreshed.accessToken
+        );
+        setNeedsAuth(false);
+        setAuthError(null);
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void maybeSilentRefresh(true);
+    }, 40 * 60 * 1000);
+
+    const onOnline = () => {
+      void maybeSilentRefresh(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void maybeSilentRefresh(false);
+      }
+    };
+
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [accessToken]);
+
   const handleAuthExpired = useCallback(() => {
     void (async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        // Never wipe session or kick the user out of the studio while offline
+        return;
+      }
+
       const refreshed = await trySilentNativeDriveRefresh(true);
       if (refreshed?.accessToken) {
+        lastDriveTokenRefreshAtRef.current = Date.now();
         if (refreshed.user) {
           setUser(refreshed.user);
         }
         setAccessToken(refreshed.accessToken);
         setNeedsAuth(false);
         setAuthError(null);
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return;
       }
 

@@ -189,7 +189,7 @@ export function groupShotsByExifInterval(
   shots: PhotoShotItem[],
   maxGapMs = 3000
 ): PhotoBurstGroup[] {
-  return groupShotsIntoSeries(shots, {
+  return groupShotsIntoSeries(orderShotsChronologically(shots), {
     maxGapMs,
     visualEnabled: false,
     fingerprints: {},
@@ -238,8 +238,9 @@ function getCachedPairSimilarity(
 
 /**
  * Strictly adjacent O(N) series grouping:
- * - Each photo `ordered[i]` is ONLY ever compared with its immediate neighbor `ordered[i - 1]`.
- * - Never skips intermediate photos ("nikdy ne na přeskáčku").
+ * - Preserves the exact displayed order of `shots` (never re-sorts photos out of filmstrip order).
+ * - Each photo `ordered[i]` can ONLY ever join the series ending at its immediate left neighbor `ordered[i - 1]`.
+ * - Never skips intermediate photos ("nikdy ne na přeskáčku / ne okolo").
  * - Single linear pass O(N) with cached pair metrics for sub-millisecond updates during progressive loading.
  * - Users can still manually group or merge any photos across series via `ManualLockedSeries`.
  */
@@ -257,45 +258,9 @@ export function groupShotsIntoSeries(
 
   if (shots.length < 2) return [];
 
-  // Check if shots are already in chronological order to avoid unnecessary sort allocations
-  let alreadyOrdered = true;
-  for (let i = 1; i < shots.length; i++) {
-    const prevT = shots[i - 1].takenAtMs;
-    const currT = shots[i].takenAtMs;
-    if (prevT !== null && currT !== null && currT < prevT) {
-      alreadyOrdered = false;
-      break;
-    }
-    if (prevT === null && currT !== null) {
-      alreadyOrdered = false;
-      break;
-    }
-  }
-
-  const ordered = alreadyOrdered
-    ? shots
-    : [...shots]
-        .map((shot, originalIdx) => ({ shot, originalIdx }))
-        .sort((a, b) => {
-          const ta = a.shot.takenAtMs;
-          const tb = b.shot.takenAtMs;
-          if (ta !== null && tb !== null) {
-            if (ta !== tb) return ta - tb;
-            return a.shot.primary.name.localeCompare(
-              b.shot.primary.name,
-              undefined,
-              {
-                numeric: true,
-                sensitivity: 'base',
-              }
-            );
-          }
-          if (ta !== null) return -1;
-          if (tb !== null) return 1;
-          return a.originalIdx - b.originalIdx;
-        })
-        .map((entry) => entry.shot);
-
+  // Always preserve the exact displayed filmstrip/gallery order so adjacent comparisons
+  // strictly compare neighboring photos as seen by the user (never shuffling null-EXIF shots).
+  const ordered = shots;
   const n = ordered.length;
   const getFpWithId = (
     idx: number
@@ -394,13 +359,25 @@ export function groupShotsIntoSeries(
 
     const hasBothTimes = prev.takenAtMs !== null && curr.takenAtMs !== null;
     const diffMs = hasBothTimes
-      ? (curr.takenAtMs as number) - (prev.takenAtMs as number)
+      ? Math.abs((curr.takenAtMs as number) - (prev.takenAtMs as number))
       : -1;
 
     // Prevent any single auto-series from spanning more than 3 minutes total
+    const nextMinTime =
+      curr.takenAtMs !== null
+        ? runMinTime === null
+          ? curr.takenAtMs
+          : Math.min(runMinTime, curr.takenAtMs)
+        : runMinTime;
+    const nextMaxTime =
+      curr.takenAtMs !== null
+        ? runMaxTime === null
+          ? curr.takenAtMs
+          : Math.max(runMaxTime, curr.takenAtMs)
+        : runMaxTime;
     const candidateTotalSpanMs =
-      runMinTime !== null && curr.takenAtMs !== null
-        ? curr.takenAtMs - runMinTime
+      nextMinTime !== null && nextMaxTime !== null
+        ? nextMaxTime - nextMinTime
         : 0;
     const withinTotalSpan = candidateTotalSpanMs <= HIGH_MATCH_VISUAL_MAX_GAP_MS;
 
@@ -600,15 +577,56 @@ export function mergeManualAndAutoSeries(
 
   if (includeAuto) {
     for (const ag of autoGroups) {
-      const remaining = ag.shots.filter((s) => !lockedShotIds.has(s.id));
-      const distinctStems = new Set(remaining.map((s) => s.stem));
-      if (remaining.length >= 2 && distinctStems.size >= 2) {
-        const firstIdx = shotIndexById.get(remaining[0].id) ?? 0;
+      // Strictly split every automatic series into contiguous runs of immediately adjacent shots
+      // in `allOrderedShots` (currIdx === prevIdx + 1) so no gap or manual edit can ever leave
+      // non-adjacent shots grouped inside an automatic series.
+      const indexed: Array<{ idx: number; shot: PhotoShotItem }> = [];
+      const seenInGroup = new Set<string>();
+      for (const s of ag.shots) {
+        if (lockedShotIds.has(s.id) || seenInGroup.has(s.id)) continue;
+        const idx = shotIndexById.get(s.id);
+        if (idx === undefined) continue;
+        seenInGroup.add(s.id);
+        indexed.push({ idx, shot: s });
+      }
+      if (indexed.length < 2) continue;
+      indexed.sort((a, b) => a.idx - b.idx);
+
+      const contiguousRuns: Array<{ firstIdx: number; shots: PhotoShotItem[] }> = [];
+      let currentRun: PhotoShotItem[] = [indexed[0].shot];
+      let currentStartIdx = indexed[0].idx;
+      let prevIdx = indexed[0].idx;
+
+      for (let k = 1; k < indexed.length; k++) {
+        const entry = indexed[k];
+        if (entry.idx === prevIdx + 1) {
+          currentRun.push(entry.shot);
+        } else {
+          if (currentRun.length >= 2) {
+            contiguousRuns.push({ firstIdx: currentStartIdx, shots: currentRun });
+          }
+          currentRun = [entry.shot];
+          currentStartIdx = entry.idx;
+        }
+        prevIdx = entry.idx;
+      }
+      if (currentRun.length >= 2) {
+        contiguousRuns.push({ firstIdx: currentStartIdx, shots: currentRun });
+      }
+
+      for (let r = 0; r < contiguousRuns.length; r++) {
+        const run = contiguousRuns[r];
+        const distinctStems = new Set(run.shots.map((s) => s.stem));
+        if (distinctStems.size < 2) continue;
+        const groupId =
+          contiguousRuns.length === 1
+            ? ag.id
+            : `${ag.id}-r${run.firstIdx}`;
         resolvedGroups.push({
-          firstIdx,
+          firstIdx: run.firstIdx,
           group: buildBurstGroupFromOrderedShots(
-            ag.id,
-            remaining,
+            groupId,
+            run.shots,
             ag.matchReason,
             false
           ),

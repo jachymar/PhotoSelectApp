@@ -20,10 +20,16 @@ import {
   type ResolvedPhotoMedia,
 } from './rawParser';
 import type { PhotoShotItem } from './burstGrouping';
+import {
+  ResilientCr3BatchManager,
+  isLikelyNetworkFailure,
+} from './resilientCr3BatchManager';
 
 export type FolderPreloadStatus =
   | 'idle'
   | 'running'
+  | 'reconnecting'
+  | 'paused-network'
   | 'paused-series'
   | 'completed'
   | 'cancelled'
@@ -36,6 +42,8 @@ export interface FolderPreloadProgress {
   converted: number;
   skipped: number;
   failed: number;
+  retryQueueCount: number;
+  lastProcessedIndex: number;
   bytesStored: number;
   currentFileName: string;
   errorMessage?: string;
@@ -228,6 +236,8 @@ export async function preloadAndConvertFolderPreviews(params: {
     converted: 0,
     skipped: 0,
     failed: 0,
+    retryQueueCount: 0,
+    lastProcessedIndex: 0,
     bytesStored: 0,
     currentFileName: '',
   };
@@ -256,80 +266,98 @@ export async function preloadAndConvertFolderPreviews(params: {
     return progress;
   }
 
-  const pendingShots: PhotoShotItem[] = [];
-  for (const shot of shots) {
-    const id = shot.primary.id;
-    if (detailFileIds.has(id) && microThumbFileIds.has(id)) {
-      progress.skipped += 1;
-      progress.processed += 1;
-    } else {
-      pendingShots.push(shot);
-    }
-  }
+  const requiresNetwork = shots.some(
+    (s) => !s.primary.sourceKind || s.primary.sourceKind === 'drive'
+  );
 
-  emit(true);
+  let fatalAuthError: AuthExpiredError | null = null;
 
-  if (pendingShots.length === 0) {
-    progress.status = 'completed';
-    emit(true);
-    return progress;
-  }
-
-  let cursor = 0;
-  let fatalAuthErrorMessage: string | null = null;
-
-  const waitWhilePaused = async () => {
-    while (!signal.aborted) {
+  const waitWhilePausedForSeries = async (slotSignal: AbortSignal) => {
+    while (!slotSignal.aborted) {
       if (isOpenSeriesPriorityActive()) {
         if (progress.status !== 'paused-series') {
           progress.status = 'paused-series';
           emit(true);
         }
-        await waitForBackgroundSlot(signal);
+        await waitForBackgroundSlot(slotSignal);
         continue;
       }
       if (progress.status === 'paused-series') {
         progress.status = 'running';
         emit(true);
       }
-      await waitForBackgroundSlot(signal);
+      await waitForBackgroundSlot(slotSignal);
       return;
     }
   };
 
-  const worker = async () => {
-    while (!signal.aborted && !fatalAuthErrorMessage) {
-      await waitWhilePaused();
-      if (signal.aborted || fatalAuthErrorMessage) return;
-
-      const idx = cursor++;
-      if (idx >= pendingShots.length) return;
-
-      const shot = pendingShots[idx];
+  const batchManager = new ResilientCr3BatchManager<PhotoShotItem>({
+    folderId,
+    items: shots,
+    getDescriptor: (shot) => ({
+      fileId: shot.primary.id,
+      fileName: shot.primary.name,
+      fileExtension: shot.primary.fileExtension,
+      isRaw: shot.primary.isRaw,
+    }),
+    requiresNetwork,
+    concurrency: requiresNetwork ? 1 : 2,
+    itemSpacingMs: requiresNetwork ? 180 : 12,
+    networkPauseThresholdMs: 30_000,
+    maxRawRetries: 5,
+    maxStandardRetries: 3,
+    shouldSkip: (shot) =>
+      detailFileIds.has(shot.primary.id) &&
+      microThumbFileIds.has(shot.primary.id),
+    waitForSlot: waitWhilePausedForSeries,
+    onAuthExpired: (err) => {
+      fatalAuthError = err;
+    },
+    onStateChange: (snap) => {
+      progress.processed = snap.processedCount;
+      progress.converted = snap.succeededCount;
+      progress.skipped = snap.skippedCount;
+      progress.failed = snap.failedPermanentCount;
+      progress.retryQueueCount = snap.retryQueueSize;
+      progress.lastProcessedIndex = snap.currentIndex;
+      progress.currentFileName = snap.currentFileName;
+      if (snap.errorMessage) {
+        progress.errorMessage = snap.errorMessage;
+      }
+      if (progress.status !== 'paused-series' || snap.status === 'paused-network') {
+        progress.status = snap.status;
+      }
+      emit(
+        snap.status === 'paused-network' ||
+          snap.status === 'reconnecting' ||
+          snap.status === 'completed' ||
+          snap.status === 'cancelled' ||
+          snap.status === 'error'
+      );
+    },
+    processItem: async (shot, _idx, { signal: itemSignal }) => {
       const file = shot.primary;
       const needsDetail = !detailFileIds.has(file.id);
       const needsMicro = !microThumbFileIds.has(file.id);
 
-      progress.currentFileName = file.name;
-      emit();
+      let convertedDetailBlob: Blob | null = null;
+      let detailSource: ResolvedPhotoMedia['source'] = 'local-media';
+      let detailExif: ParsedExif | undefined;
 
       try {
-        let convertedDetailBlob: Blob | null = null;
-        let detailSource: ResolvedPhotoMedia['source'] = 'local-media';
-        let detailExif: ParsedExif | undefined;
-
         if (needsDetail) {
           const resolved = await resolveSourcePreviewBlobForPreload(
             accessToken,
             file,
-            signal
+            itemSignal
           );
-          if (signal.aborted) return;
+          if (itemSignal.aborted) {
+            return { outcome: 'skip' };
+          }
 
           if (resolved && resolved.blob.size > 0) {
             detailSource = resolved.source;
             detailExif = resolved.exif;
-            // Convert / normalize orientation to crisp upright display JPEG
             const converted = await runSerializedFullBlobDownscale(() =>
               downscaleBlobToJpegBlob(
                 resolved.blob,
@@ -337,7 +365,9 @@ export async function preloadAndConvertFolderPreviews(params: {
                 DETAIL_JPEG_QUALITY
               )
             );
-            if (signal.aborted) return;
+            if (itemSignal.aborted) {
+              return { outcome: 'skip' };
+            }
 
             convertedDetailBlob =
               converted && converted.size > 0 ? converted : resolved.blob;
@@ -358,13 +388,13 @@ export async function preloadAndConvertFolderPreviews(params: {
           }
         }
 
-        if (needsMicro && !signal.aborted) {
+        if (needsMicro && !itemSignal.aborted) {
           let microSourceBlob: Blob | null = convertedDetailBlob;
           if (!microSourceBlob) {
             microSourceBlob = await extractFastHeaderThumbnailBlob(
               accessToken,
               file,
-              signal
+              itemSignal
             ).catch(() => null);
           }
           if (!microSourceBlob && !file.isRaw && file.localFile) {
@@ -382,7 +412,7 @@ export async function preloadAndConvertFolderPreviews(params: {
                       MICRO_JPEG_QUALITY
                     )
                   );
-            if (microBlob && microBlob.size > 0 && !signal.aborted) {
+            if (microBlob && microBlob.size > 0 && !itemSignal.aborted) {
               await saveMicroThumb({
                 fileId: file.id,
                 folderId,
@@ -397,54 +427,48 @@ export async function preloadAndConvertFolderPreviews(params: {
         }
 
         if (convertedDetailBlob || !needsDetail) {
-          progress.converted += 1;
-        } else {
-          progress.failed += 1;
+          return { outcome: 'success' };
         }
+        return {
+          outcome: 'retryable-error',
+          errorMessage: `No readable preview extracted for ${file.name}`,
+        };
       } catch (err) {
         if (err instanceof AuthExpiredError) {
-          fatalAuthErrorMessage = err.message;
           throw err;
         }
-        if ((err as { name?: string })?.name === 'AbortError' || signal.aborted) {
-          return;
+        if (
+          (err as { name?: string })?.name === 'AbortError' ||
+          itemSignal.aborted
+        ) {
+          return { outcome: 'skip' };
         }
-        progress.failed += 1;
-      } finally {
-        if (!signal.aborted) {
-          progress.processed += 1;
-          emit();
+        const msg = err instanceof Error ? err.message : String(err);
+        if (requiresNetwork && isLikelyNetworkFailure(err)) {
+          return { outcome: 'network-error', errorMessage: msg };
         }
+        return { outcome: 'retryable-error', errorMessage: msg };
       }
+    },
+  });
 
-      // Yield briefly to keep UI & GC smooth during sustained conversion
-      await new Promise<void>((r) => window.setTimeout(r, 12));
-    }
-  };
+  const finalSnap = await batchManager.run(signal);
 
-  try {
-    // Bounded concurrency of 2 keeps RAM flat while converting swiftly
-    const concurrency = Math.min(2, pendingShots.length);
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  } catch (err) {
-    if (err instanceof AuthExpiredError) {
-      progress.status = 'error';
-      progress.errorMessage = err.message;
-      emit(true);
-      throw err;
-    }
-  }
-
-  if (signal.aborted) {
-    progress.status = 'cancelled';
-  } else if (fatalAuthErrorMessage) {
-    progress.status = 'error';
-    progress.errorMessage = fatalAuthErrorMessage;
-  } else {
-    progress.status = 'completed';
-    progress.currentFileName = '';
+  progress.processed = finalSnap.processedCount;
+  progress.converted = finalSnap.succeededCount;
+  progress.skipped = finalSnap.skippedCount;
+  progress.failed = finalSnap.failedPermanentCount;
+  progress.retryQueueCount = finalSnap.retryQueueSize;
+  progress.lastProcessedIndex = finalSnap.currentIndex;
+  progress.status = finalSnap.status;
+  progress.currentFileName = finalSnap.currentFileName;
+  if (finalSnap.errorMessage) {
+    progress.errorMessage = finalSnap.errorMessage;
   }
 
   emit(true);
+  if (fatalAuthError) {
+    throw fatalAuthError;
+  }
   return progress;
 }

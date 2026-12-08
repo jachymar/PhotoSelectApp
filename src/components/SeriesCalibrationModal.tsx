@@ -139,19 +139,14 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
       pairs.push({ pairKey: key, shotA, shotB, timeDiffMs });
     };
 
-    // 1. Consecutive pairs right around the active photo (e.g. shots 1-2, 2-3, 3-4, 4-5, 5-6)
-    const startLocal = Math.max(0, activeIdx - 3);
-    const endLocal = Math.min(shots.length - 2, activeIdx + 8);
+    // 1. Consecutive pairs right around the active photo (strictly adjacent: i and i + 1 only)
+    const startLocal = Math.max(0, activeIdx - 4);
+    const endLocal = Math.min(shots.length - 2, activeIdx + 10);
     for (let i = startLocal; i <= endLocal; i++) {
       addPair(i, i + 1);
     }
 
-    // 2. Also add a few nearby non-adjacent pairs around active photo (skip-1) within time cap
-    for (let i = Math.max(0, activeIdx - 2); i <= Math.min(shots.length - 3, activeIdx + 4); i++) {
-      addPair(i, i + 2);
-    }
-
-    // 3. Add sample pairs distributed across the folder so calibration generalizes well
+    // 2. Add strictly adjacent sample pairs distributed across the folder so calibration generalizes well
     const step = Math.max(1, Math.floor((shots.length - 1) / 14));
     for (let i = 0; i < shots.length - 1 && pairs.length < 26; i += step) {
       addPair(i, i + 1);

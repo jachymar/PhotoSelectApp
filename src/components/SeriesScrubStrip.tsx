@@ -88,7 +88,6 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
   isEditingSeries,
   isMultiSelectMode,
   isLockedManual = false,
-  seriesPositionLabel,
   hasPrevSeries = false,
   hasNextSeries = false,
   selectedMultiIds,
@@ -774,29 +773,24 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
           ) : (
             <>
               {!isEditingSeries && (hasPrevSeries || hasNextSeries) && (
-                <div className="inline-flex items-center rounded-md border border-zinc-700/90 bg-[#141417] overflow-hidden shrink-0">
+                <div className="inline-flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={onPrevSeries}
                     disabled={!hasPrevSeries}
                     title={t('Předchozí série', 'Previous series')}
                     aria-label={t('Předchozí série', 'Previous series')}
-                    className="min-h-[28px] sm:min-h-[30px] px-1.5 inline-flex items-center justify-center text-zinc-200 hover:text-amber-300 hover:bg-zinc-800/80 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    className="min-h-[30px] sm:min-h-[32px] w-7 inline-flex items-center justify-center rounded-md border border-zinc-700/80 bg-[#141417] text-zinc-200 hover:text-amber-300 hover:border-zinc-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
-                  {seriesPositionLabel && (
-                    <span className="px-1 font-mono text-[10px] text-zinc-300 tabular-nums select-none whitespace-nowrap">
-                      {seriesPositionLabel}
-                    </span>
-                  )}
                   <button
                     type="button"
                     onClick={onNextSeries}
                     disabled={!hasNextSeries}
                     title={t('Další série', 'Next series')}
                     aria-label={t('Další série', 'Next series')}
-                    className="min-h-[28px] sm:min-h-[30px] px-1.5 inline-flex items-center justify-center text-zinc-200 hover:text-amber-300 hover:bg-zinc-800/80 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    className="min-h-[30px] sm:min-h-[32px] w-7 inline-flex items-center justify-center rounded-md border border-zinc-700/80 bg-[#141417] text-zinc-200 hover:text-amber-300 hover:border-zinc-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   >
                     <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
