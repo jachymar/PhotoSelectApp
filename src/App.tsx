@@ -2905,7 +2905,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           onClick={() => setBgStartedNotice(null)}
-          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 backdrop-blur-sm p-3 sm:p-5"
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 backdrop-blur-sm px-3 sm:px-5 modal-safe"
         >
           <div
             onClick={(e) => e.stopPropagation()}

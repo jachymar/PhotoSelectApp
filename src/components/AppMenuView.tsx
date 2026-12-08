@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Check,
   Cloud,
   Copy,
@@ -71,6 +72,10 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
 import { PhotoOverlaySettingsPanel } from './PhotoOverlaySettingsPanel';
 import { BackgroundProcessesSection } from './BackgroundProcessesSection';
+import {
+  CollapsibleSettingsRow,
+  SettingsGroup,
+} from './CollapsibleSettingsRow';
 import type { BackgroundTaskItem } from '../lib/backgroundTasks';
 
 interface AppMenuViewProps {
@@ -130,6 +135,23 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const { lang, isEn, setLang, t, formatNumber, plural } = useI18n();
   const partialResetOptions = getPartialResetOptions(lang);
   const [confirmMenuResetAll, setConfirmMenuResetAll] = useState(false);
+
+  type MenuSectionId =
+    | 'overlay'
+    | 'haptics'
+    | 'editor'
+    | 'language'
+    | 'account'
+    | 'updates'
+    | 'reset'
+    | 'cache'
+    | 'processes';
+  const [openSection, setOpenSection] = useState<MenuSectionId | null>(() =>
+    authError ? 'account' : null
+  );
+  const toggleSection = (id: MenuSectionId) => {
+    setOpenSection((prev) => (prev === id ? null : id));
+  };
 
   const [haptics, setHaptics] = useState<HapticSettings>(() =>
     loadHapticSettings()
@@ -647,499 +669,187 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (authError) {
+      setOpenSection('account');
+    }
+  }, [authError]);
+
+  useEffect(() => {
+    if (isDownloadingApk) {
+      setOpenSection('updates');
+    }
+  }, [isDownloadingApk]);
+
+  const overlayFieldCount = [
+    photoOverlay.showFileName,
+    photoOverlay.showExposure,
+    photoOverlay.showFocalLength,
+    photoOverlay.showCamera,
+    photoOverlay.showLens,
+    photoOverlay.showDateTaken,
+    photoOverlay.showFileDetails,
+  ].filter(Boolean).length;
+
+  const overlaySummary = (() => {
+    const histLabel =
+      photoOverlay.histogramMode === 'rgb' ? 'RGB' : t('Jas', 'Luma');
+    if (overlayFieldCount === 0 && !photoOverlay.showHistogram) {
+      return t('Vše skryto', 'All hidden');
+    }
+    if (overlayFieldCount > 0 && photoOverlay.showHistogram) {
+      return `${plural(
+        overlayFieldCount,
+        ['údaj', 'údaje', 'údajů'],
+        ['field', 'fields']
+      )} · ${t('Histogram', 'Histogram')} ${histLabel}`;
+    }
+    if (overlayFieldCount > 0) {
+      return plural(
+        overlayFieldCount,
+        ['údaj na fotce', 'údaje na fotce', 'údajů na fotce'],
+        ['field on photo', 'fields on photo']
+      );
+    }
+    return `${t('Pouze histogram', 'Histogram only')} (${histLabel})`;
+  })();
+
+  const hapticsSummary = haptics.enabled
+    ? `${t('Zapnuto', 'On')} · ${
+        haptics.intensity === 'light'
+          ? t('Jemná', 'Light')
+          : haptics.intensity === 'heavy'
+            ? t('Výrazná', 'Strong')
+            : t('Střední', 'Medium')
+      }`
+    : t('Vypnuto', 'Off');
+
+  const accountSummary = authError ? (
+    <span className="text-rose-400">
+      {t('Vyžaduje pozornost', 'Attention needed')}
+    </span>
+  ) : isAuthenticated && hasDriveToken ? (
+    <span className="text-emerald-400/90">
+      {displayEmail
+        ? `${displayEmail} · ${t('Připojeno', 'Connected')}`
+        : t('Připojeno', 'Connected')}
+    </span>
+  ) : displayEmail ? (
+    `${displayEmail} · ${t('Zapamatován', 'Remembered')}`
+  ) : (
+    t('Nepřihlášeno', 'Not signed in')
+  );
+
+  const updatesSummary = isDownloadingApk ? (
+    <span className="text-amber-300 tabular-nums">
+      {t('Stahuji aktualizaci…', 'Downloading update…')}{' '}
+      {isEn ? `${downloadPercent}%` : `${downloadPercent} %`}
+    </span>
+  ) : updateCheck?.status === 'update_available' ? (
+    <span className="text-amber-300 font-medium">
+      {t('Nová verze', 'New version')} {updateCheck.release.tagName}
+    </span>
+  ) : updateCheck?.status === 'up_to_date' ? (
+    <span className="tabular-nums">
+      {installedLabel} · {t('aktuální', 'up to date')}
+    </span>
+  ) : (
+    <span className="tabular-nums">
+      {installedLabel}
+      {installedCode !== null ? ` · Build ${installedCode}` : ''}
+    </span>
+  );
+
+  const resetSummary =
+    combinedResettableFolders.length > 0
+      ? plural(
+          combinedResettableFolders.length,
+          [
+            'rozpracovaná složka',
+            'rozpracované složky',
+            'rozpracovaných složek',
+          ],
+          ['in-progress folder', 'in-progress folders']
+        )
+      : t('Žádné rozpracované složky', 'No in-progress folders');
+
+  const cacheSummary =
+    isLoadingCacheStats && !cacheStats ? (
+      t('Načítám…', 'Loading…')
+    ) : (
+      <span className="tabular-nums">
+        {formatBytes(cacheStats?.totalBytes || 0)}
+        {cacheStats && cacheStats.folders.length > 0
+          ? ` · ${plural(
+              cacheStats.folders.length,
+              ['složka', 'složky', 'složek'],
+              ['folder', 'folders']
+            )}`
+          : ''}
+      </span>
+    );
+
   return (
-    <main className="mx-auto max-w-4xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-4 sm:space-y-6">
-      <div className="pb-3.5 sm:pb-5 border-b border-zinc-800/80">
+    <main className="mx-auto max-w-4xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-5 sm:space-y-6">
+      <div className="pb-3.5 sm:pb-4 border-b border-zinc-800/80">
         <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-zinc-50">
           {t('Menu a nastavení', 'Menu & Settings')}
         </h1>
-        <p className="mt-1 text-sm text-zinc-400">
-          {isNativeAndroid
-            ? t(
-                'Správa zobrazení na fotce, jazyka, aktualizací, Google účtu a nastavení zařízení.',
-                'Manage photo overlay, language, updates, Google account, and device preferences.'
-              )
-            : t(
-                'Správa zobrazení na fotce, jazyka, Google účtu a nastavení aplikace.',
-                'Manage photo overlay, language, Google account, and app settings.'
-              )}
+        <p className="mt-1 text-xs sm:text-sm text-zinc-400">
+          {t(
+            'Klepněte na libovolnou položku pro rozbalení jejích možností.',
+            'Tap any row to expand its options.'
+          )}
         </p>
       </div>
 
-      {/* 0. Background Processes (uploads, deletions, transfers) */}
-      <BackgroundProcessesSection
-        tasks={backgroundTasks}
-        onCancelTask={(id) => onCancelBackgroundTask?.(id)}
-        onRetryTask={(id) => onRetryBackgroundTask?.(id)}
-        onClearCompleted={() => onClearCompletedBackgroundTasks?.()}
-      />
-
-      {/* 0b. Photo Info Overlay & Histogram in Swipe Studio */}
-      <section
-        aria-label={t(
-          'Informace na fotografii a histogram',
-          'On-photo info & histogram'
-        )}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-3.5 sm:space-y-4"
-      >
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 text-amber-400">
-            <Eye className="w-5 h-5" aria-hidden="true" />
-          </div>
-          <div className="space-y-0.5 min-w-0">
-            <h2 className="font-display text-base sm:text-lg font-semibold text-zinc-100">
-              {t(
-                'Informace na fotografii a histogram',
-                'On-photo info & histogram'
-              )}
-            </h2>
-            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-              {t(
-                'Vyberte, jaké údaje a případně živý histogram chcete mít zobrazené přímo na fotce při prohlížení ve Swipe Studiu i na celé obrazovce.',
-                'Choose which metadata fields and optional live histogram appear directly on the photo while browsing in Swipe Studio and fullscreen.'
-              )}
-            </p>
-          </div>
-        </div>
-
-        <PhotoOverlaySettingsPanel
-          settings={photoOverlay}
-          onChange={handleUpdatePhotoOverlay}
+      {/* Active / Recent Background Processes shown directly at top when non-empty */}
+      {backgroundTasks.length > 0 && (
+        <BackgroundProcessesSection
+          tasks={backgroundTasks}
+          onCancelTask={(id) => onCancelBackgroundTask?.(id)}
+          onRetryTask={(id) => onRetryBackgroundTask?.(id)}
+          onClearCompleted={() => onClearCompletedBackgroundTasks?.()}
         />
-      </section>
-
-      {/* 1. Language Selector (Čeština / English) */}
-      <section
-        aria-label={t('Jazyk aplikace', 'App language')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-800/90 text-amber-400">
-              <Globe className="w-5 h-5" aria-hidden="true" />
-            </div>
-            <div className="space-y-0.5 min-w-0">
-              <h2 className="font-display text-lg font-semibold text-zinc-100">
-                {t('Jazyk aplikace', 'Language')}
-              </h2>
-              <p className="text-sm text-zinc-400">
-                {t(
-                  'Přepnutí jazyka se projeví okamžitě v celé aplikaci.',
-                  'Switch the interface language immediately across the app.'
-                )}
-              </p>
-            </div>
-          </div>
-
-          <div
-            className="grid grid-cols-2 gap-1 p-1 rounded-xl border border-zinc-800 bg-[#09090B] w-full sm:w-auto shrink-0"
-            role="group"
-            aria-label={t('Výběr jazyka', 'Choose language')}
-          >
-            <button
-              type="button"
-              onClick={() => handleSelectLanguage('cs')}
-              aria-pressed={lang === 'cs'}
-              className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                lang === 'cs'
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Čeština
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectLanguage('en')}
-              aria-pressed={lang === 'en'}
-              className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                lang === 'en'
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              English
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* 1. In-App APK Updates (Android APK) / Current Version Only (PWA) */}
-      {isNativeAndroid ? (
-      <section
-        aria-label={t('Aktualizace aplikace', 'App updates')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
-      >
-        <div className="space-y-1 min-w-0">
-          <h2 className="font-display text-lg font-semibold text-zinc-100">
-            {t('Aktualizace aplikace', 'App updates')}
-          </h2>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 tabular-nums">
-            <span>
-              {t('Nainstalováno', 'Installed')} {installedLabel}
-            </span>
-            {installedCode !== null && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Build {installedCode}</span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {updateCheck?.status === 'update_available' && (
-          <div className="py-3 border-y border-zinc-800/80 space-y-2">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <p className="text-sm font-semibold text-amber-300">
-                {t('Je dostupná nová verze', 'New version available')}{' '}
-                {updateCheck.release.tagName}
-              </p>
-              <div className="flex items-center gap-1.5 text-xs text-zinc-400 tabular-nums">
-                {updateCheck.release.apkSizeBytes > 0 && (
-                  <span>
-                    {formatApkSizeMb(updateCheck.release.apkSizeBytes, lang)}
-                  </span>
-                )}
-                {updateCheck.release.publishedAt && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {formatCzechReleaseDate(
-                        updateCheck.release.publishedAt,
-                        lang
-                      )}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-            {updateCheck.release.releaseNotes && (
-              <p className="text-xs text-zinc-400 leading-relaxed line-clamp-3">
-                {updateCheck.release.releaseNotes}
-              </p>
-            )}
-          </div>
-        )}
-
-        {updateCheck?.status === 'up_to_date' && (
-          <p className="text-sm text-emerald-400">
-            {isEn
-              ? `You are on the latest available version (${updateCheck.latestTag}).`
-              : `Používáte nejnovější dostupnou verzi (${updateCheck.latestTag}).`}
-          </p>
-        )}
-
-        {updateCheck?.status === 'no_release' && (
-          <p className="text-xs text-zinc-400 leading-relaxed">
-            {t(
-              'Zatím není k dispozici žádné publikované vydání aktualizace.',
-              'No published update is available yet.'
-            )}
-          </p>
-        )}
-
-        {updateCheck?.status === 'error' && (
-          <p role="alert" className="text-xs text-rose-400">
-            {updateCheck.message}
-          </p>
-        )}
-
-        {installError && (
-          <p role="alert" className="text-xs text-rose-400">
-            {installError}
-          </p>
-        )}
-
-        {installNotice && (
-          <p className="text-xs text-zinc-300 leading-relaxed">
-            {installNotice}
-          </p>
-        )}
-
-        {isDownloadingApk && (
-          <div className="space-y-1.5 pt-1">
-            <div className="flex items-center justify-between text-xs text-zinc-300 tabular-nums">
-              <span>
-                {t(
-                  'Stahuji aktualizaci Selectra.apk…',
-                  'Downloading Selectra.apk update…'
-                )}
-              </span>
-              <span>{isEn ? `${downloadPercent}%` : `${downloadPercent} %`}</span>
-            </div>
-            <div className="h-2 w-full rounded-full bg-zinc-800 overflow-hidden">
-              <div
-                className="h-full w-full bg-amber-400 origin-left transition-transform duration-150"
-                style={{
-                  transform: `scaleX(${Math.max(0.03, Math.min(1, downloadPercent / 100))})`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
-          {updateCheck?.status === 'update_available' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleDownloadAndInstall()}
-                disabled={isDownloadingApk}
-                className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-sm font-semibold hover:bg-amber-400 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {isDownloadingApk
-                    ? t('Stahuji balíček…', 'Downloading package…')
-                    : isNativeAndroid
-                      ? `${t('Stáhnout a aktualizovat', 'Download & update')} (${updateCheck.release.tagName})`
-                      : `${t('Stáhnout APK', 'Download APK')} (${updateCheck.release.tagName})`}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  void openReleaseUrlExternally(
-                    updateCheck.release.browserDownloadUrl ||
-                      updateCheck.release.htmlUrl
-                  )
-                }
-                className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {t('Stáhnout v prohlížeči', 'Download in browser')}
-                </span>
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleCheckUpdates()}
-              disabled={isCheckingUpdate || isDownloadingApk}
-              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`w-4 h-4 shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>
-                {isCheckingUpdate
-                  ? t('Kontroluji aktualizace…', 'Checking for updates…')
-                  : t('Zkontrolovat aktualizace', 'Check for updates')}
-              </span>
-            </button>
-          )}
-
-          {updateCheck?.status === 'update_available' && !isDownloadingApk && (
-            <button
-              type="button"
-              onClick={() => void handleCheckUpdates()}
-              disabled={isCheckingUpdate}
-              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-zinc-200 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              {t('Zkontrolovat znovu', 'Check again')}
-            </button>
-          )}
-
-          {needsInstallPermission && !isDownloadingApk && (
-            <button
-              type="button"
-              onClick={() => void handleCompletePendingInstall()}
-              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-amber-500/60 bg-amber-500/10 text-amber-200 text-sm font-semibold hover:bg-amber-500/20 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {t(
-                'Dokončit instalaci stažené verze',
-                'Finish installing downloaded update'
-              )}
-            </button>
-          )}
-        </div>
-
-      </section>
-      ) : (
-        <section
-          aria-label={t('Verze aplikace', 'App version')}
-          className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 flex items-center justify-between gap-4"
-        >
-          <div className="space-y-0.5 min-w-0">
-            <h2 className="font-display text-lg font-semibold text-zinc-100">
-              {t('Verze aplikace', 'App version')}
-            </h2>
-            <p className="text-xs text-zinc-400">
-              {t('Aktuální verze', 'Current version')}
-            </p>
-          </div>
-          <span className="font-mono text-sm font-semibold text-zinc-100 tabular-nums shrink-0">
-            {installedLabel}
-          </span>
-        </section>
       )}
 
-      {/* 2. Google Account & Remembered Login */}
-      <section
-        aria-label={t('Google účet', 'Google account')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
-      >
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <h2 className="font-display text-lg font-semibold text-zinc-100">
-              {t('Google účet a Google Drive', 'Google Account & Google Drive')}
-            </h2>
-            <p className="text-sm text-zinc-400 leading-relaxed">
-              {isAuthenticated && hasDriveToken
-                ? t(
-                    'Přihlášení je aktivní a zapamatované. Můžete otevírat složky na Google Drive, ukládat výběr do složky Liked i synchronizovat postup mezi zařízeními.',
-                    'Signed in and remembered. Open Google Drive folders, save picks to your Liked folder, and sync progress across devices.'
-                  )
-                : displayEmail
-                  ? t(
-                      'Váš Google účet je v aplikaci zapamatován. Jedním klepnutím obnovíte přístup ke složkám Google Drive.',
-                      'Your Google account is remembered. Tap once to reconnect access to your Google Drive folders.'
-                    )
-                  : t(
-                      'Přihlaste se ke svému Google účtu. Aplikace si přihlášení zapamatuje, abyste měli své složky a rozpracovaný výběr vždy po ruce.',
-                      'Sign in with Google to keep your Drive folders and culling progress synced across devices.'
-                    )}
-            </p>
-          </div>
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-800/90 text-zinc-200">
-            {isAuthenticated || displayEmail ? (
-              <UserCheck className="w-5 h-5 text-emerald-400" aria-hidden="true" />
-            ) : (
-              <Cloud className="w-5 h-5" aria-hidden="true" />
+      {/* Group 1: Display & Controls */}
+      <SettingsGroup label={t('Zobrazení a ovládání', 'Display & Controls')}>
+        {/* Photo Info Overlay & Histogram */}
+        <CollapsibleSettingsRow
+          icon={<Eye className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />}
+          iconTone="amber"
+          title={t(
+            'Informace na fotografii a histogram',
+            'On-photo info & histogram'
+          )}
+          summary={overlaySummary}
+          isOpen={openSection === 'overlay'}
+          onToggle={() => toggleSection('overlay')}
+        >
+          <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+            {t(
+              'Vyberte, jaké údaje a případně živý histogram chcete mít zobrazené přímo na fotce při prohlížení ve Swipe Studiu i na celé obrazovce.',
+              'Choose which metadata fields and optional live histogram appear directly on the photo while browsing in Swipe Studio and fullscreen.'
             )}
-          </div>
-        </div>
-
-        {displayEmail && (
-          <div className="py-2.5 border-y border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 text-sm">
-            <span className="text-zinc-400 shrink-0">
-              {t('Zapamatovaný účet', 'Remembered account')}
-            </span>
-            <span className="font-medium text-zinc-100 break-all sm:truncate">
-              {displayEmail}
-            </span>
-          </div>
-        )}
-
-        {authError && (
-          <p role="alert" className="text-xs text-rose-400 leading-relaxed">
-            {authError}
           </p>
-        )}
+          <PhotoOverlaySettingsPanel
+            settings={photoOverlay}
+            onChange={handleUpdatePhotoOverlay}
+          />
+        </CollapsibleSettingsRow>
 
-        {apkSha1 && (!hasDriveToken || Boolean(authError)) && (
-          <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-[11px] text-zinc-400">
-                {t(
-                  'Otisk podpisu této nainstalované APK (SHA-1)',
-                  'Installed APK signing fingerprint (SHA-1)'
-                )}
-              </p>
-              <p className="font-mono text-xs text-zinc-100 break-all select-all">
-                {apkSha1}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleCopySha1()}
-              className="min-h-[40px] sm:min-h-[38px] w-full sm:w-auto px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#141417] text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:text-white inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              {copiedSha1 ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                  <span>{t('Zkopírováno', 'Copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('Kopírovat', 'Copy')}</span>
-                </>
-              )}
-            </button>
-          </div>
-        )}
-
-        {isAuthenticated && hasDriveToken ? (
-          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
-            <button
-              type="button"
-              onClick={onNavigateDrive}
-              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {t('Otevřít Google Drive', 'Open Google Drive')}
-            </button>
-            <button
-              type="button"
-              onClick={onSwitchGoogleAccount}
-              disabled={isSigningIn}
-              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 hover:text-white transition-colors inline-flex items-center justify-center gap-2 whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{t('Přepnout účet', 'Switch account')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors inline-flex items-center justify-center gap-2 whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{t('Odhlásit se', 'Sign out')}</span>
-            </button>
-          </div>
-        ) : displayEmail ? (
-          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
-            <button
-              type="button"
-              onClick={onSignIn}
-              disabled={isSigningIn}
-              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              {isSigningIn
-                ? t('Připojuji Drive…', 'Connecting Drive…')
-                : t('Pokračovat s tímto účtem', 'Continue with this account')}
-            </button>
-            <button
-              type="button"
-              onClick={onSwitchGoogleAccount}
-              disabled={isSigningIn}
-              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              {t('Jiný účet', 'Other account')}
-            </button>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {t('Zapomenout účet', 'Forget account')}
-            </button>
-          </div>
-        ) : (
-          <div className="pt-1">
-            <GoogleSignInButton
-              onClick={onSignIn}
-              loading={isSigningIn}
-              label={t('Přihlásit se přes Google', 'Sign in with Google')}
-            />
-          </div>
-        )}
-      </section>
-
-      {/* 3. Haptics & Mobile Ergonomics */}
-      <section
-        aria-label={t('Haptická odezva', 'Haptic feedback')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-          <div className="space-y-1">
-            <h2 className="font-display text-lg font-semibold text-zinc-100">
-              {t('Vibrace při swipování', 'Swipe haptics')}
-            </h2>
-            <p className="text-sm text-zinc-400">
+        {/* Swipe Haptics */}
+        <CollapsibleSettingsRow
+          icon={<Vibrate className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />}
+          iconTone={haptics.enabled ? 'amber' : 'zinc'}
+          title={t('Vibrace při swipování', 'Swipe haptics')}
+          summary={hapticsSummary}
+          isOpen={openSection === 'haptics'}
+          onToggle={() => toggleSection('haptics')}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
               {hapticsAvailable
                 ? t(
                     'Jemná haptická odezva zařízení při označení fotky, návratu zpět a přepnutí záložky.',
@@ -1150,66 +860,74 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     'Applies on Android devices with vibration support.'
                   )}
             </p>
+            <button
+              type="button"
+              onClick={handleToggleHaptics}
+              aria-pressed={haptics.enabled}
+              className={`min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                haptics.enabled
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'border border-zinc-700 bg-[#09090B] text-zinc-300'
+              }`}
+            >
+              <Vibrate className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {haptics.enabled ? t('Zapnuto', 'On') : t('Vypnuto', 'Off')}
+              </span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleToggleHaptics}
-            aria-pressed={haptics.enabled}
-            className={`min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              haptics.enabled
-                ? 'bg-amber-500 text-zinc-950'
-                : 'border border-zinc-700 bg-[#09090B] text-zinc-300'
-            }`}
-          >
-            <Vibrate className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>
-              {haptics.enabled ? t('Zapnuto', 'On') : t('Vypnuto', 'Off')}
-            </span>
-          </button>
-        </div>
 
-        {haptics.enabled && (
-          <div
-            className="grid grid-cols-3 sm:flex items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#09090B] w-full sm:w-fit"
-            role="group"
-            aria-label={t('Intenzita vibrací', 'Vibration intensity')}
-          >
-            {(
-              [
-                { id: 'light', label: t('Jemná', 'Light') },
-                { id: 'medium', label: t('Střední', 'Medium') },
-                { id: 'heavy', label: t('Výrazná', 'Strong') },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => handleSelectIntensity(opt.id)}
-                className={`min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer text-center ${
-                  haptics.intensity === opt.id
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
+          {haptics.enabled && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-300">
+                {t('Intenzita vibrací', 'Vibration intensity')}
+              </p>
+              <div
+                className="grid grid-cols-3 sm:flex items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#09090B] w-full sm:w-fit"
+                role="group"
+                aria-label={t('Intenzita vibrací', 'Vibration intensity')}
               >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
+                {(
+                  [
+                    { id: 'light', label: t('Jemná', 'Light') },
+                    { id: 'medium', label: t('Střední', 'Medium') },
+                    { id: 'heavy', label: t('Výrazná', 'Strong') },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectIntensity(opt.id)}
+                    className={`min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer text-center ${
+                      haptics.intensity === opt.id
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </CollapsibleSettingsRow>
 
-      {/* 4. Default Photo Editor for Pencil Button (Android APK only) */}
-      {isNativeAndroid && (
-        <section
-          aria-label={t('Výchozí editor fotek', 'Default photo editor')}
-          className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-3"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-            <div className="space-y-1 min-w-0">
-              <h2 className="font-display text-lg font-semibold text-zinc-100">
-                {t('Výchozí editor fotek', 'Default photo editor')}
-              </h2>
-              <p className="text-sm text-zinc-400 leading-relaxed">
+        {/* Default Photo Editor (Android APK only) */}
+        {isNativeAndroid && (
+          <CollapsibleSettingsRow
+            icon={<Pencil className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />}
+            iconTone={preferredEditor ? 'amber' : 'zinc'}
+            title={t('Výchozí editor fotek', 'Default photo editor')}
+            summary={
+              preferredEditor
+                ? preferredEditor.label
+                : t('Nenastaveno', 'Not set')
+            }
+            isOpen={openSection === 'editor'}
+            onToggle={() => toggleSection('editor')}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+              <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed min-w-0">
                 {preferredEditor
                   ? t(
                       `Tlačítko tužky u otevřené fotky odešle RAW (nebo JPG, pokud RAW není) přímo do aplikace ${preferredEditor.label}.`,
@@ -1220,8 +938,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       'Choose an app (e.g. Lightroom) to open when tapping the pencil button on a photo.'
                     )}
               </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setIsEditorPickerOpen(true)}
@@ -1234,551 +950,1026 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>
                   {preferredEditor
-                    ? preferredEditor.label
+                    ? t(`Změnit (${preferredEditor.label})`, `Change (${preferredEditor.label})`)
                     : t('Vybrat editor', 'Choose editor')}
                 </span>
               </button>
             </div>
-          </div>
-        </section>
-      )}
-
-      {/* 4b. Granular Progress Reset for In-Progress Folders */}
-      <section
-        aria-label={t(
-          'Částečný reset postupu ve složkách',
-          'Partial folder progress reset'
+          </CollapsibleSettingsRow>
         )}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
-      >
-        <div className="space-y-1">
-          <h2 className="font-display text-lg font-semibold text-zinc-100">
-            {t('Reset postupu ve složkách', 'Reset folder progress')}
-          </h2>
-          <p className="text-sm text-zinc-400 leading-relaxed">
+
+        {/* Language */}
+        <CollapsibleSettingsRow
+          icon={<Globe className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />}
+          iconTone="zinc"
+          title={t('Jazyk aplikace', 'Language')}
+          summary={lang === 'cs' ? 'Čeština' : 'English'}
+          isOpen={openSection === 'language'}
+          onToggle={() => toggleSection('language')}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm text-zinc-400">
+              {t(
+                'Přepnutí jazyka se projeví okamžitě v celé aplikaci.',
+                'Switch the interface language immediately across the app.'
+              )}
+            </p>
+            <div
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl border border-zinc-800 bg-[#09090B] w-full sm:w-auto shrink-0"
+              role="group"
+              aria-label={t('Výběr jazyka', 'Choose language')}
+            >
+              <button
+                type="button"
+                onClick={() => handleSelectLanguage('cs')}
+                aria-pressed={lang === 'cs'}
+                className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  lang === 'cs'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Čeština
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectLanguage('en')}
+                aria-pressed={lang === 'en'}
+                className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  lang === 'en'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                English
+              </button>
+            </div>
+          </div>
+        </CollapsibleSettingsRow>
+      </SettingsGroup>
+
+      {/* Group 2: Account & App Updates */}
+      <SettingsGroup label={t('Účet a aktualizace', 'Account & Updates')}>
+        {/* Google Account & Google Drive */}
+        <CollapsibleSettingsRow
+          icon={
+            isAuthenticated || displayEmail ? (
+              <UserCheck className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+            ) : (
+              <Cloud className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+            )
+          }
+          iconTone={
+            authError
+              ? 'rose'
+              : isAuthenticated && hasDriveToken
+                ? 'emerald'
+                : 'zinc'
+          }
+          statusDot={authError ? 'rose' : null}
+          title={t('Google účet a Google Drive', 'Google Account & Google Drive')}
+          summary={accountSummary}
+          isOpen={openSection === 'account'}
+          onToggle={() => toggleSection('account')}
+        >
+          <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+            {isAuthenticated && hasDriveToken
+              ? t(
+                  'Přihlášení je aktivní a zapamatované. Můžete otevírat složky na Google Drive, ukládat výběr do složky Liked i synchronizovat postup mezi zařízeními.',
+                  'Signed in and remembered. Open Google Drive folders, save picks to your Liked folder, and sync progress across devices.'
+                )
+              : displayEmail
+                ? t(
+                    'Váš Google účet je v aplikaci zapamatován. Jedním klepnutím obnovíte přístup ke složkám Google Drive.',
+                    'Your Google account is remembered. Tap once to reconnect access to your Google Drive folders.'
+                  )
+                : t(
+                    'Přihlaste se ke svému Google účtu. Aplikace si přihlášení zapamatuje, abyste měli své složky a rozpracovaný výběr vždy po ruce.',
+                    'Sign in with Google to keep your Drive folders and culling progress synced across devices.'
+                  )}
+          </p>
+
+          {displayEmail && (
+            <div className="py-2.5 border-y border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 text-xs sm:text-sm">
+              <span className="text-zinc-400 shrink-0">
+                {t('Zapamatovaný účet', 'Remembered account')}
+              </span>
+              <span className="font-medium text-zinc-100 break-all sm:truncate">
+                {displayEmail}
+              </span>
+            </div>
+          )}
+
+          {authError && (
+            <p role="alert" className="text-xs text-rose-400 leading-relaxed">
+              {authError}
+            </p>
+          )}
+
+          {apkSha1 && (!hasDriveToken || Boolean(authError)) && (
+            <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[11px] text-zinc-400">
+                  {t(
+                    'Otisk podpisu této nainstalované APK (SHA-1)',
+                    'Installed APK signing fingerprint (SHA-1)'
+                  )}
+                </p>
+                <p className="font-mono text-xs text-zinc-100 break-all select-all">
+                  {apkSha1}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopySha1()}
+                className="min-h-[40px] sm:min-h-[38px] w-full sm:w-auto px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#141417] text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:text-white inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedSha1 ? (
+                  <>
+                    <Check
+                      className="w-3.5 h-3.5 text-emerald-400"
+                      aria-hidden="true"
+                    />
+                    <span>{t('Zkopírováno', 'Copied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('Kopírovat', 'Copy')}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {isAuthenticated && hasDriveToken ? (
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
+              <button
+                type="button"
+                onClick={onNavigateDrive}
+                className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {t('Otevřít Google Drive', 'Open Google Drive')}
+              </button>
+              <button
+                type="button"
+                onClick={onSwitchGoogleAccount}
+                disabled={isSigningIn}
+                className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 hover:text-white transition-colors inline-flex items-center justify-center gap-2 whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t('Přepnout účet', 'Switch account')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors inline-flex items-center justify-center gap-2 whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{t('Odhlásit se', 'Sign out')}</span>
+              </button>
+            </div>
+          ) : displayEmail ? (
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
+              <button
+                type="button"
+                onClick={onSignIn}
+                disabled={isSigningIn}
+                className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {isSigningIn
+                  ? t('Připojuji Drive…', 'Connecting Drive…')
+                  : t('Pokračovat s tímto účtem', 'Continue with this account')}
+              </button>
+              <button
+                type="button"
+                onClick={onSwitchGoogleAccount}
+                disabled={isSigningIn}
+                className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {t('Jiný účet', 'Other account')}
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {t('Zapomenout účet', 'Forget account')}
+              </button>
+            </div>
+          ) : (
+            <div className="pt-1">
+              <GoogleSignInButton
+                onClick={onSignIn}
+                loading={isSigningIn}
+                label={t('Přihlásit se přes Google', 'Sign in with Google')}
+              />
+            </div>
+          )}
+        </CollapsibleSettingsRow>
+
+        {/* In-App APK Updates (Android APK) / Version Info */}
+        <CollapsibleSettingsRow
+          icon={
+            <Download className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+          }
+          iconTone={
+            updateCheck?.status === 'update_available' ? 'amber' : 'zinc'
+          }
+          statusDot={
+            updateCheck?.status === 'update_available' ? 'amber' : null
+          }
+          title={
+            isNativeAndroid
+              ? t('Aktualizace aplikace', 'App updates')
+              : t('Verze aplikace', 'App version')
+          }
+          summary={updatesSummary}
+          isOpen={openSection === 'updates'}
+          onToggle={() => toggleSection('updates')}
+        >
+          {isNativeAndroid ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 tabular-nums">
+                <span>
+                  {t('Nainstalováno', 'Installed')} {installedLabel}
+                </span>
+                {installedCode !== null && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Build {installedCode}</span>
+                  </>
+                )}
+              </div>
+
+              {updateCheck?.status === 'update_available' && (
+                <div className="py-3 border-y border-zinc-800/80 space-y-2">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <p className="text-sm font-semibold text-amber-300">
+                      {t('Je dostupná nová verze', 'New version available')}{' '}
+                      {updateCheck.release.tagName}
+                    </p>
+                    <div className="flex items-center gap-1.5 text-xs text-zinc-400 tabular-nums">
+                      {updateCheck.release.apkSizeBytes > 0 && (
+                        <span>
+                          {formatApkSizeMb(
+                            updateCheck.release.apkSizeBytes,
+                            lang
+                          )}
+                        </span>
+                      )}
+                      {updateCheck.release.publishedAt && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {formatCzechReleaseDate(
+                              updateCheck.release.publishedAt,
+                              lang
+                            )}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {updateCheck.release.releaseNotes && (
+                    <p className="text-xs text-zinc-400 leading-relaxed line-clamp-3">
+                      {updateCheck.release.releaseNotes}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {updateCheck?.status === 'up_to_date' && (
+                <p className="text-sm text-emerald-400">
+                  {isEn
+                    ? `You are on the latest available version (${updateCheck.latestTag}).`
+                    : `Používáte nejnovější dostupnou verzi (${updateCheck.latestTag}).`}
+                </p>
+              )}
+
+              {updateCheck?.status === 'no_release' && (
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  {t(
+                    'Zatím není k dispozici žádné publikované vydání aktualizace.',
+                    'No published update is available yet.'
+                  )}
+                </p>
+              )}
+
+              {updateCheck?.status === 'error' && (
+                <p role="alert" className="text-xs text-rose-400">
+                  {updateCheck.message}
+                </p>
+              )}
+
+              {installError && (
+                <p role="alert" className="text-xs text-rose-400">
+                  {installError}
+                </p>
+              )}
+
+              {installNotice && (
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {installNotice}
+                </p>
+              )}
+
+              {isDownloadingApk && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-xs text-zinc-300 tabular-nums">
+                    <span>
+                      {t(
+                        'Stahuji aktualizaci Selectra.apk…',
+                        'Downloading Selectra.apk update…'
+                      )}
+                    </span>
+                    <span>
+                      {isEn ? `${downloadPercent}%` : `${downloadPercent} %`}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-zinc-800 overflow-hidden">
+                    <div
+                      className="h-full w-full bg-amber-400 origin-left transition-transform duration-150"
+                      style={{
+                        transform: `scaleX(${Math.max(0.03, Math.min(1, downloadPercent / 100))})`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
+                {updateCheck?.status === 'update_available' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAndInstall()}
+                      disabled={isDownloadingApk}
+                      className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-sm font-semibold hover:bg-amber-400 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {isDownloadingApk
+                          ? t('Stahuji balíček…', 'Downloading package…')
+                          : `${t('Stáhnout a aktualizovat', 'Download & update')} (${updateCheck.release.tagName})`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openReleaseUrlExternally(
+                          updateCheck.release.browserDownloadUrl ||
+                            updateCheck.release.htmlUrl
+                        )
+                      }
+                      className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ExternalLink
+                        className="w-4 h-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {t('Stáhnout v prohlížeči', 'Download in browser')}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckUpdates()}
+                    disabled={isCheckingUpdate || isDownloadingApk}
+                    className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {isCheckingUpdate
+                        ? t('Kontroluji aktualizace…', 'Checking for updates…')
+                        : t('Zkontrolovat aktualizace', 'Check for updates')}
+                    </span>
+                  </button>
+                )}
+
+                {updateCheck?.status === 'update_available' &&
+                  !isDownloadingApk && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckUpdates()}
+                      disabled={isCheckingUpdate}
+                      className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-zinc-200 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {t('Zkontrolovat znovu', 'Check again')}
+                    </button>
+                  )}
+
+                {needsInstallPermission && !isDownloadingApk && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCompletePendingInstall()}
+                    className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-amber-500/60 bg-amber-500/10 text-amber-200 text-sm font-semibold hover:bg-amber-500/20 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {t(
+                      'Dokončit instalaci stažené verze',
+                      'Finish installing downloaded update'
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-4 text-xs sm:text-sm">
+              <span className="text-zinc-400">
+                {t('Aktuální verze', 'Current version')}
+              </span>
+              <span className="font-mono font-semibold text-zinc-100 tabular-nums">
+                {installedLabel}
+              </span>
+            </div>
+          )}
+        </CollapsibleSettingsRow>
+      </SettingsGroup>
+
+      {/* Group 3: Data, Storage & Processes */}
+      <SettingsGroup label={t('Správa dat a údržba', 'Data & Maintenance')}>
+        {/* Granular Progress Reset for In-Progress Folders */}
+        <CollapsibleSettingsRow
+          icon={<RotateCcw className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />}
+          iconTone="zinc"
+          title={t('Reset postupu ve složkách', 'Reset folder progress')}
+          summary={resetSummary}
+          isOpen={openSection === 'reset'}
+          onToggle={() => toggleSection('reset')}
+        >
+          <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
             {t(
               'Vyberte rozpracovanou složku z lokálního úložiště nebo Google Drive a vynulujte jen konkrétní část hodnocení (přeskočené, vybrané ★, smazané, ruční série nebo úplně vše).',
               'Choose an in-progress folder from local storage or Google Drive and reset only a specific part (skipped, picked ★, trash, manual series, or everything).'
             )}
           </p>
-        </div>
 
-        {combinedResettableFolders.length === 0 ? (
-          <p className="text-xs text-zinc-500">
-            {t(
-              'Zatím nemáte žádnou rozpracovanou složku s uloženým postupem.',
-              'You have no in-progress folders with saved progress yet.'
-            )}
-          </p>
-        ) : (
-          <div className="space-y-3.5">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="selectra-reset-folder-select"
-                className="block text-xs font-medium text-zinc-300"
-              >
-                {t('Rozpracovaná složka', 'In-progress folder')}
-              </label>
-              <select
-                id="selectra-reset-folder-select"
-                value={selectedResetFolderKey}
-                onChange={(e) => {
-                  setSelectedResetFolderKey(e.target.value);
-                  setResetFolderNotice(null);
-                  setConfirmMenuResetAll(false);
-                }}
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-sm text-zinc-100 focus:outline-none focus:border-amber-500"
-              >
-                {combinedResettableFolders.map((f) => (
-                  <option key={f.key} value={f.key}>
-                    {f.folderName}
-                    {f.folderPath ? ` — ${f.folderPath}` : ''} (
-                    {f.isDrive ? 'Google Drive' : t('Lokální úložiště', 'Local storage')} · ★{' '}
-                    {f.keepCount} · {t('Smazat', 'Delete')} {f.trashCount})
-                  </option>
-                ))}
-              </select>
-              {selectedResetFolder?.folderPath && (
-                <p
-                  title={selectedResetFolder.folderPath}
-                  className="text-xs text-zinc-400 leading-snug break-words pt-0.5"
-                >
-                  {selectedResetFolder.folderPath}
-                </p>
-              )}
-            </div>
-
-            {resetFolderNotice && (
-              <p className="text-xs font-medium text-emerald-400">
-                {resetFolderNotice}
-              </p>
-            )}
-
-            <p className="text-xs text-zinc-400 leading-relaxed">
+          {combinedResettableFolders.length === 0 ? (
+            <p className="text-xs text-zinc-500">
               {t(
-                'Resetuje jen značky v aplikaci — fotky v lokálním úložišti ani na Google Disku se nesmažou.',
-                'Resets only your in-app marks — no photos are deleted from local storage or Google Drive.'
+                'Zatím nemáte žádnou rozpracovanou složku s uloženým postupem.',
+                'You have no in-progress folders with saved progress yet.'
               )}
             </p>
-
-            {/* Grouped reset options */}
-            <div className="space-y-4">
-              {(
-                [
-                  {
-                    heading: t('Režim Výběr ★', 'Select ★ mode'),
-                    headingClass: 'text-amber-300/85',
-                    scopes: ['skipped', 'selected', 'all-select'] as PartialResetScope[],
-                  },
-                  {
-                    heading: t('Režim Mazání', 'Delete mode'),
-                    headingClass: 'text-rose-300/85',
-                    scopes: ['trashed', 'all-delete'] as PartialResetScope[],
-                  },
-                  {
-                    heading: t('Série', 'Series'),
-                    headingClass: 'text-zinc-400',
-                    scopes: ['manual-series'] as PartialResetScope[],
-                  },
-                ] as const
-              ).map((group) => (
-                <div key={group.heading} className="space-y-2">
+          ) : (
+            <div className="space-y-3.5">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="selectra-reset-folder-select"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  {t('Rozpracovaná složka', 'In-progress folder')}
+                </label>
+                <select
+                  id="selectra-reset-folder-select"
+                  value={selectedResetFolderKey}
+                  onChange={(e) => {
+                    setSelectedResetFolderKey(e.target.value);
+                    setResetFolderNotice(null);
+                    setConfirmMenuResetAll(false);
+                  }}
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-sm text-zinc-100 focus:outline-none focus:border-amber-500"
+                >
+                  {combinedResettableFolders.map((f) => (
+                    <option key={f.key} value={f.key}>
+                      {f.folderName}
+                      {f.folderPath ? ` — ${f.folderPath}` : ''} (
+                      {f.isDrive
+                        ? 'Google Drive'
+                        : t('Lokální úložiště', 'Local storage')}{' '}
+                      · ★ {f.keepCount} · {t('Smazat', 'Delete')} {f.trashCount})
+                    </option>
+                  ))}
+                </select>
+                {selectedResetFolder?.folderPath && (
                   <p
-                    className={`text-[11px] font-semibold uppercase tracking-wider ${group.headingClass}`}
+                    title={selectedResetFolder.folderPath}
+                    className="text-xs text-zinc-400 leading-snug break-words pt-0.5"
                   >
-                    {group.heading}
+                    {selectedResetFolder.folderPath}
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {group.scopes.map((scope) => {
-                      const opt = partialResetOptions.find(
-                        (o) => o.scope === scope
-                      );
-                      if (!opt) return null;
-                      const isModeWide =
-                        scope === 'all-select' || scope === 'all-delete';
-                      return (
+                )}
+              </div>
+
+              {resetFolderNotice && (
+                <p className="text-xs font-medium text-emerald-400">
+                  {resetFolderNotice}
+                </p>
+              )}
+
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                {t(
+                  'Resetuje jen značky v aplikaci — fotky v lokálním úložišti ani na Google Disku se nesmažou.',
+                  'Resets only your in-app marks — no photos are deleted from local storage or Google Drive.'
+                )}
+              </p>
+
+              {/* Grouped reset options */}
+              <div className="space-y-4">
+                {(
+                  [
+                    {
+                      heading: t('Režim Výběr ★', 'Select ★ mode'),
+                      headingClass: 'text-amber-300/85',
+                      scopes: [
+                        'skipped',
+                        'selected',
+                        'all-select',
+                      ] as PartialResetScope[],
+                    },
+                    {
+                      heading: t('Režim Mazání', 'Delete mode'),
+                      headingClass: 'text-rose-300/85',
+                      scopes: [
+                        'trashed',
+                        'all-delete',
+                      ] as PartialResetScope[],
+                    },
+                    {
+                      heading: t('Série', 'Series'),
+                      headingClass: 'text-zinc-400',
+                      scopes: ['manual-series'] as PartialResetScope[],
+                    },
+                  ] as const
+                ).map((group) => (
+                  <div key={group.heading} className="space-y-2">
+                    <p
+                      className={`text-[11px] font-semibold uppercase tracking-wider ${group.headingClass}`}
+                    >
+                      {group.heading}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {group.scopes.map((scope) => {
+                        const opt = partialResetOptions.find(
+                          (o) => o.scope === scope
+                        );
+                        if (!opt) return null;
+                        const isModeWide =
+                          scope === 'all-select' || scope === 'all-delete';
+                        return (
+                          <button
+                            key={opt.scope}
+                            type="button"
+                            disabled={isResettingFolderScope}
+                            onClick={() => {
+                              setConfirmMenuResetAll(false);
+                              void handleMenuFolderResetScope(opt.scope);
+                            }}
+                            className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start justify-between gap-2.5 disabled:opacity-50 ${
+                              isModeWide
+                                ? 'border-amber-500/30 bg-amber-500/[0.06] text-zinc-100 hover:border-amber-500/55 hover:bg-amber-500/12'
+                                : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 hover:text-white'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold">
+                                {opt.label}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">
+                                {opt.description}
+                              </p>
+                            </div>
+                            <RotateCcw
+                              className="w-4 h-4 mt-0.5 shrink-0 text-zinc-400"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                {/* Full folder reset with 2-step confirmation */}
+                <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-400/90">
+                    {t('Kompletní reset složky', 'Full folder reset')}
+                  </p>
+                  {!confirmMenuResetAll ? (
+                    <button
+                      type="button"
+                      disabled={isResettingFolderScope}
+                      onClick={() => setConfirmMenuResetAll(true)}
+                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/65 text-xs font-semibold flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <span>
+                        {t(
+                          'Vynulovat úplně vše v této složce',
+                          'Reset everything in this folder'
+                        )}
+                      </span>
+                      <RotateCcw className="w-4 h-4 shrink-0 text-rose-300" />
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-rose-500/60 bg-rose-500/15 p-3.5 space-y-2.5">
+                      <p className="text-xs text-rose-100 leading-relaxed">
+                        {t(
+                          'Opravdu vynulovat Výběr, Mazání, ruční série i pozici pro vybranou složku?',
+                          'Reset Select, Delete, manual series, and resume position for the selected folder?'
+                        )}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
                         <button
-                          key={opt.scope}
+                          type="button"
+                          disabled={isResettingFolderScope}
+                          onClick={() => setConfirmMenuResetAll(false)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer"
+                        >
+                          {t('Zrušit', 'Cancel')}
+                        </button>
+                        <button
                           type="button"
                           disabled={isResettingFolderScope}
                           onClick={() => {
                             setConfirmMenuResetAll(false);
-                            void handleMenuFolderResetScope(opt.scope);
+                            void handleMenuFolderResetScope('everything');
                           }}
-                          className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start justify-between gap-2.5 disabled:opacity-50 ${
-                            isModeWide
-                              ? 'border-amber-500/30 bg-amber-500/[0.06] text-zinc-100 hover:border-amber-500/55 hover:bg-amber-500/12'
-                              : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 hover:text-white'
-                          }`}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold">{opt.label}</p>
-                            <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">
-                              {opt.description}
-                            </p>
-                          </div>
-                          <RotateCcw
-                            className="w-4 h-4 mt-0.5 shrink-0 text-zinc-400"
-                            aria-hidden="true"
-                          />
+                          {t('Ano, vynulovat', 'Yes, reset all')}
                         </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-
-              {/* Full folder reset with 2-step confirmation */}
-              <div className="pt-3 border-t border-zinc-800/80 space-y-2">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-400/90">
-                  {t('Kompletní reset složky', 'Full folder reset')}
-                </p>
-                {!confirmMenuResetAll ? (
-                  <button
-                    type="button"
-                    disabled={isResettingFolderScope}
-                    onClick={() => setConfirmMenuResetAll(true)}
-                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/65 text-xs font-semibold flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <span>
-                      {t(
-                        'Vynulovat úplně vše v této složce',
-                        'Reset everything in this folder'
-                      )}
-                    </span>
-                    <RotateCcw className="w-4 h-4 shrink-0 text-rose-300" />
-                  </button>
-                ) : (
-                  <div className="rounded-xl border border-rose-500/60 bg-rose-500/15 p-3.5 space-y-2.5">
-                    <p className="text-xs text-rose-100 leading-relaxed">
-                      {t(
-                        'Opravdu vynulovat Výběr, Mazání, ruční série i pozici pro vybranou složku?',
-                        'Reset Select, Delete, manual series, and resume position for the selected folder?'
-                      )}
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={isResettingFolderScope}
-                        onClick={() => setConfirmMenuResetAll(false)}
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer"
-                      >
-                        {t('Zrušit', 'Cancel')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isResettingFolderScope}
-                        onClick={() => {
-                          setConfirmMenuResetAll(false);
-                          void handleMenuFolderResetScope('everything');
-                        }}
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        {t('Ano, vynulovat', 'Yes, reset all')}
-                      </button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-        )}
-      </section>
+          )}
+        </CollapsibleSettingsRow>
 
-      {/* 5. Cache Storage, Retention Rules & Remembered Series */}
-      <section
-        aria-label={t('Úložiště a paměť sérií', 'Cache & series memory')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
-          <div className="space-y-1 min-w-0">
-            <h2 className="font-display text-lg font-semibold text-zinc-100">
-              {t('Úložiště a paměť sérií', 'Cache & series memory')}
-            </h2>
-            <p className="text-sm text-zinc-400 leading-relaxed">
+        {/* Cache Storage, Retention Rules & Remembered Series */}
+        <CollapsibleSettingsRow
+          icon={<Database className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />}
+          iconTone="zinc"
+          title={t('Úložiště a paměť sérií', 'Cache & series memory')}
+          summary={cacheSummary}
+          isOpen={openSection === 'cache'}
+          onToggle={() => toggleSection('cache')}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed min-w-0">
               {t(
                 'Přehled uložených náhledů v zařízení a automatických lhůt pro plynulé třídění bez zbytečného zpomalování.',
                 'Overview of cached previews on this device and automatic retention for fast, smooth culling.'
               )}
             </p>
+            <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+              <span className="font-mono text-base font-semibold text-amber-300 tabular-nums">
+                {isLoadingCacheStats && !cacheStats
+                  ? '…'
+                  : formatBytes(cacheStats?.totalBytes || 0)}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshCacheStats()}
+                disabled={isLoadingCacheStats}
+                aria-label={t('Přepočítat využité místo', 'Recalculate storage')}
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${isLoadingCacheStats ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-            <span className="font-mono text-base font-semibold text-amber-300 tabular-nums">
-              {isLoadingCacheStats && !cacheStats
-                ? '…'
-                : formatBytes(cacheStats?.totalBytes || 0)}
-            </span>
-            <button
-              type="button"
-              onClick={() => void refreshCacheStats()}
-              disabled={isLoadingCacheStats}
-              aria-label={t('Přepočítat využité místo', 'Recalculate storage')}
-              className="min-h-[44px] min-w-[44px] rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`w-4 h-4 ${isLoadingCacheStats ? 'animate-spin' : ''}`}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3.5 space-y-1">
+              <p className="text-[11px] uppercase tracking-wider text-zinc-400">
+                {t('Detailní náhledy', 'Detail previews')}
+              </p>
+              <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
+                {formatBytes(cacheStats?.detailBytes || 0)}
+              </p>
+              <p className="text-xs text-zinc-400 tabular-nums">
+                {cacheStats
+                  ? isEn
+                    ? `${cacheStats.detailUnculledCount} active · ${cacheStats.detailCulledPendingCount} expiring (24h)`
+                    : `${cacheStats.detailUnculledCount} aktivních · ${cacheStats.detailCulledPendingCount} čeká na smazání (24 h)`
+                  : t('Načítám…', 'Loading…')}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3.5 space-y-1">
+              <p className="text-[11px] uppercase tracking-wider text-zinc-400">
+                {t('Nízkokvalitní galerie', 'Gallery thumbnails')}
+              </p>
+              <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
+                {formatBytes(cacheStats?.microThumbBytes || 0)}
+              </p>
+              <p className="text-xs text-zinc-400 tabular-nums">
+                {cacheStats
+                  ? isEn
+                    ? `${formatNumber(cacheStats.microThumbCount)} micro thumbs · kept 7d`
+                    : `${formatNumber(cacheStats.microThumbCount)} mikro-náhledů · 7 dní po dotřídění`
+                  : t('Načítám…', 'Loading…')}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3.5 space-y-1">
+              <p className="text-[11px] uppercase tracking-wider text-zinc-400">
+                {t('Zapamatované série', 'Remembered series')}
+              </p>
+              <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
+                {formatBytes(cacheStats?.seriesMemoryBytes || 0)}
+              </p>
+              <p className="text-xs text-zinc-400 tabular-nums">
+                {cacheStats
+                  ? isEn
+                    ? `${cacheStats.seriesFolderCount} ${plural(cacheStats.seriesFolderCount, ['složka', 'složky', 'složek'], ['folder', 'folders'])} · ${cacheStats.rememberedSeriesTotalCount} series`
+                    : `${cacheStats.seriesFolderCount} složek · ${cacheStats.rememberedSeriesTotalCount} sérií`
+                  : t('Načítám…', 'Loading…')}
+              </p>
+            </div>
+          </div>
+
+          {cacheStats?.browserQuotaBytes !== null &&
+            cacheStats?.browserQuotaBytes !== undefined && (
+              <p className="text-xs text-zinc-400 tabular-nums">
+                {t('Celková kvóta úložiště aplikace:', 'Total app storage quota:')}{' '}
+                <span className="text-zinc-200 font-medium">
+                  {formatBytes(cacheStats.browserUsageBytes || 0)}
+                </span>{' '}
+                {t('z', 'of')}{' '}
+                <span className="text-zinc-200 font-medium">
+                  {formatBytes(cacheStats.browserQuotaBytes)}
+                </span>
+                .
+              </p>
+            )}
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3.5 sm:p-4 space-y-2 text-xs text-zinc-300 leading-relaxed">
+            <div className="flex items-center gap-2 text-zinc-100 font-medium">
+              <Database
+                className="w-4 h-4 text-amber-400 shrink-0"
                 aria-hidden="true"
               />
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3.5 space-y-1">
-            <p className="text-[11px] uppercase tracking-wider text-zinc-400">
-              {t('Detailní náhledy', 'Detail previews')}
-            </p>
-            <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
-              {formatBytes(cacheStats?.detailBytes || 0)}
-            </p>
-            <p className="text-xs text-zinc-400 tabular-nums">
-              {cacheStats
-                ? isEn
-                  ? `${cacheStats.detailUnculledCount} active · ${cacheStats.detailCulledPendingCount} expiring (24h)`
-                  : `${cacheStats.detailUnculledCount} aktivních · ${cacheStats.detailCulledPendingCount} čeká na smazání (24 h)`
-                : t('Načítám…', 'Loading…')}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3.5 space-y-1">
-            <p className="text-[11px] uppercase tracking-wider text-zinc-400">
-              {t('Nízkokvalitní galerie', 'Gallery thumbnails')}
-            </p>
-            <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
-              {formatBytes(cacheStats?.microThumbBytes || 0)}
-            </p>
-            <p className="text-xs text-zinc-400 tabular-nums">
-              {cacheStats
-                ? isEn
-                  ? `${formatNumber(cacheStats.microThumbCount)} micro thumbs · kept 7d`
-                  : `${formatNumber(cacheStats.microThumbCount)} mikro-náhledů · 7 dní po dotřídění`
-                : t('Načítám…', 'Loading…')}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3.5 space-y-1">
-            <p className="text-[11px] uppercase tracking-wider text-zinc-400">
-              {t('Zapamatované série', 'Remembered series')}
-            </p>
-            <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
-              {formatBytes(cacheStats?.seriesMemoryBytes || 0)}
-            </p>
-            <p className="text-xs text-zinc-400 tabular-nums">
-              {cacheStats
-                ? isEn
-                  ? `${cacheStats.seriesFolderCount} ${plural(cacheStats.seriesFolderCount, ['složka', 'složky', 'složek'], ['folder', 'folders'])} · ${cacheStats.rememberedSeriesTotalCount} series`
-                  : `${cacheStats.seriesFolderCount} složek · ${cacheStats.rememberedSeriesTotalCount} sérií`
-                : t('Načítám…', 'Loading…')}
-            </p>
-          </div>
-        </div>
-
-        {cacheStats?.browserQuotaBytes !== null &&
-          cacheStats?.browserQuotaBytes !== undefined && (
-            <p className="text-xs text-zinc-400 tabular-nums">
-              {t('Celková kvóta úložiště aplikace:', 'Total app storage quota:')}{' '}
-              <span className="text-zinc-200 font-medium">
-                {formatBytes(cacheStats.browserUsageBytes || 0)}
-              </span>{' '}
-              {t('z', 'of')}{' '}
-              <span className="text-zinc-200 font-medium">
-                {formatBytes(cacheStats.browserQuotaBytes)}
+              <span>
+                {t(
+                  'Jak Selectra spravuje mezipaměť a kolik zabírá místa',
+                  'How Selectra manages cache and storage'
+                )}
               </span>
-              .
-            </p>
-          )}
-
-        <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-4 space-y-2 text-xs text-zinc-300 leading-relaxed">
-          <div className="flex items-center gap-2 text-zinc-100 font-medium">
-            <Database className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-            <span>
-              {t(
-                'Jak Selectra spravuje mezipaměť a kolik zabírá místa',
-                'How Selectra manages cache and storage'
-              )}
-            </span>
-          </div>
-          {isEn ? (
-            <>
-              <p className="text-zinc-400">
-                ·{' '}
-                <strong className="text-zinc-200 font-medium">
-                  Active series (~180–450 KB / shot):
-                </strong>{' '}
-                loaded detail previews in unculled series stay cached and
-                preload ahead smoothly. Once a shot is rated (pick or trash),
-                its detail preview is cleared automatically after{' '}
-                <strong className="text-zinc-200 font-medium">24 hours</strong>.
-              </p>
-              <p className="text-zinc-400">
-                ·{' '}
-                <strong className="text-zinc-200 font-medium">
-                  Gallery micro-thumbnails (~2.5–4 KB / shot):
-                </strong>{' '}
-                1,000 photos take only around{' '}
-                <strong className="text-zinc-200 font-medium">2.5–4 MB</strong>{' '}
-                and stay cached for{' '}
-                <strong className="text-zinc-200 font-medium">
-                  7 days after culling
-                </strong>{' '}
-                for instant grid and filmstrip browsing.
-              </p>
-              <p className="text-zinc-400">
-                ·{' '}
-                <strong className="text-zinc-200 font-medium">
-                  Series & fingerprint memory (~0.2–0.6 MB per 1,000 shots):
-                </strong>{' '}
-                detected series layouts stay cached for{' '}
-                <strong className="text-zinc-200 font-medium">
-                  7 days after culling
-                </strong>{' '}
-                so folders open without re-scanning.
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="text-zinc-400">
-                ·{' '}
-                <strong className="text-zinc-200 font-medium">
-                  Rozpracované série (~180–450 KB / snímek):
-                </strong>{' '}
-                načtené detailní náhledy v neprotříděných sériích zůstávají v
-                paměti a přednačítají se plynule dopředu. Po označení fotky
-                (výběr nebo koš) se detailní náhled automaticky uvolní za{' '}
-                <strong className="text-zinc-200 font-medium">24 hodin</strong>.
-              </p>
-              <p className="text-zinc-400">
-                ·{' '}
-                <strong className="text-zinc-200 font-medium">
-                  Nízkokvalitní náhledy galerie (~2,5–4 KB / snímek):
-                </strong>{' '}
-                tisíc fotografií zabere jen přibližně{' '}
-                <strong className="text-zinc-200 font-medium">2,5–4 MB</strong>{' '}
-                a zůstávají uložené{' '}
-                <strong className="text-zinc-200 font-medium">
-                  7 dní po dotřídění
-                </strong>{' '}
-                složky pro okamžité prohlížení mřížky a spodní lišty.
-              </p>
-              <p className="text-zinc-400">
-                ·{' '}
-                <strong className="text-zinc-200 font-medium">
-                  Paměť sérií a otisků (~0,2–0,6 MB na 1 000 snímků):
-                </strong>{' '}
-                rozložení sérií se ukládá na{' '}
-                <strong className="text-zinc-200 font-medium">
-                  7 dní po dotřídění
-                </strong>
-                , aby se série při návratu nemusely znovu hledat.
-              </p>
-            </>
-          )}
-        </div>
-
-        {cacheStats && cacheStats.folders.length > 0 && (
-          <div className="space-y-2">
-            <p className="text-xs font-medium text-zinc-300">
-              {t('Uložené složky v mezipaměti', 'Cached folders')} (
-              {cacheStats.folders.length})
-            </p>
-            <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800/90 bg-[#09090B] overflow-hidden">
-              {cacheStats.folders.slice(0, 6).map((f) => {
-                const folderTotal =
-                  f.detailBytes + f.microThumbBytes + f.seriesMemoryBytes;
-                const nativeRec = nativeFolders[f.folderId];
-                const folderPath =
-                  folderPathById[f.folderId] ||
-                  resolveMeaningfulFolderPath({
-                    folderName: f.folderName,
-                    explicitPath: resolvedDrivePaths[f.folderId],
-                    nativePath: nativeRec?.folderPath,
-                    nativeDocId: nativeRec?.docId,
-                    nativeTreeUri: nativeRec?.treeUri,
-                    cachedPath: cachedFolderPaths[f.folderId],
-                    lang,
-                  });
-                return (
-                  <div
-                    key={f.folderId}
-                    className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="font-medium text-zinc-200 break-words sm:truncate">
-                        {f.folderName}
-                      </p>
-                      {folderPath && (
-                        <p
-                          title={folderPath}
-                          className="text-[11px] text-zinc-400 leading-snug break-words mt-0.5"
-                        >
-                          {folderPath}
-                        </p>
-                      )}
-                      <p
-                        className={`text-[11px] tabular-nums ${
-                          folderPath ? 'text-zinc-500 mt-0.5' : 'text-zinc-400'
-                        }`}
-                      >
-                        {f.isFolderCulled
-                          ? t('Dotříděno (7d paměť)', 'Culled (7d cache)')
-                          : t('Rozpracovaná', 'In progress')}
-                        {f.seriesCount > 0
-                          ? ` · ${f.seriesCount} ${t('sérií', 'series')}`
-                          : ''}
-                        {f.microThumbCount > 0
-                          ? ` · ${f.microThumbCount} ${t('náhledů', 'thumbs')}`
-                          : ''}
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-zinc-300 tabular-nums shrink-0">
-                      {formatBytes(folderTotal)}
-                    </span>
-                  </div>
-                );
-              })}
             </div>
+            {isEn ? (
+              <>
+                <p className="text-zinc-400">
+                  ·{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    Active series (~180–450 KB / shot):
+                  </strong>{' '}
+                  loaded detail previews in unculled series stay cached and
+                  preload ahead smoothly. Once a shot is rated (pick or trash),
+                  its detail preview is cleared automatically after{' '}
+                  <strong className="text-zinc-200 font-medium">24 hours</strong>.
+                </p>
+                <p className="text-zinc-400">
+                  ·{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    Gallery micro-thumbnails (~2.5–4 KB / shot):
+                  </strong>{' '}
+                  1,000 photos take only around{' '}
+                  <strong className="text-zinc-200 font-medium">2.5–4 MB</strong>{' '}
+                  and stay cached for{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    7 days after culling
+                  </strong>{' '}
+                  for instant grid and filmstrip browsing.
+                </p>
+                <p className="text-zinc-400">
+                  ·{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    Series & fingerprint memory (~0.2–0.6 MB per 1,000 shots):
+                  </strong>{' '}
+                  detected series layouts stay cached for{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    7 days after culling
+                  </strong>{' '}
+                  so folders open without re-scanning.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-zinc-400">
+                  ·{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    Rozpracované série (~180–450 KB / snímek):
+                  </strong>{' '}
+                  načtené detailní náhledy v neprotříděných sériích zůstávají v
+                  paměti a přednačítají se plynule dopředu. Po označení fotky
+                  (výběr nebo koš) se detailní náhled automaticky uvolní za{' '}
+                  <strong className="text-zinc-200 font-medium">24 hodin</strong>.
+                </p>
+                <p className="text-zinc-400">
+                  ·{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    Nízkokvalitní náhledy galerie (~2,5–4 KB / snímek):
+                  </strong>{' '}
+                  tisíc fotografií zabere jen přibližně{' '}
+                  <strong className="text-zinc-200 font-medium">2,5–4 MB</strong>{' '}
+                  a zůstávají uložené{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    7 dní po dotřídění
+                  </strong>{' '}
+                  složky pro okamžité prohlížení mřížky a spodní lišty.
+                </p>
+                <p className="text-zinc-400">
+                  ·{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    Paměť sérií a otisků (~0,2–0,6 MB na 1 000 snímků):
+                  </strong>{' '}
+                  rozložení sérií se ukládá na{' '}
+                  <strong className="text-zinc-200 font-medium">
+                    7 dní po dotřídění
+                  </strong>
+                  , aby se série při návratu nemusely znovu hledat.
+                </p>
+              </>
+            )}
           </div>
-        )}
 
-        {cacheNotice && (
-          <p className="text-xs text-amber-300 leading-relaxed">{cacheNotice}</p>
-        )}
+          {cacheStats && cacheStats.folders.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-zinc-300">
+                {t('Uložené složky v mezipaměti', 'Cached folders')} (
+                {cacheStats.folders.length})
+              </p>
+              <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800/90 bg-[#09090B] overflow-hidden">
+                {cacheStats.folders.slice(0, 6).map((f) => {
+                  const folderTotal =
+                    f.detailBytes + f.microThumbBytes + f.seriesMemoryBytes;
+                  const nativeRec = nativeFolders[f.folderId];
+                  const folderPath =
+                    folderPathById[f.folderId] ||
+                    resolveMeaningfulFolderPath({
+                      folderName: f.folderName,
+                      explicitPath: resolvedDrivePaths[f.folderId],
+                      nativePath: nativeRec?.folderPath,
+                      nativeDocId: nativeRec?.docId,
+                      nativeTreeUri: nativeRec?.treeUri,
+                      cachedPath: cachedFolderPaths[f.folderId],
+                      lang,
+                    });
+                  return (
+                    <div
+                      key={f.folderId}
+                      className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-zinc-200 break-words sm:truncate">
+                          {f.folderName}
+                        </p>
+                        {folderPath && (
+                          <p
+                            title={folderPath}
+                            className="text-[11px] text-zinc-400 leading-snug break-words mt-0.5"
+                          >
+                            {folderPath}
+                          </p>
+                        )}
+                        <p
+                          className={`text-[11px] tabular-nums ${
+                            folderPath ? 'text-zinc-500 mt-0.5' : 'text-zinc-400'
+                          }`}
+                        >
+                          {f.isFolderCulled
+                            ? t('Dotříděno (7d paměť)', 'Culled (7d cache)')
+                            : t('Rozpracovaná', 'In progress')}
+                          {f.seriesCount > 0
+                            ? ` · ${f.seriesCount} ${t('sérií', 'series')}`
+                            : ''}
+                          {f.microThumbCount > 0
+                            ? ` · ${f.microThumbCount} ${t('náhledů', 'thumbs')}`
+                            : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono text-xs text-zinc-300 tabular-nums shrink-0">
+                        {formatBytes(folderTotal)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-        <div className="pt-1 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
-          <button
-            type="button"
-            onClick={() => void handlePurgeCulledDetails()}
-            disabled={
-              isPurgingCulled || (cacheStats?.detailCulledPendingCount || 0) === 0
-            }
-            className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-xs font-semibold hover:border-zinc-500 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            <Trash2 className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
-            <span>
-              {isPurgingCulled
-                ? t('Uvolňuji…', 'Clearing…')
-                : t('Uvolnit protříděné náhledy', 'Free culled previews')}
-            </span>
-          </button>
+          {cacheNotice && (
+            <p className="text-xs text-amber-300 leading-relaxed">
+              {cacheNotice}
+            </p>
+          )}
 
-          {!confirmClearAllCache ? (
+          <div className="pt-1 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
             <button
               type="button"
-              onClick={() => setConfirmClearAllCache(true)}
+              onClick={() => void handlePurgeCulledDetails()}
               disabled={
-                isClearingAllCache || (cacheStats?.totalBytes || 0) === 0
+                isPurgingCulled ||
+                (cacheStats?.detailCulledPendingCount || 0) === 0
               }
-              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-xs font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-xs font-semibold hover:border-zinc-500 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              {t('Vymazat celou mezipaměť', 'Clear all cache')}
+              <Trash2
+                className="w-4 h-4 text-zinc-400 shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                {isPurgingCulled
+                  ? t('Uvolňuji…', 'Clearing…')
+                  : t('Uvolnit protříděné náhledy', 'Free culled previews')}
+              </span>
             </button>
-          ) : (
-            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
+
+            {!confirmClearAllCache ? (
               <button
                 type="button"
-                onClick={() => void handleConfirmClearAllCache()}
-                disabled={isClearingAllCache}
-                className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-50"
+                onClick={() => setConfirmClearAllCache(true)}
+                disabled={
+                  isClearingAllCache || (cacheStats?.totalBytes || 0) === 0
+                }
+                className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-xs font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
-                {isClearingAllCache
-                  ? t('Mažu…', 'Clearing…')
-                  : t('Potvrdit smazání mezipaměti', 'Confirm clear cache')}
+                {t('Vymazat celou mezipaměť', 'Clear all cache')}
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmClearAllCache(false)}
-                className="min-h-[44px] w-full sm:w-auto px-3 py-2 rounded-xl border border-zinc-700 text-zinc-300 text-xs font-medium hover:text-white cursor-pointer"
-              >
-                {t('Zrušit', 'Cancel')}
-              </button>
-            </div>
-          )}
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmClearAllCache()}
+                  disabled={isClearingAllCache}
+                  className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  {isClearingAllCache
+                    ? t('Mažu…', 'Clearing…')
+                    : t('Potvrdit smazání mezipaměti', 'Confirm clear cache')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAllCache(false)}
+                  className="min-h-[44px] w-full sm:w-auto px-3 py-2 rounded-xl border border-zinc-700 text-zinc-300 text-xs font-medium hover:text-white cursor-pointer"
+                >
+                  {t('Zrušit', 'Cancel')}
+                </button>
+              </div>
+            )}
+          </div>
+        </CollapsibleSettingsRow>
+
+        {/* Idle Background Processes row (when no active/completed tasks exist) */}
+        {backgroundTasks.length === 0 && (
+          <CollapsibleSettingsRow
+            id="menu-processes-section"
+            icon={
+              <Activity className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+            }
+            iconTone="zinc"
+            title={t('Procesy na pozadí', 'Background processes')}
+            summary={t('Žádné aktivní procesy', 'No active processes')}
+            isOpen={openSection === 'processes'}
+            onToggle={() => toggleSection('processes')}
+          >
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+              {t(
+                'Nahrávání na Google Fotky, mazání i přenosy souborů poběží automaticky na pozadí a jejich průběh uvidíte přímo tady.',
+                'Google Photos uploads, deletions, and file transfers run automatically in the background and will appear here.'
+              )}
+            </p>
+          </CollapsibleSettingsRow>
+        )}
+      </SettingsGroup>
+
+      {/* Compact About Footer */}
+      <section
+        aria-label={t('O aplikaci', 'About')}
+        className="rounded-2xl border border-zinc-800/75 bg-[#141417]/75 px-3.5 py-3 sm:px-5 sm:py-3.5 flex items-center gap-3"
+      >
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-800/80 text-zinc-300">
+          <HardDrive className="w-4 h-4" aria-hidden="true" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-xs sm:text-sm font-semibold text-zinc-200 break-words">
+            {t(
+              'Selectra · Lokální a cloudové třídění',
+              'Selectra · Local & Cloud Culling'
+            )}
+          </p>
+          <p className="text-[11px] sm:text-xs text-zinc-400 tabular-nums break-words">
+            {t('Verze', 'Version')} {installedLabel} ·{' '}
+            {t(
+              'Offline čtení RAW (CR3, CR2, NEF, ARW, DNG)',
+              'Offline RAW preview (CR3, CR2, NEF, ARW, DNG)'
+            )}
+          </p>
         </div>
       </section>
 
-      {/* 6. Device Install & Version Info */}
-      <section
-        aria-label={t('O aplikaci', 'About')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-      >
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-800/90 text-zinc-200">
-            <HardDrive className="w-5 h-5" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-zinc-100">
-              {t('Selectra · Lokální a cloudové třídění', 'Selectra · Local & Cloud Culling')}
-            </p>
-            <p className="text-xs text-zinc-400 tabular-nums">
-              {t('Verze', 'Version')} {installedLabel} ·{' '}
-              {t(
-                'Offline čtení RAW (CR3, CR2, NEF, ARW, DNG)',
-                'Offline RAW preview (CR3, CR2, NEF, ARW, DNG)'
-              )}
-            </p>
-          </div>
-        </div>
-      </section>
       {isNativeAndroid && (
         <PhotoEditorPickerModal
           isOpen={isEditorPickerOpen}

@@ -31,12 +31,44 @@
   }
 }
 
+:root {
+  --selectra-safe-top: max(
+    env(safe-area-inset-top, 0px),
+    var(--safe-area-inset-top, 0px)
+  );
+  --selectra-safe-bottom: max(
+    env(safe-area-inset-bottom, 0px),
+    var(--safe-area-inset-bottom, 0px)
+  );
+  --selectra-safe-left: max(
+    env(safe-area-inset-left, 0px),
+    var(--safe-area-inset-left, 0px)
+  );
+  --selectra-safe-right: max(
+    env(safe-area-inset-right, 0px),
+    var(--safe-area-inset-right, 0px)
+  );
+}
+
 .pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--selectra-safe-top);
 }
 
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--selectra-safe-bottom);
+}
+
+.drawer-header-safe {
+  padding-top: calc(var(--selectra-safe-top) + 1.125rem);
+}
+
+.drawer-body-safe {
+  padding-bottom: calc(var(--selectra-safe-bottom) + 1.5rem);
+}
+
+.modal-safe {
+  padding-top: max(0.75rem, calc(var(--selectra-safe-top) + 0.5rem));
+  padding-bottom: max(0.75rem, calc(var(--selectra-safe-bottom) + 0.5rem));
 }
 
 /* Official Google Sign-In Material Button Styling */

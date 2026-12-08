@@ -393,7 +393,7 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm px-2 sm:px-5 modal-safe"
       role="dialog"
       aria-modal="true"
       aria-label={t(

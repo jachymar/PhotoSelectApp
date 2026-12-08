@@ -105,7 +105,7 @@ export const PhotoEditorPickerModal: React.FC<PhotoEditorPickerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm px-2 sm:px-4 modal-safe"
       onClick={onClose}
     >
       <div

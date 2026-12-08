@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Maximize2 } from 'lucide-react';
 import type { HistogramDisplayMode } from '../lib/appSettings';
+import { useI18n } from '../lib/i18n';
 
 interface HistogramData {
   r: number[];
@@ -8,6 +10,8 @@ interface HistogramData {
   luma: number[];
   shadowClipped: boolean;
   highlightClipped: boolean;
+  shadowClipPct: number;
+  highlightClipPct: number;
 }
 
 const BIN_COUNT = 64;
@@ -111,13 +115,19 @@ function computeHistogramFromImage(img: HTMLImageElement): HistogramData | null 
     }
   }
 
+  const shadowClipRatio = totalPixels > 0 ? shadowClipCount / totalPixels : 0;
+  const highlightClipRatio =
+    totalPixels > 0 ? highlightClipCount / totalPixels : 0;
+
   return {
     r: smoothAndNormalize(rBins, rgbPeak),
     g: smoothAndNormalize(gBins, rgbPeak),
     b: smoothAndNormalize(bBins, rgbPeak),
     luma: smoothAndNormalize(lBins, lumaPeak),
-    shadowClipped: totalPixels > 0 && shadowClipCount / totalPixels > 0.015,
-    highlightClipped: totalPixels > 0 && highlightClipCount / totalPixels > 0.015,
+    shadowClipped: shadowClipRatio > 0.015,
+    highlightClipped: highlightClipRatio > 0.015,
+    shadowClipPct: shadowClipRatio * 100,
+    highlightClipPct: highlightClipRatio * 100,
   };
 }
 
@@ -162,7 +172,9 @@ interface PhotoHistogramProps {
   imageEl?: HTMLImageElement | null;
   imageVersion?: number;
   mode: HistogramDisplayMode;
-  variant?: 'overlay' | 'panel';
+  variant?: 'overlay' | 'panel' | 'expanded';
+  onClick?: (e: React.MouseEvent<HTMLElement>) => void;
+  ariaLabel?: string;
   className?: string;
 }
 
@@ -172,8 +184,11 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
   imageVersion = 0,
   mode,
   variant = 'overlay',
+  onClick,
+  ariaLabel,
   className = '',
 }) => {
+  const { t, lang } = useI18n();
   const [data, setData] = useState<HistogramData | null>(() =>
     imageUrl ? histogramCache.get(imageUrl) ?? null : null
   );
@@ -248,8 +263,10 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
     };
   }, [imageUrl, imageEl, imageVersion]);
 
-  const svgWidth = 144;
-  const svgHeight = 52;
+  const isExpanded = variant === 'expanded';
+  const isPanel = variant === 'panel';
+  const svgWidth = isExpanded ? 288 : 144;
+  const svgHeight = isExpanded ? 116 : 52;
 
   const paths = useMemo(() => {
     if (!data) return null;
@@ -260,20 +277,22 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
       lumaArea: buildAreaPath(data.luma, svgWidth, svgHeight),
       lumaLine: buildLinePath(data.luma, svgWidth, svgHeight),
     };
-  }, [data]);
+  }, [data, svgWidth, svgHeight]);
 
   if (!data || !paths) return null;
 
-  const isPanel = variant === 'panel';
+  const formatPct = (val: number) =>
+    `${val.toFixed(1).replace('.', lang === 'cs' ? ',' : '.')} %`;
 
-  return (
+  const graphContent = (
     <div
-      aria-label="Histogram"
-      className={`relative overflow-hidden rounded-lg border ${
-        isPanel
-          ? 'w-full h-[58px] border-zinc-800 bg-[#09090B]/90'
-          : 'w-[108px] h-[40px] sm:w-[138px] sm:h-[50px] border-white/15 bg-black/65 backdrop-blur-sm shadow-lg'
-      } ${className}`}
+      className={`relative overflow-hidden ${
+        isExpanded
+          ? 'w-full h-[144px] sm:h-[176px] rounded-xl border border-zinc-800/90 bg-[#09090B]'
+          : isPanel
+            ? 'w-full h-[58px] rounded-lg border border-zinc-800 bg-[#09090B]/90'
+            : 'w-[114px] h-[44px] sm:w-[144px] sm:h-[52px] rounded-lg border border-white/20 bg-black/70 backdrop-blur-sm shadow-lg'
+      }`}
     >
       <svg
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
@@ -281,65 +300,98 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
         className="block w-full h-full"
         aria-hidden="true"
       >
-        {/* Subtle exposure zone gridlines (25% / 50% / 75%) */}
-        <line
-          x1={svgWidth * 0.25}
-          y1={0}
-          x2={svgWidth * 0.25}
-          y2={svgHeight}
-          stroke="rgba(255,255,255,0.09)"
-          strokeWidth="1"
-        />
-        <line
-          x1={svgWidth * 0.5}
-          y1={0}
-          x2={svgWidth * 0.5}
-          y2={svgHeight}
-          stroke="rgba(255,255,255,0.12)"
-          strokeWidth="1"
-        />
-        <line
-          x1={svgWidth * 0.75}
-          y1={0}
-          x2={svgWidth * 0.75}
-          y2={svgHeight}
-          stroke="rgba(255,255,255,0.09)"
-          strokeWidth="1"
-        />
+        {isExpanded ? (
+          <>
+            {[0.2, 0.4, 0.6, 0.8].map((pos) => (
+              <line
+                key={pos}
+                x1={svgWidth * pos}
+                y1={0}
+                x2={svgWidth * pos}
+                y2={svgHeight}
+                stroke={
+                  pos === 0.4 || pos === 0.6
+                    ? 'rgba(255,255,255,0.11)'
+                    : 'rgba(255,255,255,0.08)'
+                }
+                strokeWidth="1"
+              />
+            ))}
+            <line
+              x1={0}
+              y1={svgHeight * 0.5}
+              x2={svgWidth}
+              y2={svgHeight * 0.5}
+              stroke="rgba(255,255,255,0.06)"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+          </>
+        ) : (
+          <>
+            <line
+              x1={svgWidth * 0.25}
+              y1={0}
+              x2={svgWidth * 0.25}
+              y2={svgHeight}
+              stroke="rgba(255,255,255,0.09)"
+              strokeWidth="1"
+            />
+            <line
+              x1={svgWidth * 0.5}
+              y1={0}
+              x2={svgWidth * 0.5}
+              y2={svgHeight}
+              stroke="rgba(255,255,255,0.12)"
+              strokeWidth="1"
+            />
+            <line
+              x1={svgWidth * 0.75}
+              y1={0}
+              x2={svgWidth * 0.75}
+              y2={svgHeight}
+              stroke="rgba(255,255,255,0.09)"
+              strokeWidth="1"
+            />
+          </>
+        )}
 
         {mode === 'rgb' ? (
           <>
             <path
               d={paths.r}
-              fill="rgba(244, 63, 94, 0.55)"
+              fill={isExpanded ? 'rgba(244, 63, 94, 0.6)' : 'rgba(244, 63, 94, 0.55)'}
               style={{ mixBlendMode: 'screen' }}
             />
             <path
               d={paths.g}
-              fill="rgba(34, 197, 94, 0.55)"
+              fill={isExpanded ? 'rgba(34, 197, 94, 0.6)' : 'rgba(34, 197, 94, 0.55)'}
               style={{ mixBlendMode: 'screen' }}
             />
             <path
               d={paths.b}
-              fill="rgba(56, 189, 248, 0.6)"
+              fill={isExpanded ? 'rgba(56, 189, 248, 0.65)' : 'rgba(56, 189, 248, 0.6)'}
               style={{ mixBlendMode: 'screen' }}
             />
             <path
               d={paths.lumaLine}
               fill="none"
-              stroke="rgba(255, 255, 255, 0.72)"
-              strokeWidth="1.15"
+              stroke="rgba(255, 255, 255, 0.8)"
+              strokeWidth={isExpanded ? '1.5' : '1.15'}
               vectorEffect="non-scaling-stroke"
             />
           </>
         ) : (
           <>
-            <path d={paths.lumaArea} fill="rgba(244, 244, 245, 0.42)" />
+            <path
+              d={paths.lumaArea}
+              fill={isExpanded ? 'rgba(244, 244, 245, 0.48)' : 'rgba(244, 244, 245, 0.42)'}
+            />
             <path
               d={paths.lumaLine}
               fill="none"
-              stroke="rgba(250, 250, 250, 0.9)"
-              strokeWidth="1.25"
+              stroke="rgba(250, 250, 250, 0.94)"
+              strokeWidth={isExpanded ? '1.6' : '1.25'}
               vectorEffect="non-scaling-stroke"
             />
           </>
@@ -350,15 +402,112 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
       {data.shadowClipped && (
         <span
           aria-hidden="true"
-          className="absolute top-1 left-1 h-1.5 w-1.5 rounded-full bg-sky-400/90"
+          className={`absolute rounded-full bg-sky-400/95 ${
+            isExpanded ? 'top-2 left-2 h-2 w-2' : 'top-1 left-1 h-1.5 w-1.5'
+          }`}
         />
       )}
       {data.highlightClipped && (
         <span
           aria-hidden="true"
-          className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-rose-400/90"
+          className={`absolute rounded-full bg-rose-400/95 ${
+            isExpanded ? 'top-2 right-2 h-2 w-2' : 'top-1 right-1 h-1.5 w-1.5'
+          }`}
         />
       )}
+
+      {/* Subtle expand affordance icon on clickable compact overlay */}
+      {onClick && !isExpanded && (
+        <span
+          aria-hidden="true"
+          className="absolute bottom-1 right-1 flex h-4 w-4 items-center justify-center rounded bg-black/60 text-zinc-300/85"
+        >
+          <Maximize2 className="h-2.5 w-2.5" />
+        </span>
+      )}
+    </div>
+  );
+
+  if (isExpanded) {
+    return (
+      <div className={`space-y-2 ${className}`}>
+        {onClick ? (
+          <button
+            type="button"
+            onClick={onClick}
+            onTouchStart={(e) => e.stopPropagation()}
+            aria-label={
+              ariaLabel || t('Zmenšit histogram', 'Shrink histogram')
+            }
+            className="block w-full text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 rounded-xl"
+          >
+            {graphContent}
+          </button>
+        ) : (
+          graphContent
+        )}
+
+        <div className="grid grid-cols-5 text-center font-mono text-[10px] text-zinc-500">
+          <span>{t('Černá', 'Blacks')}</span>
+          <span>{t('Stíny', 'Shadows')}</span>
+          <span>{t('Středy', 'Mids')}</span>
+          <span>{t('Světla', 'Highs')}</span>
+          <span>{t('Bílá', 'Whites')}</span>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/80 font-mono text-[11px] tabular-nums">
+          <span
+            className={`inline-flex items-center gap-1.5 ${
+              data.shadowClipped ? 'text-sky-300 font-medium' : 'text-zinc-400'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                data.shadowClipped ? 'bg-sky-400' : 'bg-zinc-600'
+              }`}
+              aria-hidden="true"
+            />
+            {t('Podexponováno', 'Shadows')}: {formatPct(data.shadowClipPct)}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 ${
+              data.highlightClipped
+                ? 'text-rose-300 font-medium'
+                : 'text-zinc-400'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                data.highlightClipped ? 'bg-rose-400' : 'bg-zinc-600'
+              }`}
+              aria-hidden="true"
+            />
+            {t('Přepaly', 'Highlights')}: {formatPct(data.highlightClipPct)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        onTouchStart={(e) => e.stopPropagation()}
+        aria-label={ariaLabel || t('Zvětšit histogram', 'Enlarge histogram')}
+        className={`pointer-events-auto block text-left rounded-lg cursor-pointer active:scale-[0.97] transition-transform focus-visible:outline-2 focus-visible:outline-amber-400 ${
+          isPanel ? 'w-full' : ''
+        } ${className}`}
+      >
+        {graphContent}
+      </button>
+    );
+  }
+
+  return (
+    <div aria-label={ariaLabel || 'Histogram'} className={className}>
+      {graphContent}
     </div>
   );
 };

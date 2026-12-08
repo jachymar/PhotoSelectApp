@@ -7,12 +7,10 @@ import React, {
 } from 'react';
 import {
   Check,
-  ChevronLeft,
-  ChevronRight,
   Image as ImageIcon,
   Layers,
-  ListChecks,
   Lock,
+  Plus,
   SkipForward,
   SlidersHorizontal,
   Star,
@@ -49,11 +47,8 @@ interface SeriesScrubStripProps {
   deleteStateByShotId: Record<string, DeleteModeState>;
   autoDimmedShotIds: Set<string>;
   isEditingSeries: boolean;
-  isMultiSelectMode: boolean;
   isLockedManual?: boolean;
   seriesPositionLabel?: string;
-  hasPrevSeries?: boolean;
-  hasNextSeries?: boolean;
   selectedMultiIds: Set<string>;
   accessToken?: string | null;
   tempPreviewMap: Record<string, string>;
@@ -61,14 +56,10 @@ interface SeriesScrubStripProps {
   onSelectShot: (shotId: string) => void;
   onToggleShotInSeries: (shotId: string) => void;
   onToggleEditingSeries: () => void;
-  onToggleMultiSelectMode: () => void;
-  onEnterMultiSelectWithShot?: (shotId: string) => void;
   onToggleMultiSelectShot: (shotId: string) => void;
   onConfirmMultiSelect: () => void;
   onSkipEntireSeries?: () => void;
   onDeleteEntireSeries?: () => void;
-  onPrevSeries?: () => void;
-  onNextSeries?: () => void;
   onCloseSeries: () => void;
 }
 
@@ -86,10 +77,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
   deleteStateByShotId,
   autoDimmedShotIds,
   isEditingSeries,
-  isMultiSelectMode,
   isLockedManual = false,
-  hasPrevSeries = false,
-  hasNextSeries = false,
   selectedMultiIds,
   accessToken,
   tempPreviewMap,
@@ -97,14 +85,10 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
   onSelectShot,
   onToggleShotInSeries,
   onToggleEditingSeries,
-  onToggleMultiSelectMode,
-  onEnterMultiSelectWithShot,
   onToggleMultiSelectShot,
   onConfirmMultiSelect,
   onSkipEntireSeries,
   onDeleteEntireSeries,
-  onPrevSeries,
-  onNextSeries,
   onCloseSeries,
 }) => {
   const { t, plural } = useI18n();
@@ -138,7 +122,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
   >(new Map());
   const [thumbRetryTick, setThumbRetryTick] = useState(0);
 
-  const isFreeScrollMode = isEditingSeries || isMultiSelectMode;
+  const isFreeScrollMode = isEditingSeries;
   const isDeleteMode = workflowMode === 'delete';
 
   // Extract active series shots (in Výběr keep all shots visible including grayed siblings;
@@ -365,8 +349,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
     if (
       !activeShotId ||
       isScrubbingRef.current ||
-      pendingScrubRef.current !== null ||
-      isMultiSelectMode
+      pendingScrubRef.current !== null
     ) {
       return;
     }
@@ -382,7 +365,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
         inline: 'center',
       });
     }
-  }, [activeShotId, displayShots.length, isMultiSelectMode]);
+  }, [activeShotId, displayShots.length]);
 
   const stopAutoScroll = useCallback(() => {
     if (autoScrollRafRef.current !== null) {
@@ -607,6 +590,10 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
     () => seriesShots.filter((s) => selectedMultiIds.has(s.id)).length,
     [seriesShots, selectedMultiIds]
   );
+  const hasPinnedShots = !isEditingSeries && selectedInActiveSeriesCount > 0;
+  const isActivePinned = Boolean(
+    activeShotId && selectedMultiIds.has(activeShotId)
+  );
 
   const getShotThumbUrl = (shot: PhotoShotItem): string | null => {
     const fileId = shot.primary.id;
@@ -627,7 +614,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
         'Open series comparison strip'
       )}
       className={`shrink-0 w-full rounded-xl border-2 bg-[#0D0D10]/98 overflow-hidden select-none ${
-        isMultiSelectMode
+        hasPinnedShots
           ? 'border-emerald-400/80 shadow-[0_0_24px_rgba(16,185,129,0.16)]'
           : 'border-amber-400/75 shadow-[0_0_24px_rgba(245,158,11,0.12)]'
       }`}
@@ -635,22 +622,17 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
       {/* Top Bar of Open Series */}
       <div
         className={`flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 border-b border-zinc-800/90 text-[11px] sm:text-xs overflow-x-auto no-scrollbar ${
-          isMultiSelectMode ? 'bg-emerald-500/12' : 'bg-amber-500/10'
+          hasPinnedShots ? 'bg-emerald-500/12' : 'bg-amber-500/10'
         }`}
       >
         <div className="flex items-center gap-1.5 min-w-0 truncate tabular-nums">
-          {isMultiSelectMode ? (
-            <ListChecks
-              className="w-3.5 h-3.5 text-emerald-400 shrink-0"
-              aria-hidden="true"
-            />
-          ) : (
-            <Layers
-              className="w-3.5 h-3.5 text-amber-400 shrink-0"
-              aria-hidden="true"
-            />
-          )}
-          {isLockedManual && !isMultiSelectMode && (
+          <Layers
+            className={`w-3.5 h-3.5 shrink-0 ${
+              hasPinnedShots ? 'text-emerald-400' : 'text-amber-400'
+            }`}
+            aria-hidden="true"
+          />
+          {isLockedManual && (
             <span
               title={t(
                 'Ručně upravená a uzamčená série',
@@ -663,141 +645,127 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
           )}
           <span
             className={`font-mono font-semibold whitespace-nowrap ${
-              isMultiSelectMode ? 'text-emerald-200' : 'text-amber-200'
+              hasPinnedShots ? 'text-emerald-200' : 'text-amber-200'
             }`}
           >
-            {isMultiSelectMode ? (
-              <>
-                <span className="sm:hidden">
-                  {isDeleteMode ? t('Nemazat', 'Keep') : t('Vybráno', 'Picked')}{' '}
-                  {selectedInActiveSeriesCount}/{seriesShots.length}
-                </span>
-                <span className="hidden sm:inline">
-                  {isDeleteMode
-                    ? `${t('Nemazat', 'Keep')} · ${selectedInActiveSeriesCount}/${seriesShots.length}`
-                    : `${t('Vybráno', 'Picked')} · ${selectedInActiveSeriesCount}/${seriesShots.length}`}
-                </span>
-              </>
-            ) : isEditingSeries ? (
-              `${t('Úprava', 'Edit')} · ${seriesShots.length}`
-            ) : activeIdxInSeries >= 0 ? (
-              `${activeIdxInSeries + 1}/${seriesShots.length}`
-            ) : (
-              `${seriesShots.length}×`
-            )}
+            {isEditingSeries
+              ? `${t('Úprava', 'Edit')} · ${seriesShots.length}`
+              : activeIdxInSeries >= 0
+                ? `${activeIdxInSeries + 1}/${seriesShots.length}`
+                : `${seriesShots.length}×`}
           </span>
+          {hasPinnedShots && (
+            <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200 whitespace-nowrap shrink-0">
+              <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+              {selectedInActiveSeriesCount}
+            </span>
+          )}
           <span aria-hidden="true" className="hidden md:inline text-zinc-500">
             ·
           </span>
           <span className="hidden md:inline text-[11px] text-zinc-300 truncate">
-            {isMultiSelectMode
-              ? isDeleteMode
+            {isEditingSeries
+              ? seriesShots.length <= 1
                 ? t(
-                    'Označte fotky, které nechcete smazat — ostatní fotky v této sérii se po potvrzení označí ke smazání',
-                    'Check the photos you want to keep — all other shots in this series will be marked for deletion'
+                    'V okolí nebyly podobné fotky · klepnutím připojíte snímek nebo celou sérii',
+                    'No similar neighbors found · tap to add a photo or merge a whole series'
                   )
                 : t(
-                    'Označte fotky k výběru ★ — ostatní fotky v sérii pouze zešednou a nemažou se',
-                    'Check photos to pick ★ — remaining shots in this series will only dim and will not be deleted'
+                    'Klepnutím na vedlejší sérii ji připojíte celou · vybrané lze odebírat po jedné',
+                    'Tap a neighboring series to merge it · tap included shots to remove individually'
                   )
-              : isEditingSeries
-                ? seriesShots.length <= 1
-                  ? t(
-                      'V okolí nebyly podobné fotky · klepnutím připojíte snímek nebo celou sérii',
-                      'No similar neighbors found · tap to add a photo or merge a whole series'
-                    )
-                  : t(
-                      'Klepnutím na vedlejší sérii ji připojíte celou · vybrané lze odebírat po jedné',
-                      'Tap a neighboring series to merge it · tap included shots to remove individually'
-                    )
-                : isDeleteMode
-                  ? t(
-                      'Vpravo nechá tuto fotku a ostatní v této sérii označí ke smazání · vlevo smaže aktuální snímek',
-                      'Swipe right to keep this shot and mark the rest to delete · left deletes the current shot'
-                    )
-                  : t(
-                      'Vlevo vyřadí fotku z otevřené série · vpravo vybere ★ · dalším klepnutím vyberete více',
-                      'Swipe left to drop from series · right to pick ★ · tap active frame again for multi-select'
-                    )}
+              : isDeleteMode
+                ? t(
+                    'Klepnutím na + Přidat nebo na aktivní miniaturu připnete fotky · vpravo sérii dokončíte a zbytek smažete',
+                    'Tap + Add or the active thumbnail to pin keepers · swipe right to finish and delete the rest'
+                  )
+                : t(
+                    'Klepnutím na + Přidat nebo na aktivní miniaturu připnete fotky · vpravo sérii dokončíte ★',
+                    'Tap + Add or the active thumbnail to pin picks · swipe right to finish the series ★'
+                  )}
           </span>
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {isMultiSelectMode ? (
+          {!isEditingSeries && (
             <>
-              <button
-                type="button"
-                onClick={onConfirmMultiSelect}
-                disabled={selectedInActiveSeriesCount === 0}
-                title={
-                  selectedInActiveSeriesCount === 0
-                    ? t(
-                        'Nejprve označte alespoň jednu fotku v liště',
-                        'Select at least one photo in the strip first'
-                      )
-                    : isDeleteMode
+              {seriesShots.length >= 2 && activeShotId && (
+                <button
+                  type="button"
+                  onClick={() => onToggleMultiSelectShot(activeShotId)}
+                  aria-pressed={isActivePinned}
+                  aria-label={
+                    isActivePinned
+                      ? t('Odepnout tuto fotku z výběru série', 'Unpin this photo from series picks')
+                      : t('Připnout tuto fotku do výběru série bez zavření', 'Pin this photo to series picks without closing')
+                  }
+                  title={
+                    isActivePinned
                       ? t(
-                          `Nechat tyto ${selectedInActiveSeriesCount} fotky a zbytek série (${seriesShots.length - selectedInActiveSeriesCount}) označit ke smazání`,
-                          `Keep these ${selectedInActiveSeriesCount} and mark the remaining ${seriesShots.length - selectedInActiveSeriesCount} for deletion`
+                          'Odepnout aktuální fotku (série zůstane otevřená)',
+                          'Unpin current photo (series stays open)'
                         )
                       : t(
-                          `Vybrat ${selectedInActiveSeriesCount} fotek ★ (ostatní v sérii pouze zešednou)`,
-                          `Pick ${selectedInActiveSeriesCount} ${plural(selectedInActiveSeriesCount, ['fotku', 'fotky', 'fotek'], ['photo', 'photos'])} ★ (the rest will only dim)`
+                          'Přidat aktuální fotku do výběru a pokračovat v prohlížení série',
+                          'Pin current photo and keep scrubbing the series'
                         )
-                }
-                className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 rounded-md border border-emerald-400 bg-emerald-500 text-zinc-950 text-[11px] font-semibold hover:bg-emerald-400 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
-              >
-                <Check className="w-3.5 h-3.5 stroke-[2.75]" aria-hidden="true" />
-                <span>
-                  {isDeleteMode
-                    ? t(
-                        `Nemazat tyto (${selectedInActiveSeriesCount})`,
-                        `Keep these (${selectedInActiveSeriesCount})`
-                      )
-                    : t(
-                        `Vybrat (${selectedInActiveSeriesCount})`,
-                        `Pick (${selectedInActiveSeriesCount})`
-                      )}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onToggleMultiSelectMode}
-                className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md border border-zinc-700 bg-[#141417] text-[11px] font-medium text-zinc-200 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <X className="w-3 h-3" aria-hidden="true" />
-                <span>{t('Zrušit', 'Cancel')}</span>
-              </button>
-            </>
-          ) : (
-            <>
-              {!isEditingSeries && (hasPrevSeries || hasNextSeries) && (
-                <div className="inline-flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={onPrevSeries}
-                    disabled={!hasPrevSeries}
-                    title={t('Předchozí série', 'Previous series')}
-                    aria-label={t('Předchozí série', 'Previous series')}
-                    className="min-h-[30px] sm:min-h-[32px] w-7 inline-flex items-center justify-center rounded-md border border-zinc-700/80 bg-[#141417] text-zinc-200 hover:text-amber-300 hover:border-zinc-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onNextSeries}
-                    disabled={!hasNextSeries}
-                    title={t('Další série', 'Next series')}
-                    aria-label={t('Další série', 'Next series')}
-                    className="min-h-[30px] sm:min-h-[32px] w-7 inline-flex items-center justify-center rounded-md border border-zinc-700/80 bg-[#141417] text-zinc-200 hover:text-amber-300 hover:border-zinc-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
+                  }
+                  className={`min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    isActivePinned
+                      ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                      : 'border-zinc-700 bg-[#141417] text-emerald-200 hover:border-emerald-400/60 hover:bg-emerald-500/10'
+                  }`}
+                >
+                  {isActivePinned ? (
+                    <Check
+                      className="w-3 h-3 text-emerald-300 stroke-[2.75] shrink-0"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Plus
+                      className="w-3 h-3 text-emerald-300 stroke-[2.5] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {isActivePinned
+                      ? t('Připnuto', 'Pinned')
+                      : t('Přidat', 'Add')}
+                  </span>
+                </button>
               )}
 
-              {!isEditingSeries && (
+              {hasPinnedShots ? (
+                <button
+                  type="button"
+                  onClick={onConfirmMultiSelect}
+                  title={
+                    isDeleteMode
+                      ? t(
+                          `Ponechat ${selectedInActiveSeriesCount} ${plural(selectedInActiveSeriesCount, ['připnutou fotku', 'připnuté fotky', 'připnutých fotek'], ['pinned photo', 'pinned photos'])} a zbytek série označit ke smazání`,
+                          `Keep ${selectedInActiveSeriesCount} pinned ${plural(selectedInActiveSeriesCount, ['fotku', 'fotky', 'fotek'], ['photo', 'photos'])} and mark the rest for deletion`
+                        )
+                      : t(
+                          `Vybrat ${selectedInActiveSeriesCount} ${plural(selectedInActiveSeriesCount, ['připnutou fotku', 'připnuté fotky', 'připnutých fotek'], ['pinned photo', 'pinned photos'])} ★ a uzavřít sérii`,
+                          `Pick ${selectedInActiveSeriesCount} pinned ${plural(selectedInActiveSeriesCount, ['fotku', 'fotky', 'fotek'], ['photo', 'photos'])} ★ and finish series`
+                        )
+                  }
+                  className="min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2.5 py-0.5 sm:py-1 rounded-md border border-emerald-400 bg-emerald-500 text-zinc-950 text-[11px] font-semibold hover:bg-emerald-400 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[2.75]" aria-hidden="true" />
+                  <span>
+                    {isDeleteMode
+                      ? t(
+                          `Nemazat (${selectedInActiveSeriesCount})`,
+                          `Keep (${selectedInActiveSeriesCount})`
+                        )
+                      : t(
+                          `Vybrat (${selectedInActiveSeriesCount})`,
+                          `Pick (${selectedInActiveSeriesCount})`
+                        )}
+                  </span>
+                </button>
+              ) : (
                 <>
                   {isDeleteMode && onDeleteEntireSeries && (
                     <button
@@ -848,81 +816,40 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                       </span>
                     </button>
                   )}
-
-                  {seriesShots.length >= 2 && (
-                    <button
-                      type="button"
-                      onClick={onToggleMultiSelectMode}
-                      aria-label={
-                        isDeleteMode
-                          ? t(
-                              'Označit více fotek, které se nemají smazat',
-                              'Keep multiple photos in this series'
-                            )
-                          : t(
-                              'Vybrat více fotek v této sérii',
-                              'Pick multiple photos in this series'
-                            )
-                      }
-                      className="min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md border border-zinc-700 bg-[#141417] text-[11px] font-medium text-emerald-200 hover:border-emerald-400/60 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <ListChecks
-                        className="w-3 h-3 text-emerald-300 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {isDeleteMode ? (
-                          <>
-                            {t('Nemazat', 'Keep')}
-                            <span className="hidden sm:inline">
-                              {t(' více', ' multi')}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            {t('Vybrat', 'Pick')}
-                            <span className="hidden sm:inline">
-                              {t(' více', ' multi')}
-                            </span>
-                          </>
-                        )}
-                      </span>
-                    </button>
-                  )}
                 </>
               )}
-
-              <button
-                type="button"
-                onClick={onToggleEditingSeries}
-                aria-label={
-                  isEditingSeries
-                    ? t('Ukončit úpravu série', 'Finish editing series')
-                    : t('Upravit členy série', 'Edit series members')
-                }
-                className={`min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  isEditingSeries
-                    ? 'border-amber-400 bg-amber-500 text-zinc-950 font-semibold'
-                    : 'border-zinc-700 bg-[#141417] text-zinc-200 hover:border-amber-400/60 hover:text-amber-200'
-                }`}
-              >
-                <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                <span>
-                  {isEditingSeries ? t('Hotovo', 'Done') : t('Upravit', 'Edit')}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onCloseSeries}
-                aria-label={t('Zavřít sérii', 'Close series')}
-                className="min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md border border-zinc-700 bg-[#141417] text-[11px] font-medium text-zinc-200 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <X className="w-3 h-3" aria-hidden="true" />
-                <span className="hidden sm:inline">{t('Ukončit', 'Close')}</span>
-              </button>
             </>
           )}
+
+          <button
+            type="button"
+            onClick={onToggleEditingSeries}
+            aria-label={
+              isEditingSeries
+                ? t('Ukončit úpravu série', 'Finish editing series')
+                : t('Upravit členy série', 'Edit series members')
+            }
+            className={`min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              isEditingSeries
+                ? 'border-amber-400 bg-amber-500 text-zinc-950 font-semibold'
+                : 'border-zinc-700 bg-[#141417] text-zinc-200 hover:border-amber-400/60 hover:text-amber-200'
+            }`}
+          >
+            <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+            <span className={hasPinnedShots ? 'hidden sm:inline' : ''}>
+              {isEditingSeries ? t('Hotovo', 'Done') : t('Upravit', 'Edit')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onCloseSeries}
+            aria-label={t('Zavřít sérii', 'Close series')}
+            className="min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md border border-zinc-700 bg-[#141417] text-[11px] font-medium text-zinc-200 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <X className="w-3 h-3" aria-hidden="true" />
+            <span className="hidden sm:inline">{t('Ukončit', 'Close')}</span>
+          </button>
         </div>
       </div>
 
@@ -996,10 +923,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                   }}
                   type="button"
                   onClick={(e) => {
-                    if (isMultiSelectMode) {
-                      onToggleMultiSelectShot(shot.id);
-                      onSelectShot(shot.id);
-                    } else if (isEditingSeries) {
+                    if (isEditingSeries) {
                       onToggleShotInSeries(shot.id);
                     } else {
                       const now = Date.now();
@@ -1010,7 +934,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                           now - prevTap.time <= 650
                       );
 
-                      // If pointerDown just switched to this shot on this very tap, record tap and don't enter multi-select yet
+                      // If pointerDown just switched to this shot on this very tap, just view it — don't pin yet
                       if (
                         justSelectedOnPointerDownRef.current === shot.id &&
                         !isFastRepeatTap
@@ -1021,15 +945,10 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                       }
                       justSelectedOnPointerDownRef.current = null;
 
-                      // Second click on an already-open photo (regardless of elapsed time) OR fast double-tap enters multi-select + free scroll
+                      // Tap on an already-active photo (or fast double-tap) toggles pin while keeping live scrubbing active!
                       if (isActive || isFastRepeatTap) {
                         lastTapRef.current = null;
-                        if (onEnterMultiSelectWithShot) {
-                          onEnterMultiSelectWithShot(shot.id);
-                        } else {
-                          onToggleMultiSelectMode();
-                          onToggleMultiSelectShot(shot.id);
-                        }
+                        onToggleMultiSelectShot(shot.id);
                         if (!isActive) {
                           onSelectShot(shot.id);
                         }
@@ -1051,46 +970,38 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                     }
                   }}
                   aria-label={
-                    isMultiSelectMode
-                      ? isMultiSelected
-                        ? `${t('Zrušit označení snímku', 'Deselect shot')} ${shot.primary.name}`
-                        : `${t('Označit snímek', 'Select shot')} ${shot.primary.name}`
-                      : isEditingSeries
-                        ? isInSeries
-                          ? `${t('Odebrat ze série', 'Remove from series')}: ${shot.primary.name}`
-                          : isNeighborGroup
-                            ? `${t(`Připojit celou sérii (${neighborGroup!.shots.length} snímků)`, `Merge entire series (${neighborGroup!.shots.length} shots)`)}: ${shot.primary.name}`
-                            : `${t('Zařadit do série', 'Add to series')}: ${shot.primary.name}`
-                        : isActive
-                          ? `${t('Zapnout výběr více snímků od', 'Enable multi-select starting at')} ${shot.primary.name}`
-                          : `${t('Porovnat snímek (dalším klepnutím označíte více)', 'Compare shot (tap again for multi-select)')}: ${shot.primary.name}`
+                    isEditingSeries
+                      ? isInSeries
+                        ? `${t('Odebrat ze série', 'Remove from series')}: ${shot.primary.name}`
+                        : isNeighborGroup
+                          ? `${t(`Připojit celou sérii (${neighborGroup!.shots.length} snímků)`, `Merge entire series (${neighborGroup!.shots.length} shots)`)}: ${shot.primary.name}`
+                          : `${t('Zařadit do série', 'Add to series')}: ${shot.primary.name}`
+                      : isActive
+                        ? isMultiSelected
+                          ? `${t('Odepnout snímek', 'Unpin shot')} ${shot.primary.name}`
+                          : `${t('Připnout snímek do výběru série', 'Pin shot to series picks')} ${shot.primary.name}`
+                        : `${t('Porovnat snímek (dalším klepnutím připnete)', 'Compare shot (tap again to pin)')}: ${shot.primary.name}`
                   }
                   aria-pressed={
-                    isMultiSelectMode
-                      ? isMultiSelected
-                      : isEditingSeries
-                        ? isInSeries
-                        : isActive
+                    isEditingSeries
+                      ? isInSeries
+                      : isMultiSelected || isActive
                   }
                   className={`relative h-[56px] sm:h-[74px] w-[58px] sm:w-[66px] shrink-0 overflow-hidden rounded-lg transition-opacity duration-75 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
                     !sameClusterAsPrev ? 'ml-[10px]' : ''
                   } ${
-                    isMultiSelectMode
-                      ? isMultiSelected
-                        ? `border-2 border-emerald-400 bg-zinc-900 opacity-100 shadow-[0_0_12px_rgba(16,185,129,0.28)] ${
-                            isActive ? 'ring-1 ring-white/85' : ''
-                          }`
-                        : `border border-zinc-700/85 bg-zinc-900 opacity-65 hover:opacity-100 ${
-                            isActive ? 'ring-1 ring-white/65 opacity-90' : ''
-                          }`
-                      : isEditingSeries
-                        ? isInSeries
-                          ? 'border-2 border-amber-400 bg-zinc-900 opacity-100 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
-                          : isNeighborGroup
-                            ? 'border border-zinc-500/90 bg-zinc-900 opacity-75 hover:opacity-100 hover:border-amber-300/70'
-                            : 'border border-zinc-700/80 bg-zinc-900 opacity-45 hover:opacity-80'
-                        : isActive
-                          ? 'ring-2 ring-white ring-offset-2 ring-offset-[#0D0D10] scale-[1.04] bg-zinc-900 z-10'
+                    isEditingSeries
+                      ? isInSeries
+                        ? 'border-2 border-amber-400 bg-zinc-900 opacity-100 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
+                        : isNeighborGroup
+                          ? 'border border-zinc-500/90 bg-zinc-900 opacity-75 hover:opacity-100 hover:border-amber-300/70'
+                          : 'border border-zinc-700/80 bg-zinc-900 opacity-45 hover:opacity-80'
+                      : isActive
+                        ? isMultiSelected
+                          ? 'border-2 border-emerald-400 ring-2 ring-white ring-offset-2 ring-offset-[#0D0D10] scale-[1.04] bg-zinc-900 shadow-[0_0_12px_rgba(16,185,129,0.28)] z-10'
+                          : 'ring-2 ring-white ring-offset-2 ring-offset-[#0D0D10] scale-[1.04] bg-zinc-900 z-10'
+                        : isMultiSelected
+                          ? 'border-2 border-emerald-400 bg-zinc-900 opacity-100 shadow-[0_0_12px_rgba(16,185,129,0.28)]'
                           : isSelectedInSelectMode
                             ? 'border-2 border-amber-400 bg-zinc-900'
                             : 'border border-zinc-700 bg-zinc-900 opacity-85 hover:opacity-100'
@@ -1147,8 +1058,8 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                       </span>
                     )}
 
-                  {/* Selected Star Marker (ONLY in Výběr mode!) */}
-                  {!isMultiSelectMode && isSelectedInSelectMode && (
+                  {/* Selected Star Marker (ONLY in Výběr mode when not pinned!) */}
+                  {!isEditingSeries && !isMultiSelected && isSelectedInSelectMode && (
                     <span
                       aria-hidden="true"
                       className="pointer-events-none absolute bottom-1 left-1 flex h-4 w-4 items-center justify-center rounded bg-amber-400 text-zinc-950 shadow"
@@ -1157,22 +1068,18 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                     </span>
                   )}
 
-                  {/* Multi-Select Checkbox Badge */}
-                  {isMultiSelectMode && (
+                  {/* Pinned Checkmark Badge (always visible on pinned shots in open series!) */}
+                  {!isEditingSeries && isMultiSelected && (
                     <span
                       aria-hidden="true"
-                      className={`pointer-events-none absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full shadow transition-colors ${
-                        isMultiSelected
-                          ? 'bg-emerald-400 text-zinc-950'
-                          : 'border-2 border-zinc-300/80 bg-black/55 text-transparent'
-                      }`}
+                      className="pointer-events-none absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-400 text-zinc-950 shadow"
                     >
                       <Check className="w-3 h-3 stroke-[3]" />
                     </span>
                   )}
 
                   {/* Series Membership Checkmark Only During Edit Mode */}
-                  {!isMultiSelectMode && isEditingSeries && isInSeries && (
+                  {isEditingSeries && isInSeries && (
                     <span
                       aria-hidden="true"
                       className="pointer-events-none absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-amber-400 text-zinc-950 shadow"
@@ -1186,7 +1093,9 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                     <span
                       aria-hidden="true"
                       className={`pointer-events-none absolute bottom-0 inset-x-0 h-1 ${
-                        isMultiSelectMode ? 'bg-emerald-400' : 'bg-amber-400'
+                        isMultiSelected || hasPinnedShots
+                          ? 'bg-emerald-400'
+                          : 'bg-amber-400'
                       }`}
                     />
                   )}

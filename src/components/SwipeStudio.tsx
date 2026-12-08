@@ -21,7 +21,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Cloud,
   CloudOff,
   CloudUpload,
@@ -178,6 +177,10 @@ import {
   saveHapticSettings,
   triggerHaptic,
 } from '../lib/haptics';
+import {
+  CollapsibleSettingsRow,
+  SettingsGroup,
+} from './CollapsibleSettingsRow';
 import { Filmstrip } from './Filmstrip';
 import { GalleryGridView } from './GalleryGridView';
 import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
@@ -487,6 +490,24 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  type DrawerSectionId =
+    | 'series'
+    | 'overlay'
+    | 'pairing'
+    | 'format'
+    | 'queue'
+    | 'reset';
+  const [openDrawerSection, setOpenDrawerSection] =
+    useState<DrawerSectionId | null>(null);
+  const toggleDrawerSection = (id: DrawerSectionId) => {
+    setOpenDrawerSection((prev) => {
+      const next = prev === id ? null : id;
+      if (next !== 'reset') {
+        setConfirmResetAllArmed(false);
+      }
+      return next;
+    });
+  };
   const [pickedVisibleLimit, setPickedVisibleLimit] = useState(40);
 
   // Share & Default Photo Editor state
@@ -649,7 +670,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   );
   const [isSeriesOpen, setIsSeriesOpen] = useState(false);
   const [isEditingSeries, setIsEditingSeries] = useState(false);
-  const [isSeriesMultiSelect, setIsSeriesMultiSelect] = useState(false);
   const [selectedSeriesMultiIds, setSelectedSeriesMultiIds] = useState<
     Set<string>
   >(() => new Set());
@@ -753,7 +773,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const [isZoomed, setIsZoomed] = useState(false);
   const [isMultiTouchPinching, setIsMultiTouchPinching] = useState(false);
   const [showExifPanel, setShowExifPanel] = useState(false);
+  const [isHistogramExpanded, setIsHistogramExpanded] = useState(false);
   const [isPhotoFullscreen, setIsPhotoFullscreen] = useState(false);
+  const isPhotoFullscreenRef = useRef(isPhotoFullscreen);
+  isPhotoFullscreenRef.current = isPhotoFullscreen;
   const [stageImgLoadSeq, setStageImgLoadSeq] = useState(0);
   const [photoOverlaySettings, setPhotoOverlaySettings] =
     useState<PhotoOverlaySettings>(() => readPhotoOverlaySettings());
@@ -829,6 +852,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
   useEffect(() => {
     setIsDeleteFinishMenuOpen(false);
+    setIsHistogramExpanded(false);
     exitPhotoFullscreen();
   }, [folder.id, isDeleteMode, exitPhotoFullscreen]);
 
@@ -837,6 +861,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       if (e.key === 'Escape') {
         if (isDeleteFinishMenuOpen) {
           setIsDeleteFinishMenuOpen(false);
+        } else if (isHistogramExpanded) {
+          setIsHistogramExpanded(false);
         } else if (isPhotoFullscreen) {
           exitPhotoFullscreen();
         }
@@ -862,6 +888,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isDeleteFinishMenuOpen,
+    isHistogramExpanded,
     isPhotoFullscreen,
     exitPhotoFullscreen,
     studioMode,
@@ -904,8 +931,17 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const swipeThresholdSideRef = useRef<'pick' | 'reject' | null>(null);
 
   useEffect(() => {
+    if (isPhotoFullscreen) {
+      swipeAnimControlsRef.current?.stop();
+      swipeAnimControlsRef.current = null;
+      dragX.jump(0);
+      swipeThresholdSideRef.current = null;
+    }
+  }, [isPhotoFullscreen, dragX]);
+
+  useEffect(() => {
     return dragX.on('change', (latestX) => {
-      if (isZoomed) {
+      if (isZoomed || isPhotoFullscreen) {
         swipeThresholdSideRef.current = null;
         return;
       }
@@ -916,7 +952,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       }
       swipeThresholdSideRef.current = nextSide;
     });
-  }, [dragX, isZoomed]);
+  }, [dragX, isZoomed, isPhotoFullscreen]);
 
   // Hydrate persisted ratings and resume position once when loaded for this folder
   useEffect(() => {
@@ -2225,6 +2261,35 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const isComparisonActive = isSeriesOpen && activeComparisonShots.length >= 1;
   activeBurstRef.current = isComparisonActive;
 
+  const openSeriesPinnedCount = useMemo(() => {
+    if (
+      !isSeriesOpen ||
+      activeComparisonShots.length === 0 ||
+      selectedSeriesMultiIds.size === 0
+    ) {
+      return 0;
+    }
+    let count = 0;
+    for (const s of activeComparisonShots) {
+      if (selectedSeriesMultiIds.has(s.id)) count++;
+    }
+    return count;
+  }, [isSeriesOpen, activeComparisonShots, selectedSeriesMultiIds]);
+
+  const openSeriesSwipeFinalCount = useMemo(() => {
+    if (!isSeriesOpen || !displayedShot || openSeriesPinnedCount === 0) {
+      return 1;
+    }
+    return selectedSeriesMultiIds.has(displayedShot.id)
+      ? openSeriesPinnedCount
+      : openSeriesPinnedCount + 1;
+  }, [
+    isSeriesOpen,
+    displayedShot,
+    openSeriesPinnedCount,
+    selectedSeriesMultiIds,
+  ]);
+
   // Also fingerprint the active displayed photo off-thread as soon as a local blob preview resolves and UI is idle
   useEffect(() => {
     if (
@@ -3430,13 +3495,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         const totalDx = t.clientX - activeGesture.startClientX;
         const totalDy = t.clientY - activeGesture.startClientY;
         if (
+          !isPhotoFullscreenRef.current &&
           activeGesture.mode === 'undecided' &&
           Math.abs(totalDx) > 8 &&
           Math.abs(totalDx) > Math.abs(totalDy) * 1.05
         ) {
           activeGesture.mode = 'swipe';
         }
-        if (activeGesture.mode === 'swipe') {
+        if (activeGesture.mode === 'swipe' && !isPhotoFullscreenRef.current) {
           dragX.set(totalDx);
         }
       }
@@ -3482,7 +3548,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       endTouchGestureGate();
 
       if (e.type === 'touchend') {
-        if (g.mode === 'swipe' && !g.hadMultiTouch) {
+        if (
+          g.mode === 'swipe' &&
+          !g.hadMultiTouch &&
+          !isPhotoFullscreenRef.current
+        ) {
           const offsetX = dragX.get();
           const shot = displayedShotRef.current;
           if (shot && zoomTransformRef.current.scale <= 1.001) {
@@ -4491,6 +4561,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         closeOpenSeries?: boolean;
         swipeExit?: 'left' | 'right' | null;
         startX?: number;
+        springResetDrag?: boolean;
       } = {}
     ) => {
       const {
@@ -4499,6 +4570,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         closeOpenSeries = false,
         swipeExit = null,
         startX,
+        springResetDrag = false,
       } = options;
 
       if (patch.selectState === 'selected' || patch.deleteState === 'spared') {
@@ -4511,6 +4583,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
       if (swipeExit) {
         triggerCardExitGhost(swipeExit, startX);
+      } else if (springResetDrag) {
+        setExitingSwipeCard(null);
+        swipeAnimControlsRef.current?.stop();
+        swipeAnimControlsRef.current = animate(dragX, 0, {
+          type: 'spring',
+          stiffness: 460,
+          damping: 34,
+        });
       } else {
         setExitingSwipeCard(null);
         dragX.jump(0);
@@ -4602,7 +4682,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         setActiveSeriesShotIds(new Set());
         setIsSeriesOpen(false);
         setIsEditingSeries(false);
-        setIsSeriesMultiSelect(false);
         setSelectedSeriesMultiIds(new Set());
       } else if (removedFromSeriesShotId && remainingSeriesIds) {
         setSelectedSeriesMultiIds((curr) => {
@@ -4616,7 +4695,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           setActiveSeriesShotIds(new Set());
           setIsSeriesOpen(false);
           setIsEditingSeries(false);
-          setIsSeriesMultiSelect(false);
         } else if (isSeriesOpen || activeSeriesShotIds.size > 0) {
           setActiveSeriesShotIds(new Set(remainingSeriesIds));
         }
@@ -4741,7 +4819,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       setActiveSeriesShotIds(new Set());
       setIsSeriesOpen(false);
       setIsEditingSeries(false);
-      setIsSeriesMultiSelect(false);
       setSelectedSeriesMultiIds(new Set());
       if (nextOutsideId && nextOutsideId !== displayedShot.id) {
         setActiveShotId(nextOutsideId);
@@ -4862,7 +4939,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         setActiveSeriesShotIds(new Set());
         setIsSeriesOpen(false);
         setIsEditingSeries(false);
-        setIsSeriesMultiSelect(false);
         setSelectedSeriesMultiIds(new Set());
         if (nextOutsideId && nextOutsideId !== displayedShot.id) {
           setActiveShotId(nextOutsideId);
@@ -4904,63 +4980,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       triggerCardExitGhost,
       resolveSeriesWithDecisions,
       applyShotModePatch,
-    ]
-  );
-
-  const handleToggleSeriesMultiSelectMode = useCallback(() => {
-    triggerHaptic('selection', hapticSettingsRef.current);
-    setIsEditingSeries(false);
-    setIsSeriesMultiSelect((prev) => {
-      const next = !prev;
-      if (next) {
-        const preSeeded = new Set<string>();
-        for (const s of activeComparisonShots) {
-          if (
-            isDeleteMode
-              ? deleteStateByShotId[s.id] === 'spared'
-              : selectStateByShotId[s.id] === 'selected'
-          ) {
-            preSeeded.add(s.id);
-          }
-        }
-        setSelectedSeriesMultiIds(preSeeded);
-      } else {
-        setSelectedSeriesMultiIds(new Set());
-      }
-      return next;
-    });
-  }, [
-    activeComparisonShots,
-    isDeleteMode,
-    deleteStateByShotId,
-    selectStateByShotId,
-  ]);
-
-  const handleEnterSeriesMultiSelectWithShot = useCallback(
-    (shotId: string) => {
-      triggerHaptic('selection', hapticSettingsRef.current);
-      setIsEditingSeries(false);
-      setIsSeriesMultiSelect(true);
-      setSelectedSeriesMultiIds(() => {
-        const preSeeded = new Set<string>();
-        for (const s of activeComparisonShots) {
-          if (
-            isDeleteMode
-              ? deleteStateByShotId[s.id] === 'spared'
-              : selectStateByShotId[s.id] === 'selected'
-          ) {
-            preSeeded.add(s.id);
-          }
-        }
-        preSeeded.add(shotId);
-        return preSeeded;
-      });
-    },
-    [
-      activeComparisonShots,
-      isDeleteMode,
-      deleteStateByShotId,
-      selectStateByShotId,
     ]
   );
 
@@ -5061,33 +5080,105 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     (source: 'swipe' | 'tap', startX?: number) => {
       if (!displayedShot) return;
 
-      if (isDeleteMode) {
-        // Mazání ('delete'): Right means "Nemazat" — inside ANY multi-photo series (open or auto-detected), spares this photo and marks the rest of that series for deletion!
-        const seriesCandidates =
-          isSeriesOpen && activeComparisonShots.length >= 2
-            ? activeComparisonShots
-            : (autoSeriesEnabled || activeBurstGroup?.isManual) &&
-                activeBurstGroup &&
-                activeBurstGroup.shots.length >= 2
-              ? activeBurstGroup.shots
-              : null;
+      // Open series: swipe right / right button finishes the series, keeping all pinned shots + current shot
+      if (isSeriesOpen && activeComparisonShots.length >= 2) {
+        const validPinnedIds = activeComparisonShots
+          .filter((s) => selectedSeriesMultiIds.has(s.id))
+          .map((s) => s.id);
+        const finalKeepIds = new Set<string>([
+          ...validPinnedIds,
+          displayedShot.id,
+        ]);
 
-        if (seriesCandidates && seriesCandidates.length >= 2) {
+        if (isDeleteMode) {
           resolveSeriesWithDecisions(
-            seriesCandidates,
-            new Set([displayedShot.id]),
+            activeComparisonShots,
+            finalKeepIds,
             'right',
-            { preserveExistingSpared: !isSeriesOpen, startX }
+            { preserveExistingSpared: false, startX }
           );
           return;
         }
 
+        if (validPinnedIds.length > 0) {
+          resolveSeriesWithDecisions(
+            activeComparisonShots,
+            finalKeepIds,
+            'right',
+            { startX }
+          );
+          return;
+        }
+
+        applyShotModePatch(
+          displayedShot,
+          { selectState: 'selected' },
+          {
+            advance: true,
+            skipSeriesShots: activeComparisonShots,
+            closeOpenSeries: true,
+            swipeExit: 'right',
+            startX,
+          }
+        );
+        return;
+      }
+
+      if (isDeleteMode) {
         const currDel = deleteStateByShotId[displayedShot.id] || 'unrated';
+        const hasExistingSparedInSeries = Boolean(
+          !isSeriesOpen &&
+            activeBurstGroup &&
+            activeBurstGroup.shots.length >= 2 &&
+            activeBurstGroup.shots.some(
+              (s) => (deleteStateByShotId[s.id] || 'unrated') === 'spared'
+            )
+        );
+
         if (source !== 'swipe' && !isSeriesOpen && currDel === 'spared') {
           applyShotModePatch(
             displayedShot,
             { deleteState: 'unrated' },
             { advance: false, swipeExit: null }
+          );
+          return;
+        }
+
+        // Closed series or trashed photo: rescuing/keeping inside an already-resolved series stays in place!
+        if (!isSeriesOpen && (currDel === 'trash' || hasExistingSparedInSeries)) {
+          if (currDel !== 'spared') {
+            applyShotModePatch(
+              displayedShot,
+              { deleteState: 'spared' },
+              {
+                advance: false,
+                swipeExit: null,
+                springResetDrag: source === 'swipe',
+              }
+            );
+          } else if (source === 'swipe') {
+            swipeAnimControlsRef.current?.stop();
+            swipeAnimControlsRef.current = animate(dragX, 0, {
+              type: 'spring',
+              stiffness: 460,
+              damping: 34,
+            });
+          }
+          return;
+        }
+
+        // Brand-new unresolved closed series: spare this photo and mark siblings for deletion, then advance
+        if (
+          !isSeriesOpen &&
+          (autoSeriesEnabled || activeBurstGroup?.isManual) &&
+          activeBurstGroup &&
+          activeBurstGroup.shots.length >= 2
+        ) {
+          resolveSeriesWithDecisions(
+            activeBurstGroup.shots,
+            new Set([displayedShot.id]),
+            'right',
+            { preserveExistingSpared: true, startX }
           );
           return;
         }
@@ -5105,9 +5196,18 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         return;
       }
 
-      // Výběr ('select'): Right selects this photo; if in a series, siblings dim automatically via autoDimmedShotIds and viewer jumps past series!
+      // Výběr ('select'): Right selects this photo; in an already-resolved/skipped photo or series, stay in place!
       const currSel = selectStateByShotId[displayedShot.id] || 'unrated';
       const isAlreadySelected = currSel === 'selected';
+      const isAutoDimmed = autoDimmedShotIds.has(displayedShot.id);
+      const hasExistingSelectedInSeries = Boolean(
+        !isSeriesOpen &&
+          activeBurstGroup &&
+          activeBurstGroup.shots.length >= 2 &&
+          activeBurstGroup.shots.some(
+            (s) => (selectStateByShotId[s.id] || 'unrated') === 'selected'
+          )
+      );
 
       if (source !== 'swipe' && !isSeriesOpen && isAlreadySelected) {
         applyShotModePatch(
@@ -5115,6 +5215,31 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           { selectState: 'unrated' },
           { advance: false, swipeExit: null }
         );
+        return;
+      }
+
+      if (
+        !isSeriesOpen &&
+        (currSel === 'dimmed' || isAutoDimmed || hasExistingSelectedInSeries)
+      ) {
+        if (!isAlreadySelected) {
+          applyShotModePatch(
+            displayedShot,
+            { selectState: 'selected' },
+            {
+              advance: false,
+              swipeExit: null,
+              springResetDrag: source === 'swipe',
+            }
+          );
+        } else if (source === 'swipe') {
+          swipeAnimControlsRef.current?.stop();
+          swipeAnimControlsRef.current = animate(dragX, 0, {
+            type: 'spring',
+            stiffness: 460,
+            damping: 34,
+          });
+        }
         return;
       }
 
@@ -5144,12 +5269,15 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       isDeleteMode,
       isSeriesOpen,
       activeComparisonShots,
+      selectedSeriesMultiIds,
       autoSeriesEnabled,
       activeBurstGroup,
       deleteStateByShotId,
       selectStateByShotId,
+      autoDimmedShotIds,
       resolveSeriesWithDecisions,
       applyShotModePatch,
+      dragX,
     ]
   );
 
@@ -5255,7 +5383,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     setGallerySeriesEnabled(true);
     setActiveSeriesShotIds(new Set([displayedShot.id]));
     setIsSeriesOpen(false);
-    setIsSeriesMultiSelect(false);
     setSelectedSeriesMultiIds(new Set());
     setIsEditingSeries(true);
   }, [displayedShot]);
@@ -5375,7 +5502,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       if (next.size === 0) {
         setIsSeriesOpen(false);
         setIsEditingSeries(false);
-        setIsSeriesMultiSelect(false);
         setSelectedSeriesMultiIds(new Set());
       }
 
@@ -5453,7 +5579,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
   const handleToggleEditingSeries = useCallback(() => {
     triggerHaptic('selection', hapticSettingsRef.current);
-    setIsSeriesMultiSelect(false);
     setSelectedSeriesMultiIds(new Set());
     setIsEditingSeries((wasEditing) => {
       if (wasEditing) {
@@ -5498,10 +5623,20 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       filteredSeedIds.length > 0 ? filteredSeedIds : rawSeedIds
     );
 
+    const preSeededPins = new Set<string>();
+    for (const id of seedIds) {
+      if (
+        isDeleteMode
+          ? deleteStateByShotId[id] === 'spared'
+          : selectStateByShotId[id] === 'selected'
+      ) {
+        preSeededPins.add(id);
+      }
+    }
+
     setActiveSeriesShotIds(seedIds);
     setIsEditingSeries(false);
-    setIsSeriesMultiSelect(false);
-    setSelectedSeriesMultiIds(new Set());
+    setSelectedSeriesMultiIds(preSeededPins);
     setIsSeriesOpen(true);
     setStudioMode('detail');
 
@@ -5538,10 +5673,19 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     const seedIds = new Set(
       filteredSeedIds.length > 0 ? filteredSeedIds : rawSeedIds
     );
+    const preSeededPins = new Set<string>();
+    for (const id of seedIds) {
+      if (
+        isDeleteMode
+          ? deleteStateByShotId[id] === 'spared'
+          : selectStateByShotId[id] === 'selected'
+      ) {
+        preSeededPins.add(id);
+      }
+    }
     setActiveSeriesShotIds(seedIds);
     setIsEditingSeries(false);
-    setIsSeriesMultiSelect(false);
-    setSelectedSeriesMultiIds(new Set());
+    setSelectedSeriesMultiIds(preSeededPins);
     setIsSeriesOpen(true);
     setStudioMode('detail');
     if (!seedIds.has(displayedShot.id)) {
@@ -5592,51 +5736,12 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     ]
   );
 
-  const handleStepSeries = useCallback(
-    (delta: -1 | 1) => {
-      if (burstGroups.length === 0) return;
-      const baseIdx = activeBurstSeriesIndex >= 0 ? activeBurstSeriesIndex : 0;
-      const targetIdx = baseIdx + delta;
-      if (targetIdx < 0 || targetIdx >= burstGroups.length) return;
-      const targetGroup = burstGroups[targetIdx];
-      const targetShots = isDeleteMode
-        ? targetGroup.shots.filter(
-            (s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'
-          )
-        : targetGroup.shots.filter(
-            (s) => (selectStateByShotId[s.id] || 'unrated') !== 'dimmed'
-          );
-      const resolvedShots = targetShots.length > 0 ? targetShots : targetGroup.shots;
-      if (resolvedShots.length === 0) return;
-
-      markInteractionActive(160);
-      triggerHaptic('selection', hapticSettingsRef.current);
-      setExitingSwipeCard(null);
-      dragX.jump(0);
-      setActiveSeriesShotIds(new Set(resolvedShots.map((s) => s.id)));
-      setIsSeriesOpen(true);
-      setIsEditingSeries(false);
-      setIsSeriesMultiSelect(false);
-      setSelectedSeriesMultiIds(new Set());
-      setActiveShotId(resolvedShots[0].id);
-    },
-    [
-      burstGroups,
-      activeBurstSeriesIndex,
-      isDeleteMode,
-      deleteStateByShotId,
-      selectStateByShotId,
-      dragX,
-    ]
-  );
-
   const handleCloseSeries = useCallback(() => {
     markInteractionActive(160);
     triggerHaptic('selection', hapticSettingsRef.current);
     setActiveSeriesShotIds(new Set());
     setIsSeriesOpen(false);
     setIsEditingSeries(false);
-    setIsSeriesMultiSelect(false);
     setSelectedSeriesMultiIds(new Set());
   }, []);
 
@@ -5648,20 +5753,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     applySeriesBatchAction('reject-all');
   }, [applySeriesBatchAction]);
 
-  const handlePrevSeries = useCallback(() => {
-    handleStepSeries(-1);
-  }, [handleStepSeries]);
-
-  const handleNextSeries = useCallback(() => {
-    handleStepSeries(1);
-  }, [handleStepSeries]);
-
   const handleToggleGallerySeriesEnabled = useCallback((nextEnabled: boolean) => {
     triggerHaptic('selection', hapticSettingsRef.current);
     setGallerySeriesEnabled(nextEnabled);
     setIsSeriesOpen(false);
     setIsEditingSeries(false);
-    setIsSeriesMultiSelect(false);
     setSelectedSeriesMultiIds(new Set());
     if (!nextEnabled) {
       setActiveSeriesShotIds(new Set());
@@ -5724,7 +5820,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     triggerHaptic('undo', hapticSettingsRef.current);
     setExitingSwipeCard(null);
     dragX.jump(0);
-    setIsSeriesMultiSelect(false);
     setSelectedSeriesMultiIds(new Set());
 
     setUndoStack((prev) => prev.slice(0, -1));
@@ -5769,7 +5864,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   }, [dragX]);
 
   const [resetScopeNotice, setResetScopeNotice] = useState<string | null>(null);
-  const [isResetSectionOpen, setIsResetSectionOpen] = useState(false);
   const [confirmResetAllArmed, setConfirmResetAllArmed] = useState(false);
   const [dismissedEndBanner, setDismissedEndBanner] = useState(false);
   const [furthestVisitedIdx, setFurthestVisitedIdx] = useState(-1);
@@ -5807,7 +5901,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         setActiveSeriesShotIds(new Set());
         setIsSeriesOpen(false);
         setIsEditingSeries(false);
-        setIsSeriesMultiSelect(false);
         setSelectedSeriesMultiIds(new Set());
       }
 
@@ -6520,8 +6613,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           <motion.div
             key={displayedPhoto.id}
             style={{
-              x: isZoomed || isMultiTouchPinching ? 0 : dragX,
-              rotate: isZoomed || isMultiTouchPinching ? 0 : cardRotate,
+              x:
+                isZoomed || isMultiTouchPinching || isPhotoFullscreen
+                  ? 0
+                  : dragX,
+              rotate:
+                isZoomed || isMultiTouchPinching || isPhotoFullscreen
+                  ? 0
+                  : cardRotate,
               touchAction: 'none',
               willChange: 'transform',
             }}
@@ -6544,7 +6643,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               <div
                 className={`pointer-events-none absolute z-20 flex items-center justify-between gap-2 ${
                   isPhotoFullscreen
-                    ? 'top-[max(0.75rem,env(safe-area-inset-top))] left-3 right-3'
+                    ? 'top-[calc(var(--selectra-safe-top)+0.75rem)] left-3 right-3'
                     : 'top-3.5 left-3.5 right-3.5'
                 }`}
               >
@@ -6636,35 +6735,59 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               </div>
             )}
 
-            {/* Directional Swipe Stamps */}
-            {!isZoomed && (
+            {/* Directional Swipe Stamps (disabled in fullscreen inspection mode) */}
+            {!isZoomed && !isPhotoFullscreen && (
               <>
                 <motion.div
                   style={{ opacity: pickOpacity }}
                   className={`pointer-events-none absolute top-14 left-5 z-20 flex items-center gap-2 rounded-xl border-2 px-4 py-2 shadow-lg ${
-                    isDeleteMode
-                      ? 'border-zinc-400 bg-zinc-950/90 text-zinc-200'
-                      : 'border-amber-400 bg-amber-950/90 text-amber-300'
+                    isSeriesOpen && openSeriesPinnedCount > 0
+                      ? 'border-emerald-400 bg-emerald-950/90 text-emerald-200'
+                      : isDeleteMode
+                        ? 'border-zinc-400 bg-zinc-950/90 text-zinc-200'
+                        : 'border-amber-400 bg-amber-950/90 text-amber-300'
                   }`}
                 >
                   {isDeleteMode ? (
-                    <Check className="w-5 h-5 text-zinc-200 stroke-[2.75]" />
+                    <Check
+                      className={`w-5 h-5 stroke-[2.75] ${
+                        isSeriesOpen && openSeriesPinnedCount > 0
+                          ? 'text-emerald-300'
+                          : 'text-zinc-200'
+                      }`}
+                    />
                   ) : (
-                    <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
+                    <Star
+                      className={`w-5 h-5 ${
+                        isSeriesOpen && openSeriesPinnedCount > 0
+                          ? 'fill-emerald-400 text-emerald-300'
+                          : 'fill-amber-400 text-amber-400'
+                      }`}
+                    />
                   )}
                   <span className="font-display text-sm sm:text-base font-bold tracking-wide">
                     {isDeleteMode
                       ? isSeriesOpen && activeComparisonShots.length > 1
-                        ? t(
-                            'NEMAZAT (OSTATNÍ V SÉRII SMAZAT)',
-                            'KEEP (DELETE OTHERS)'
-                          )
+                        ? openSeriesPinnedCount > 0
+                          ? t(
+                              `NEMAZAT ${openSeriesSwipeFinalCount} (OSTATNÍ SMAZAT)`,
+                              `KEEP ${openSeriesSwipeFinalCount} (DELETE OTHERS)`
+                            )
+                          : t(
+                              'NEMAZAT (OSTATNÍ V SÉRII SMAZAT)',
+                              'KEEP (DELETE OTHERS)'
+                            )
                         : t('NEMAZAT', 'KEEP')
                       : isSeriesOpen && activeComparisonShots.length > 1
-                        ? t(
-                            'VYBRAT ★ (OSTATNÍ ZEŠEDNOU)',
-                            'PICK ★ (DIM OTHERS)'
-                          )
+                        ? openSeriesPinnedCount > 0
+                          ? t(
+                              `VYBRAT ${openSeriesSwipeFinalCount} ★ (OSTATNÍ ZEŠEDNOU)`,
+                              `PICK ${openSeriesSwipeFinalCount} ★ (DIM OTHERS)`
+                            )
+                          : t(
+                              'VYBRAT ★ (OSTATNÍ ZEŠEDNOU)',
+                              'PICK ★ (DIM OTHERS)'
+                            )
                         : t('VYBRAT ★', 'PICK ★')}
                   </span>
                 </motion.div>
@@ -6792,7 +6915,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 <span
                   ref={zoomReadoutRef}
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-2.5 right-3 z-20 font-mono text-xs font-semibold text-amber-300 tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
+                  className={`pointer-events-none absolute z-20 font-mono text-xs font-semibold text-amber-300 tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
+                    isPhotoFullscreen
+                      ? 'top-[calc(var(--selectra-safe-top)+0.75rem)] right-3.5'
+                      : 'top-2.5 right-3'
+                  }`}
                 >
                   {zoomTransformRef.current.scale.toFixed(1)}×
                 </span>
@@ -6831,6 +6958,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             {/* Subtle Scrim Metadata & Histogram Overlay at Bottom of Card */}
             {!isZoomed &&
               !showExifPanel &&
+              !isHistogramExpanded &&
               (photoOverlaySettings.showFileName ||
                 overlayGrayInfoParts.length > 0 ||
                 photoOverlaySettings.showHistogram ||
@@ -6839,7 +6967,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 <div
                   className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3 sm:px-5 pt-8 flex items-end justify-between gap-2.5 sm:gap-3 ${
                     isPhotoFullscreen
-                      ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+                      ? 'pb-[calc(var(--selectra-safe-bottom)+0.75rem)]'
                       : 'pb-2.5 sm:pb-3.5'
                   }`}
                 >
@@ -6892,6 +7020,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                         imageVersion={stageImgLoadSeq}
                         mode={photoOverlaySettings.histogramMode}
                         variant="overlay"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerHaptic('selection', hapticSettingsRef.current);
+                          setIsHistogramExpanded(true);
+                        }}
                       />
                     )}
 
@@ -6919,8 +7052,99 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 </div>
               )}
 
+            {/* Enlarged Interactive Histogram Overlay */}
+            {isHistogramExpanded && !isZoomed && currentDisplayUrl && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                className={`absolute inset-x-2 sm:inset-x-4 z-30 mx-auto w-auto max-w-md rounded-2xl border border-zinc-700/80 bg-black/92 backdrop-blur-md p-3.5 sm:p-4 shadow-2xl ${
+                  isPhotoFullscreen
+                    ? 'bottom-[calc(var(--selectra-safe-bottom)+0.75rem)]'
+                    : 'bottom-2 sm:bottom-4'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {t('Histogram', 'Histogram')}
+                    </span>
+                    <p className="text-[11px] text-zinc-400 leading-tight mt-0.5">
+                      {t(
+                        'Klepnutím na graf ho zmenšíte',
+                        'Tap graph to shrink'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-zinc-800 bg-zinc-950">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection', hapticSettingsRef.current);
+                          handleUpdatePhotoOverlaySettings({
+                            ...photoOverlaySettings,
+                            histogramMode: 'rgb',
+                          });
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                          photoOverlaySettings.histogramMode === 'rgb'
+                            ? 'bg-zinc-800 text-zinc-100'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        RGB
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection', hapticSettingsRef.current);
+                          handleUpdatePhotoOverlaySettings({
+                            ...photoOverlaySettings,
+                            histogramMode: 'luma',
+                          });
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                          photoOverlaySettings.histogramMode === 'luma'
+                            ? 'bg-zinc-800 text-zinc-100'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t('Jas', 'Luma')}
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection', hapticSettingsRef.current);
+                        setIsHistogramExpanded(false);
+                      }}
+                      aria-label={t('Zmenšit histogram', 'Shrink histogram')}
+                      className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:text-white hover:border-zinc-700 cursor-pointer"
+                    >
+                      <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <PhotoHistogram
+                  imageUrl={currentDisplayUrl}
+                  imageEl={zoomImgRef.current}
+                  imageVersion={stageImgLoadSeq}
+                  mode={photoOverlaySettings.histogramMode}
+                  variant="expanded"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHaptic('selection', hapticSettingsRef.current);
+                    setIsHistogramExpanded(false);
+                  }}
+                />
+              </div>
+            )}
+
             {/* Floating EXIF & Histogram Overlay Inside Card */}
-            {showExifPanel && !isZoomed && (
+            {showExifPanel && !isZoomed && !isHistogramExpanded && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="absolute inset-x-2 sm:inset-x-4 bottom-2 sm:bottom-4 z-30 rounded-xl border border-zinc-700/80 bg-black/92 backdrop-blur-md p-3 sm:p-3.5 shadow-2xl max-h-[75%] overflow-y-auto"
@@ -6984,6 +7208,12 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       imageVersion={stageImgLoadSeq}
                       mode={photoOverlaySettings.histogramMode}
                       variant="panel"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerHaptic('selection', hapticSettingsRef.current);
+                        setShowExifPanel(false);
+                        setIsHistogramExpanded(true);
+                      }}
                     />
                   </div>
                 )}
@@ -7433,6 +7663,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         setIsDrawerOpen(false);
         return true;
       }
+      if (isHistogramExpanded) {
+        setIsHistogramExpanded(false);
+        return true;
+      }
       if (showExifPanel) {
         setShowExifPanel(false);
         return true;
@@ -7472,6 +7706,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     shareChooserShot,
     isCalibrationOpen,
     isDrawerOpen,
+    isHistogramExpanded,
     showExifPanel,
     isZoomed,
     resetZoom,
@@ -7842,19 +8077,29 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             aria-label={
               isDeleteMode
                 ? inOpenSeries && seriesCount >= 2
-                  ? t(
-                      `Nemazat tento 1 snímek a ostatních ${seriesCount - 1} v této sérii označit ke smazání`,
-                      `Keep this 1 photo and mark the other ${seriesCount - 1} in this series for deletion`
-                    )
+                  ? openSeriesPinnedCount > 0
+                    ? t(
+                        `Nemazat ${openSeriesSwipeFinalCount} označených snímků (připnuté + aktuální) a ostatní v této sérii označit ke smazání`,
+                        `Keep ${openSeriesSwipeFinalCount} photos (pinned + current) and mark the rest of this series for deletion`
+                      )
+                    : t(
+                        `Nemazat tento 1 snímek a ostatních ${seriesCount - 1} v této sérii označit ke smazání`,
+                        `Keep this 1 photo and mark the other ${seriesCount - 1} in this series for deletion`
+                      )
                   : t(
                       'Nemazat tento snímek (neznamená vybrání do Liked)',
                       'Keep this photo (does not add it to Liked)'
                     )
                 : inOpenSeries && seriesCount >= 2
-                  ? t(
-                      'Vybrat tento snímek ★ (ostatní v sérii jen zešednou, nesmažou se)',
-                      'Pick this photo ★ (others in series dim without deleting)'
-                    )
+                  ? openSeriesPinnedCount > 0
+                    ? t(
+                        `Vybrat ${openSeriesSwipeFinalCount} snímků ★ (připnuté + aktuální; ostatní v sérii jen zešednou)`,
+                        `Pick ${openSeriesSwipeFinalCount} photos ★ (pinned + current; others in series dim)`
+                      )
+                    : t(
+                        'Vybrat tento snímek ★ (ostatní v sérii jen zešednou, nesmažou se)',
+                        'Pick this photo ★ (others in series dim without deleting)'
+                      )
                   : isSelected
                     ? t('Odebrat z výběru', 'Remove from picks')
                     : t(
@@ -7865,61 +8110,86 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             title={
               isDeleteMode
                 ? inOpenSeries && seriesCount >= 2
-                  ? t(
-                      `Nemazat tuto fotku — ostatních ${seriesCount - 1} v této sérii se označí ke smazání`,
-                      `Keep this photo — marks the other ${seriesCount - 1} in this series for deletion`
-                    )
+                  ? openSeriesPinnedCount > 0
+                    ? t(
+                        `Nemazat ${openSeriesSwipeFinalCount} fotek (připnuté + aktuální) — ostatní v sérii se označí ke smazání`,
+                        `Keep ${openSeriesSwipeFinalCount} photos (pinned + current) — marks others in series for deletion`
+                      )
+                    : t(
+                        `Nemazat tuto fotku — ostatních ${seriesCount - 1} v této sérii se označí ke smazání`,
+                        `Keep this photo — marks the other ${seriesCount - 1} in this series for deletion`
+                      )
                   : t(
                       'Nemazat tuto fotku (nepřidává ji do výběru Liked)',
                       'Keep this photo (does not add it to Liked)'
                     )
                 : inOpenSeries && seriesCount >= 2
-                  ? t(
-                      'Vybrat tuto fotku ★ — ostatní v sérii jen zešednou, nesmažou se',
-                      'Pick this photo ★ — dims others in the series without deleting'
-                    )
+                  ? openSeriesPinnedCount > 0
+                    ? t(
+                        `Vybrat ${openSeriesSwipeFinalCount} fotek ★ (připnuté + aktuální) — ostatní v sérii zešednou`,
+                        `Pick ${openSeriesSwipeFinalCount} photos ★ (pinned + current) — dims others in series`
+                      )
+                    : t(
+                        'Vybrat tuto fotku ★ — ostatní v sérii jen zešednou, nesmažou se',
+                        'Pick this photo ★ — dims others in the series without deleting'
+                      )
                   : t(
                       'Vybrat do Liked (swipe vpravo)',
                       'Pick for Liked (swipe right)'
                     )
             }
             className={`min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-              isDeleteMode
-                ? !inOpenSeries && isSpared
-                  ? 'border-zinc-500 bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
-                  : 'border-zinc-700 bg-[#141417] text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800/90 hover:text-white'
-                : !inOpenSeries && isSelected
-                  ? 'border-amber-400 bg-amber-500 text-zinc-950 hover:bg-amber-400'
-                  : 'border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 hover:text-amber-200'
+              inOpenSeries && seriesCount >= 2 && openSeriesPinnedCount > 0
+                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30 hover:text-emerald-100'
+                : isDeleteMode
+                  ? !inOpenSeries && isSpared
+                    ? 'border-zinc-500 bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
+                    : 'border-zinc-700 bg-[#141417] text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800/90 hover:text-white'
+                  : !inOpenSeries && isSelected
+                    ? 'border-amber-400 bg-amber-500 text-zinc-950 hover:bg-amber-400'
+                    : 'border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 hover:text-amber-200'
             }`}
           >
             {isDeleteMode ? (
               <>
                 {inOpenSeries && seriesCount >= 2 && (
                   <span className="font-mono text-[11px] font-bold leading-none tabular-nums">
-                    1
+                    {openSeriesSwipeFinalCount}
                   </span>
                 )}
                 <Check className="w-4 h-4 stroke-[2.5] shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline whitespace-nowrap">
                   {inOpenSeries && seriesCount >= 2
-                    ? t('Nemazat 1', 'Keep 1')
+                    ? t(
+                        `Nemazat ${openSeriesSwipeFinalCount}`,
+                        `Keep ${openSeriesSwipeFinalCount}`
+                      )
                     : t('Nemazat', 'Keep')}
                 </span>
               </>
             ) : (
               <>
+                {inOpenSeries && seriesCount >= 2 && openSeriesPinnedCount > 0 && (
+                  <span className="font-mono text-[11px] font-bold leading-none tabular-nums">
+                    {openSeriesSwipeFinalCount}
+                  </span>
+                )}
                 <Star
                   className={`w-4 h-4 shrink-0 ${
-                    !inOpenSeries && isSelected
-                      ? 'fill-zinc-950'
-                      : 'fill-amber-400/30'
+                    inOpenSeries && seriesCount >= 2 && openSeriesPinnedCount > 0
+                      ? 'fill-emerald-300/40'
+                      : !inOpenSeries && isSelected
+                        ? 'fill-zinc-950'
+                        : 'fill-amber-400/30'
                   }`}
                   aria-hidden="true"
                 />
                 <span className="hidden sm:inline whitespace-nowrap">
                   {inOpenSeries && seriesCount >= 2
-                    ? t('Vybrat 1', 'Pick 1')
+                    ? t(
+                        `Vybrat ${openSeriesSwipeFinalCount}`,
+                        `Pick ${openSeriesSwipeFinalCount}`
+                      )
                     : isSelected
                       ? t('Vybráno', 'Picked')
                       : t('Vybrat', 'Pick')}
@@ -7937,7 +8207,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       className={`h-full w-full flex flex-col min-h-0 overflow-hidden overscroll-none ${
         isPhotoFullscreen
           ? 'bg-black px-0 pt-0 pb-0 gap-0'
-          : 'max-w-7xl mx-auto px-2 sm:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] gap-1.5 sm:gap-2'
+          : 'max-w-7xl mx-auto px-2 sm:px-5 pt-[calc(var(--selectra-safe-top)+0.5rem)] pb-[calc(var(--selectra-safe-bottom)+0.5rem)] gap-1.5 sm:gap-2'
       }`}
     >
       {/* Compact Modular Studio Top Bar (hidden in fullscreen mode) */}
@@ -8635,7 +8905,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       deleteStateByShotId={deleteStateByShotId}
                       autoDimmedShotIds={autoDimmedShotIds}
                       isEditingSeries={isEditingSeries}
-                      isMultiSelectMode={isSeriesMultiSelect}
                       isLockedManual={Boolean(
                         activeBurstGroup?.isManual ||
                           (activeBurstSeriesIndex >= 0 &&
@@ -8646,11 +8915,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                           ? `${activeBurstSeriesIndex + 1}/${burstGroups.length}`
                           : undefined
                       }
-                      hasPrevSeries={activeBurstSeriesIndex > 0}
-                      hasNextSeries={
-                        activeBurstSeriesIndex >= 0 &&
-                        activeBurstSeriesIndex < burstGroups.length - 1
-                      }
                       selectedMultiIds={selectedSeriesMultiIds}
                       accessToken={accessToken}
                       tempPreviewMap={tempPreviewMap}
@@ -8658,16 +8922,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       onSelectShot={handleSelectShotFromStrip}
                       onToggleShotInSeries={handleToggleShotInSeries}
                       onToggleEditingSeries={handleToggleEditingSeries}
-                      onToggleMultiSelectMode={handleToggleSeriesMultiSelectMode}
-                      onEnterMultiSelectWithShot={
-                        handleEnterSeriesMultiSelectWithShot
-                      }
                       onToggleMultiSelectShot={handleToggleMultiSelectShot}
                       onConfirmMultiSelect={handleConfirmSeriesMultiSelect}
                       onSkipEntireSeries={handleSkipEntireSeries}
                       onDeleteEntireSeries={handleRejectEntireSeries}
-                      onPrevSeries={handlePrevSeries}
-                      onNextSeries={handleNextSeries}
                       onCloseSeries={handleCloseSeries}
                     />
                   ) : (
@@ -8718,1210 +8976,1379 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       </div>
 
       {/* Slide-Over Drawer: Filters, Series, Haptics & Picked List */}
-      {isDrawerOpen && (
-        <div className="fixed inset-0 z-40 flex justify-end">
-          <div
-            onClick={() => setIsDrawerOpen(false)}
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
-          />
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-label={t('Nastavení a výběr', 'Settings & Selection')}
-            className="relative z-10 w-full sm:max-w-md h-full bg-[#141417] border-l border-zinc-800 flex flex-col overflow-hidden shadow-2xl"
-          >
-            <div className="shrink-0 px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-zinc-800 flex items-center justify-between gap-3">
-              <h2 className="font-display text-base font-semibold text-zinc-100">
-                {t('Nastavení a výběr', 'Settings & Selection')}
-              </h2>
+      {isDrawerOpen &&
+        (() => {
+          const selectTotalCount = pickedShotsList.length + dimmedCount;
+          const deleteTotalCount = trashShotsList.length + sparedCount;
+          const totalMarkedCount =
+            selectTotalCount + deleteTotalCount + manualSeries.length;
+
+          const activeThresholdPct =
+            calibrationMode === 'manual'
+              ? manualThresholdPct
+              : autoRecommendedThresholdPct;
+
+          const seriesSummary = !autoSeriesEnabled
+            ? t('Vypnuto', 'Off')
+            : visualSimilarityEnabled
+              ? `${t('Zapnuto', 'On')} · ${
+                  calibrationMode === 'manual'
+                    ? `${activeThresholdPct} %`
+                    : `${t('Auto', 'Auto')} ${activeThresholdPct} %`
+                }`
+              : t('Pouze podle času', 'Time-based only');
+
+          const overlayFieldCount = [
+            photoOverlaySettings.showFileName,
+            photoOverlaySettings.showExposure,
+            photoOverlaySettings.showFocalLength,
+            photoOverlaySettings.showCamera,
+            photoOverlaySettings.showLens,
+            photoOverlaySettings.showDateTaken,
+            photoOverlaySettings.showFileDetails,
+          ].filter(Boolean).length;
+
+          const drawerOverlaySummary = (() => {
+            const histLabel =
+              photoOverlaySettings.histogramMode === 'rgb'
+                ? 'RGB'
+                : t('Jas', 'Luma');
+            if (overlayFieldCount === 0 && !photoOverlaySettings.showHistogram) {
+              return t('Vše skryto', 'All hidden');
+            }
+            if (overlayFieldCount > 0 && photoOverlaySettings.showHistogram) {
+              return `${plural(
+                overlayFieldCount,
+                ['údaj', 'údaje', 'údajů'],
+                ['field', 'fields']
+              )} · ${t('Histogram', 'Histogram')} ${histLabel}`;
+            }
+            if (overlayFieldCount > 0) {
+              return plural(
+                overlayFieldCount,
+                ['údaj na fotce', 'údaje na fotce', 'údajů na fotce'],
+                ['field on photo', 'fields on photo']
+              );
+            }
+            return `${t('Pouze histogram', 'Histogram only')} (${histLabel})`;
+          })();
+
+          const pairingHapticsSummary = `${
+            pairSelectEnabled
+              ? t('JPG+RAW zap.', 'JPG+RAW on')
+              : t('JPG+RAW vyp.', 'JPG+RAW off')
+          } · ${
+            hapticSettings.enabled
+              ? t('Vibrace zap.', 'Haptics on')
+              : t('Vibrace vyp.', 'Haptics off')
+          }`;
+
+          const formatSummary =
+            formatFilter === 'all'
+              ? `${t('Vše', 'All')} (${formatNumber(filterCounts.all)})`
+              : formatFilter === 'raw'
+                ? `RAW (${formatNumber(filterCounts.raw)})`
+                : `JPG (${formatNumber(filterCounts.standard)})`;
+
+          const queueSummary = isDeleteMode
+            ? `${plural(
+                trashShotsList.length,
+                ['snímek', 'snímky', 'snímků'],
+                ['shot', 'shots']
+              )}${trashBytes > 0 ? ` · ${formatBytes(trashBytes)}` : ''}`
+            : `${plural(
+                pickedShotsList.length,
+                ['snímek', 'snímky', 'snímků'],
+                ['shot', 'shots']
+              )}${pickedBytes > 0 ? ` · ${formatBytes(pickedBytes)}` : ''}`;
+
+          const renderResetRow = (
+            scope: PartialResetScope,
+            title: string,
+            hint: string,
+            count: number,
+            accent: 'neutral' | 'amber' | 'rose' = 'neutral'
+          ) => {
+            const isEmpty = count === 0;
+            return (
               <button
+                key={scope}
                 type="button"
-                onClick={() => setIsDrawerOpen(false)}
-                aria-label={t('Zavřít panel', 'Close panel')}
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-[#09090B] text-zinc-400 hover:text-white cursor-pointer"
+                disabled={isEmpty}
+                onClick={() => handlePartialResetScope(scope)}
+                className={`w-full px-3 py-2.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-2.5 ${
+                  isEmpty
+                    ? 'border-zinc-800/60 bg-[#09090B]/40 text-zinc-500 opacity-50 cursor-not-allowed'
+                    : accent === 'rose'
+                      ? 'border-rose-500/30 bg-rose-500/[0.07] text-zinc-100 hover:border-rose-500/60 hover:bg-rose-500/15 cursor-pointer'
+                      : accent === 'amber'
+                        ? 'border-amber-500/30 bg-amber-500/[0.06] text-zinc-100 hover:border-amber-500/60 hover:bg-amber-500/15 cursor-pointer'
+                        : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 cursor-pointer'
+                }`}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-5 sm:space-y-6">
-              {/* 1. Series & Calibration FIRST (most frequently used setting) */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                  {t('Série & kalibrace', 'Series & Calibration')}
-                </h3>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !autoSeriesEnabled;
-                    onToggleFilmstripSeriesEnabled(next);
-                    if (!next) {
-                      setActiveSeriesShotIds(new Set());
-                      setIsSeriesOpen(false);
-                      setIsEditingSeries(false);
-                    }
-                  }}
-                  aria-pressed={autoSeriesEnabled}
-                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
-                    autoSeriesEnabled
-                      ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
-                      : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 font-medium">
-                    <Layers className="w-4 h-4 shrink-0" />
-                    <span>
-                      {t('Automatické série v liště', 'Auto-series in filmstrip')}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold break-words">
+                      {title}
                     </span>
-                  </span>
-                  <span className="font-mono text-[11px]">
-                    {autoSeriesEnabled ? t('Zapnuto', 'On') : t('Vypnuto', 'Off')}
-                  </span>
-                </button>
-
-                {!autoSeriesEnabled && (
-                  <p className="text-[11px] text-zinc-400 leading-relaxed px-1">
-                    {t(
-                      'Lišta je načtena rovně bez automatických sérií — ruční série můžete kdykoliv vytvořit v Galerii tlačítkem Vytvořit sérii a zůstanou vždy pohromadě.',
-                      'Filmstrip shows flat frames without auto-series — you can still create manual series anytime in Gallery and they will stay grouped.'
-                    )}
-                  </p>
-                )}
-
-                {isAutoGroupingActive && (
-                  <div className="space-y-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setVisualSimilarityEnabled((v) => !v)}
-                      aria-pressed={visualSimilarityEnabled}
-                      className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
-                        visualSimilarityEnabled
-                          ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
-                          : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
+                    <span
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded-md tabular-nums shrink-0 ${
+                        isEmpty
+                          ? 'bg-zinc-900 text-zinc-500'
+                          : accent === 'rose'
+                            ? 'bg-rose-500/20 text-rose-200'
+                            : accent === 'amber'
+                              ? 'bg-amber-500/20 text-amber-200'
+                              : 'bg-zinc-800 text-zinc-300'
                       }`}
                     >
-                      <span className="flex items-center gap-2 font-medium">
-                        <Eye className="w-4 h-4 shrink-0" />
-                        <span>
-                          {t(
-                            'Porovnávat podle vzhledu',
-                            'Group by visual similarity'
-                          )}
-                        </span>
-                      </span>
-                      <span className="font-mono text-[11px] tabular-nums">
-                        {visualSimilarityEnabled
-                          ? allOrderedShots.length > 0
-                            ? `${analyzedVisualCount}/${allOrderedShots.length}`
-                            : t('Zapnuto', 'On')
-                          : t('Vypnuto', 'Off')}
-                      </span>
-                    </button>
+                      {formatNumber(count)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">
+                    {hint}
+                  </p>
+                </div>
+                <RotateCcw
+                  className="w-3.5 h-3.5 mt-0.5 shrink-0 text-zinc-400"
+                  aria-hidden="true"
+                />
+              </button>
+            );
+          };
 
-                    {visualSimilarityEnabled && (
-                      <>
+          const selectGroup = (
+            <div className="space-y-1.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-300/80 px-0.5">
+                {isDeleteMode
+                  ? t('Druhý režim: Výběr ★', 'Other mode: Select ★')
+                  : t('Aktuální režim: Výběr ★', 'Current mode: Select ★')}
+              </p>
+              {renderResetRow(
+                'skipped',
+                t('Vrátit přeskočené', 'Restore skipped'),
+                t(
+                  'Zešedlé fotky budou znovu nehodnocené. Hvězdičky ★ zůstanou.',
+                  'Dimmed photos become unrated again. ★ picks stay.'
+                ),
+                dimmedCount,
+                'neutral'
+              )}
+              {renderResetRow(
+                'selected',
+                t('Zrušit hvězdičky ★', 'Clear ★ picks'),
+                t(
+                  'Odznačí vybrané fotky. Přeskočené zůstanou.',
+                  'Clears picked ★ stars. Skipped shots stay.'
+                ),
+                pickedShotsList.length,
+                'amber'
+              )}
+              {renderResetRow(
+                'all-select',
+                t('Vyčistit celý Výběr', 'Reset all Select'),
+                t(
+                  'Smaže hvězdičky ★ i přeskočené. Mazání a série zůstanou.',
+                  'Clears both ★ picks and skipped. Delete & series stay.'
+                ),
+                selectTotalCount,
+                'amber'
+              )}
+            </div>
+          );
+
+          const deleteGroup = (
+            <div className="space-y-1.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-300/80 px-0.5">
+                {isDeleteMode
+                  ? t('Aktuální režim: Mazání', 'Current mode: Delete')
+                  : t('Druhý režim: Mazání', 'Other mode: Delete')}
+              </p>
+              {renderResetRow(
+                'trashed',
+                t('Vyprázdnit frontu ke smazání', 'Clear delete queue'),
+                t(
+                  'Zruší jen značky „Ke smazání“. Ponechané („Nemazat“) zůstanou.',
+                  'Removes delete marks only. Kept shots stay.'
+                ),
+                trashShotsList.length,
+                'rose'
+              )}
+              {renderResetRow(
+                'all-delete',
+                t('Vyčistit celé Mazání', 'Reset all Delete'),
+                t(
+                  'Vrátí „Ke smazání“ i „Nemazat“ zpět na nehodnoceno. Výběr zůstane.',
+                  'Clears Delete & Keep marks. Select progress stays.'
+                ),
+                deleteTotalCount,
+                'rose'
+              )}
+            </div>
+          );
+
+          return (
+            <div className="fixed inset-0 z-40 flex justify-end">
+              <div
+                onClick={() => setIsDrawerOpen(false)}
+                className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+              />
+              <aside
+                role="dialog"
+                aria-modal="true"
+                aria-label={t('Nastavení a výběr', 'Settings & Selection')}
+                className="relative z-10 w-full sm:max-w-md h-full bg-[#141417] border-l border-zinc-800 flex flex-col overflow-hidden shadow-2xl"
+              >
+                <div className="shrink-0 drawer-header-safe px-3.5 sm:px-5 pb-3.5 sm:pb-4 border-b border-zinc-800 flex items-center justify-between gap-3 bg-[#141417]">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-base sm:text-lg font-semibold text-zinc-100 leading-tight">
+                      {t('Nastavení a výběr', 'Settings & Selection')}
+                    </h2>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      {t(
+                        'Klepnutím na řádek rozbalíte možnosti',
+                        'Tap any row to expand options'
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsDrawerOpen(false)}
+                    aria-label={t('Zavřít panel', 'Close panel')}
+                    className="min-h-[42px] min-w-[42px] shrink-0 inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-300 hover:text-white hover:border-zinc-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto overscroll-contain px-3.5 sm:px-5 pt-3.5 sm:pt-4 drawer-body-safe space-y-4">
+                  {/* Compact Glanceable Session Progress */}
+                  <div>
+                    <h3 className="px-1 mb-1.5 text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
+                      {isDeleteMode
+                        ? t('Stav mazání', 'Delete progress')
+                        : t('Stav výběru', 'Selection progress')}
+                    </h3>
+                    {isDeleteMode ? (
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-xl bg-[#09090B] border border-zinc-800/80 p-2">
+                          <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
+                            {formatNumber(unratedDeleteCount)}
+                          </p>
+                          <p className="text-[11px] text-zinc-500">
+                            {t('Nehodnoceno', 'Unrated')}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-[#09090B] border border-zinc-700/80 p-2">
+                          <p className="font-mono text-base font-semibold text-zinc-200 tabular-nums">
+                            {formatNumber(sparedCount)}
+                          </p>
+                          <p className="text-[11px] text-zinc-400">
+                            {t('Nemazat', 'Keep')}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-[#09090B] border border-rose-500/40 p-2">
+                          <p className="font-mono text-base font-semibold text-rose-400 tabular-nums">
+                            {formatNumber(trashShotsList.length)}
+                          </p>
+                          <p className="text-[11px] text-rose-200/80">
+                            {t('Ke smazání', 'To delete')}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-xl bg-[#09090B] border border-zinc-800/80 p-2">
+                          <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
+                            {formatNumber(
+                              Math.max(
+                                0,
+                                unratedSelectCount - autoDimmedShotIds.size
+                              )
+                            )}
+                          </p>
+                          <p className="text-[11px] text-zinc-500">
+                            {t('Nehodnoceno', 'Unrated')}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-[#09090B] border border-amber-500/30 p-2">
+                          <p className="font-mono text-base font-semibold text-amber-400 tabular-nums">
+                            {formatNumber(pickedShotsList.length)}
+                          </p>
+                          <p className="text-[11px] text-zinc-400">
+                            {t('Vybráno ★', 'Picked ★')}
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-[#09090B] border border-zinc-800/80 p-2">
+                          <p className="font-mono text-base font-semibold text-zinc-400 tabular-nums">
+                            {formatNumber(dimmedCount + autoDimmedShotIds.size)}
+                          </p>
+                          <p className="text-[11px] text-zinc-500">
+                            {t('Zešedlé', 'Dimmed')}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Group 1: Studio Settings (Collapsible Rows) */}
+                  <SettingsGroup
+                    compact
+                    label={t('Nastavení studia', 'Studio settings')}
+                  >
+                    {/* 1. Series & Calibration */}
+                    <CollapsibleSettingsRow
+                      compact
+                      icon={<Layers className="w-4 h-4" aria-hidden="true" />}
+                      iconTone={autoSeriesEnabled ? 'amber' : 'zinc'}
+                      title={t('Série & kalibrace', 'Series & Calibration')}
+                      summary={seriesSummary}
+                      isOpen={openDrawerSection === 'series'}
+                      onToggle={() => toggleDrawerSection('series')}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !autoSeriesEnabled;
+                          onToggleFilmstripSeriesEnabled(next);
+                          if (!next) {
+                            setActiveSeriesShotIds(new Set());
+                            setIsSeriesOpen(false);
+                            setIsEditingSeries(false);
+                          }
+                        }}
+                        aria-pressed={autoSeriesEnabled}
+                        className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                          autoSeriesEnabled
+                            ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
+                            : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <Layers className="w-4 h-4 shrink-0" />
+                          <span>
+                            {t(
+                              'Automatické série v liště',
+                              'Auto-series in filmstrip'
+                            )}
+                          </span>
+                        </span>
+                        <span className="font-mono text-[11px] shrink-0">
+                          {autoSeriesEnabled
+                            ? t('Zapnuto', 'On')
+                            : t('Vypnuto', 'Off')}
+                        </span>
+                      </button>
+
+                      {!autoSeriesEnabled && (
                         <p className="text-[11px] text-zinc-400 leading-relaxed px-1">
                           {t(
-                            'Časové okno: běžná shoda do 1 min · vysoká shoda do 3 min',
-                            'Time window: regular match up to 1 min · strong match up to 3 min'
+                            'Lišta je načtena rovně bez automatických sérií — ruční série můžete kdykoliv vytvořit v Galerii tlačítkem Vytvořit sérii a zůstanou vždy pohromadě.',
+                            'Filmstrip shows flat frames without auto-series — you can still create manual series anytime in Gallery and they will stay grouped.'
                           )}
                         </p>
+                      )}
 
-                        <div className="space-y-3 rounded-xl border border-zinc-800/90 bg-[#09090B]/70 p-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-[11px] font-medium text-zinc-300">
-                              {t('Kalibrace podobnosti sérií', 'Series similarity calibration')}
-                            </p>
-                            <span className="font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
-                              {calibrationMode === 'manual'
-                                ? `${manualThresholdPct}%`
-                                : `${autoRecommendedThresholdPct}%`}
-                            </span>
-                          </div>
-
-                          {/* Auto vs Manual Calibration Mode Switch */}
-                          <div
-                            className="grid grid-cols-2 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
-                            role="group"
-                            aria-label={t(
-                              'Režim kalibrace sérií',
-                              'Series calibration mode'
-                            )}
+                      {isAutoGroupingActive && (
+                        <div className="space-y-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setVisualSimilarityEnabled((v) => !v)
+                            }
+                            aria-pressed={visualSimilarityEnabled}
+                            className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                              visualSimilarityEnabled
+                                ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
+                                : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
+                            }`}
                           >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateGlobalCalibration({
-                                  calibrationMode: 'auto',
-                                })
-                              }
-                              aria-pressed={calibrationMode === 'auto'}
-                              className={`min-h-[38px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                                calibrationMode === 'auto'
-                                  ? 'bg-amber-500 text-zinc-950 font-semibold'
-                                  : 'text-zinc-400 hover:text-zinc-200'
-                              }`}
-                            >
-                              {t('Automaticky', 'Automatic')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateGlobalCalibration({
-                                  calibrationMode: 'manual',
-                                })
-                              }
-                              aria-pressed={calibrationMode === 'manual'}
-                              className={`min-h-[38px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                                calibrationMode === 'manual'
-                                  ? 'bg-amber-500 text-zinc-950 font-semibold'
-                                  : 'text-zinc-400 hover:text-zinc-200'
-                              }`}
-                            >
-                              {t('Manuálně', 'Manual')}
-                            </button>
-                          </div>
+                            <span className="flex items-center gap-2 font-medium">
+                              <Eye className="w-4 h-4 shrink-0" />
+                              <span>
+                                {t(
+                                  'Porovnávat podle vzhledu',
+                                  'Group by visual similarity'
+                                )}
+                              </span>
+                            </span>
+                            <span className="font-mono text-[11px] tabular-nums shrink-0">
+                              {visualSimilarityEnabled
+                                ? allOrderedShots.length > 0
+                                  ? `${analyzedVisualCount}/${allOrderedShots.length}`
+                                  : t('Zapnuto', 'On')
+                                : t('Vypnuto', 'Off')}
+                            </span>
+                          </button>
 
-                          {calibrationMode === 'manual' ? (
-                            <div className="space-y-2.5 pt-0.5">
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateGlobalCalibration({
-                                      manualThresholdPct: Math.max(
-                                        45,
-                                        manualThresholdPct - 1
-                                      ),
-                                    })
-                                  }
-                                  disabled={manualThresholdPct <= 45}
-                                  aria-label={t('Snížit práh', 'Decrease threshold')}
-                                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 disabled:opacity-35 cursor-pointer"
-                                >
-                                  <Minus className="w-3.5 h-3.5" />
-                                </button>
-                                <input
-                                  type="range"
-                                  min={45}
-                                  max={95}
-                                  step={1}
-                                  value={manualThresholdPct}
-                                  onChange={(e) =>
-                                    onUpdateGlobalCalibration({
-                                      manualThresholdPct: Number(e.target.value),
-                                    })
-                                  }
-                                  aria-label={t(
-                                    'Manuální práh podobnosti v procentech',
-                                    'Manual similarity threshold percentage'
-                                  )}
-                                  className="flex-1 accent-amber-500 cursor-pointer h-2"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateGlobalCalibration({
-                                      manualThresholdPct: Math.min(
-                                        95,
-                                        manualThresholdPct + 1
-                                      ),
-                                    })
-                                  }
-                                  disabled={manualThresholdPct >= 95}
-                                  aria-label={t('Zvýšit práh', 'Increase threshold')}
-                                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 disabled:opacity-35 cursor-pointer"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
+                          {visualSimilarityEnabled && (
+                            <>
+                              <p className="text-[11px] text-zinc-400 leading-relaxed px-1">
+                                {t(
+                                  'Časové okno: běžná shoda do 1 min · vysoká shoda do 3 min',
+                                  'Time window: regular match up to 1 min · strong match up to 3 min'
+                                )}
+                              </p>
 
-                              <div className="flex items-center justify-between text-[10px] text-zinc-500 px-0.5 tabular-nums">
-                                <span>{t('45 % (volnější)', '45% (looser)')}</span>
-                                <span>{t('Výchozí 65 %', 'Default 65%')}</span>
-                                <span>{t('95 % (přísnější)', '95% (stricter)')}</span>
-                              </div>
-
-                              {/* Live recommendation from Automatic Calibration */}
-                              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-2">
-                                <div className="min-w-0">
-                                  <p className="text-[11px] font-medium text-amber-200 tabular-nums">
+                              <div className="space-y-3 rounded-xl border border-zinc-800/90 bg-[#09090B]/70 p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-[11px] font-medium text-zinc-300">
                                     {t(
-                                      `Doporučení automatické kalibrace: ${autoRecommendedThresholdPct} %`,
-                                      `Auto calibration recommendation: ${autoRecommendedThresholdPct}%`
+                                      'Kalibrace podobnosti sérií',
+                                      'Series similarity calibration'
                                     )}
                                   </p>
-                                  <p className="text-[10px] text-zinc-400 tabular-nums">
-                                    {customCalibration
-                                      ? t(
-                                          `Naučeno z ${customCalibration.sameCount}× stejná, ${customCalibration.differentCount}× jiná`,
-                                          `Learned from ${customCalibration.sameCount}× same, ${customCalibration.differentCount}× different`
-                                        )
-                                      : t(
-                                          'Výchozí doporučená hodnota (65 %)',
-                                          'Default recommended value (65%)'
-                                        )}
-                                  </p>
+                                  <span className="font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
+                                    {activeThresholdPct}%
+                                  </span>
                                 </div>
-                                {manualThresholdPct !== autoRecommendedThresholdPct && (
+
+                                <div
+                                  className="grid grid-cols-2 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
+                                  role="group"
+                                  aria-label={t(
+                                    'Režim kalibrace sérií',
+                                    'Series calibration mode'
+                                  )}
+                                >
                                   <button
                                     type="button"
                                     onClick={() =>
                                       onUpdateGlobalCalibration({
-                                        manualThresholdPct:
-                                          autoRecommendedThresholdPct,
+                                        calibrationMode: 'auto',
                                       })
                                     }
-                                    className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-md bg-amber-500 text-zinc-950 text-[11px] font-semibold hover:bg-amber-400 transition-colors cursor-pointer"
+                                    aria-pressed={calibrationMode === 'auto'}
+                                    className={`min-h-[38px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                                      calibrationMode === 'auto'
+                                        ? 'bg-amber-500 text-zinc-950 font-semibold'
+                                        : 'text-zinc-400 hover:text-zinc-200'
+                                    }`}
                                   >
-                                    {t('Použít', 'Apply')}
+                                    {t('Automaticky', 'Automatic')}
                                   </button>
-                                )}
-                              </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateGlobalCalibration({
+                                        calibrationMode: 'manual',
+                                      })
+                                    }
+                                    aria-pressed={calibrationMode === 'manual'}
+                                    className={`min-h-[38px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                                      calibrationMode === 'manual'
+                                        ? 'bg-amber-500 text-zinc-950 font-semibold'
+                                        : 'text-zinc-400 hover:text-zinc-200'
+                                    }`}
+                                  >
+                                    {t('Manuálně', 'Manual')}
+                                  </button>
+                                </div>
 
-                              {manualThresholdPct !== DEFAULT_SIMILARITY_THRESHOLD_PCT && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateGlobalCalibration({
-                                      manualThresholdPct:
-                                        DEFAULT_SIMILARITY_THRESHOLD_PCT,
-                                    })
-                                  }
-                                  className="text-[11px] text-zinc-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
-                                >
-                                  {t('Vrátit výchozích 65 %', 'Reset to default 65%')}
-                                </button>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="space-y-2">
-                              <p className="text-[11px] text-zinc-400 leading-relaxed tabular-nums">
-                                {customCalibration
-                                  ? t(
-                                      `Průběžná automatická kalibrace: ${customCalibration.sameCount}× stejná, ${customCalibration.differentCount}× jiná · práh ${autoRecommendedThresholdPct} %.`,
-                                      `Adaptive auto calibration: ${customCalibration.sameCount}× same, ${customCalibration.differentCount}× different · threshold ${autoRecommendedThresholdPct}%.`
-                                    )
-                                  : t(
-                                      'Výchozí práh 65 %. Automaticky se učí napříč složkami podle úprav sérií a kalibrace na ukázkách.',
-                                      'Default threshold 65%. Learns continuously across folders from your series edits and sample calibration.'
+                                {calibrationMode === 'manual' ? (
+                                  <div className="space-y-2.5 pt-0.5">
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateGlobalCalibration({
+                                            manualThresholdPct: Math.max(
+                                              45,
+                                              manualThresholdPct - 1
+                                            ),
+                                          })
+                                        }
+                                        disabled={manualThresholdPct <= 45}
+                                        aria-label={t(
+                                          'Snížit práh',
+                                          'Decrease threshold'
+                                        )}
+                                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 disabled:opacity-35 cursor-pointer"
+                                      >
+                                        <Minus className="w-3.5 h-3.5" />
+                                      </button>
+                                      <input
+                                        type="range"
+                                        min={45}
+                                        max={95}
+                                        step={1}
+                                        value={manualThresholdPct}
+                                        onChange={(e) =>
+                                          onUpdateGlobalCalibration({
+                                            manualThresholdPct: Number(
+                                              e.target.value
+                                            ),
+                                          })
+                                        }
+                                        aria-label={t(
+                                          'Manuální práh podobnosti v procentech',
+                                          'Manual similarity threshold percentage'
+                                        )}
+                                        className="flex-1 accent-amber-500 cursor-pointer h-2"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateGlobalCalibration({
+                                            manualThresholdPct: Math.min(
+                                              95,
+                                              manualThresholdPct + 1
+                                            ),
+                                          })
+                                        }
+                                        disabled={manualThresholdPct >= 95}
+                                        aria-label={t(
+                                          'Zvýšit práh',
+                                          'Increase threshold'
+                                        )}
+                                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 disabled:opacity-35 cursor-pointer"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+
+                                    <div className="flex items-center justify-between text-[10px] text-zinc-500 px-0.5 tabular-nums">
+                                      <span>
+                                        {t('45 % (volnější)', '45% (looser)')}
+                                      </span>
+                                      <span>
+                                        {t('Výchozí 65 %', 'Default 65%')}
+                                      </span>
+                                      <span>
+                                        {t(
+                                          '95 % (přísnější)',
+                                          '95% (stricter)'
+                                        )}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-2">
+                                      <div className="min-w-0">
+                                        <p className="text-[11px] font-medium text-amber-200 tabular-nums">
+                                          {t(
+                                            `Doporučení automatické kalibrace: ${autoRecommendedThresholdPct} %`,
+                                            `Auto calibration recommendation: ${autoRecommendedThresholdPct}%`
+                                          )}
+                                        </p>
+                                        <p className="text-[10px] text-zinc-400 tabular-nums">
+                                          {customCalibration
+                                            ? t(
+                                                `Naučeno z ${customCalibration.sameCount}× stejná, ${customCalibration.differentCount}× jiná`,
+                                                `Learned from ${customCalibration.sameCount}× same, ${customCalibration.differentCount}× different`
+                                              )
+                                            : t(
+                                                'Výchozí doporučená hodnota (65 %)',
+                                                'Default recommended value (65%)'
+                                              )}
+                                        </p>
+                                      </div>
+                                      {manualThresholdPct !==
+                                        autoRecommendedThresholdPct && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onUpdateGlobalCalibration({
+                                              manualThresholdPct:
+                                                autoRecommendedThresholdPct,
+                                            })
+                                          }
+                                          className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-md bg-amber-500 text-zinc-950 text-[11px] font-semibold hover:bg-amber-400 transition-colors cursor-pointer"
+                                        >
+                                          {t('Použít', 'Apply')}
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {manualThresholdPct !==
+                                      DEFAULT_SIMILARITY_THRESHOLD_PCT && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateGlobalCalibration({
+                                            manualThresholdPct:
+                                              DEFAULT_SIMILARITY_THRESHOLD_PCT,
+                                          })
+                                        }
+                                        className="text-[11px] text-zinc-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+                                      >
+                                        {t(
+                                          'Vrátit výchozích 65 %',
+                                          'Reset to default 65%'
+                                        )}
+                                      </button>
                                     )}
-                              </p>
-                              {customCalibration && (
+                                  </div>
+                                ) : (
+                                  <div className="space-y-2">
+                                    <p className="text-[11px] text-zinc-400 leading-relaxed tabular-nums">
+                                      {customCalibration
+                                        ? t(
+                                            `Průběžná automatická kalibrace: ${customCalibration.sameCount}× stejná, ${customCalibration.differentCount}× jiná · práh ${autoRecommendedThresholdPct} %.`,
+                                            `Adaptive auto calibration: ${customCalibration.sameCount}× same, ${customCalibration.differentCount}× different · threshold ${autoRecommendedThresholdPct}%.`
+                                          )
+                                        : t(
+                                            'Výchozí práh 65 %. Automaticky se učí napříč složkami podle úprav sérií a kalibrace na ukázkách.',
+                                            'Default threshold 65%. Learns continuously across folders from your series edits and sample calibration.'
+                                          )}
+                                    </p>
+                                    {customCalibration && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateGlobalCalibration({
+                                            baseSensitivity: 'balanced',
+                                            calibration: null,
+                                            examples: [],
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+                                      >
+                                        <RotateCcw
+                                          className="w-3 h-3"
+                                          aria-hidden="true"
+                                        />
+                                        <span>
+                                          {t(
+                                            'Obnovit výchozí (65 %)',
+                                            'Reset to default (65%)'
+                                          )}
+                                        </span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    onUpdateGlobalCalibration({
-                                      baseSensitivity: 'balanced',
-                                      calibration: null,
-                                      examples: [],
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+                                  onClick={() => {
+                                    setIsDrawerOpen(false);
+                                    setIsCalibrationOpen(true);
+                                  }}
+                                  disabled={allOrderedShots.length < 2}
+                                  className="w-full min-h-[40px] flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-amber-500/45 bg-amber-500/10 text-left text-xs text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-45"
                                 >
-                                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                                  <span>
-                                    {t('Obnovit výchozí (65 %)', 'Reset to default (65%)')}
+                                  <span className="flex items-center gap-2 font-medium">
+                                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {t(
+                                        'Kalibrovat na ukázkách',
+                                        'Calibrate on samples'
+                                      )}
+                                    </span>
+                                  </span>
+                                  <span className="font-mono text-[11px] tabular-nums">
+                                    {customCalibration
+                                      ? t(
+                                          `${customCalibration.accuracyPct} %`,
+                                          `${customCalibration.accuracyPct}%`
+                                        )
+                                      : t('Spustit', 'Start')}
                                   </span>
                                 </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </CollapsibleSettingsRow>
+
+                    {/* 2. On-Photo Info Overlay & Live Histogram */}
+                    <CollapsibleSettingsRow
+                      compact
+                      icon={<Eye className="w-4 h-4" aria-hidden="true" />}
+                      iconTone="amber"
+                      title={t(
+                        'Informace na fotce a histogram',
+                        'On-photo info & histogram'
+                      )}
+                      summary={drawerOverlaySummary}
+                      isOpen={openDrawerSection === 'overlay'}
+                      onToggle={() => toggleDrawerSection('overlay')}
+                    >
+                      <PhotoOverlaySettingsPanel
+                        compact
+                        settings={photoOverlaySettings}
+                        onChange={handleUpdatePhotoOverlaySettings}
+                      />
+                    </CollapsibleSettingsRow>
+
+                    {/* 3. Pairing JPG+RAW & Haptic Feedback */}
+                    <CollapsibleSettingsRow
+                      compact
+                      icon={<Link2 className="w-4 h-4" aria-hidden="true" />}
+                      iconTone={
+                        pairSelectEnabled || hapticSettings.enabled
+                          ? 'amber'
+                          : 'zinc'
+                      }
+                      title={t('Párování JPG+RAW a vibrace', 'JPG+RAW pairing & haptics')}
+                      summary={pairingHapticsSummary}
+                      isOpen={openDrawerSection === 'pairing'}
+                      onToggle={() => toggleDrawerSection('pairing')}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPairSelectEnabled((v) => !v)}
+                        aria-pressed={pairSelectEnabled}
+                        className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer tabular-nums ${
+                          pairSelectEnabled
+                            ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
+                            : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <Link2 className="w-4 h-4 shrink-0" />
+                          <span>
+                            {t('Párově JPG+RAW', 'Pair JPG+RAW')} ({pairCount})
+                          </span>
+                        </span>
+                        <span className="font-mono text-[11px] shrink-0">
+                          {pairSelectEnabled
+                            ? t('Zapnuto', 'On')
+                            : t('Vypnuto', 'Off')}
+                        </span>
+                      </button>
+
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateHapticSettings({
+                              ...hapticSettings,
+                              enabled: !hapticSettings.enabled,
+                            })
+                          }
+                          aria-pressed={hapticSettings.enabled}
+                          className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                            hapticSettings.enabled
+                              ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
+                              : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <Vibrate className="w-4 h-4 shrink-0" />
+                            <span>
+                              {t('Haptická odezva', 'Haptic feedback')}
+                            </span>
+                          </span>
+                          <span className="font-mono text-[11px] shrink-0">
+                            {hapticSettings.enabled
+                              ? t('Zapnuto', 'On')
+                              : t('Vypnuto', 'Off')}
+                          </span>
+                        </button>
+
+                        {hapticSettings.enabled && (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] text-zinc-400">
+                              {t('Intenzita vibrací', 'Vibration intensity')}
+                            </p>
+                            <div
+                              className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
+                              role="group"
+                              aria-label={t(
+                                'Intenzita haptické odezvy',
+                                'Haptic feedback intensity'
+                              )}
+                            >
+                              {(
+                                [
+                                  { id: 'light', label: t('Jemná', 'Light') },
+                                  {
+                                    id: 'medium',
+                                    label: t('Střední', 'Medium'),
+                                  },
+                                  { id: 'heavy', label: t('Silná', 'Strong') },
+                                ] as { id: HapticIntensity; label: string }[]
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateHapticSettings({
+                                      ...hapticSettings,
+                                      intensity: opt.id,
+                                    })
+                                  }
+                                  className={`min-h-[40px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                                    hapticSettings.intensity === opt.id
+                                      ? 'bg-zinc-800 text-zinc-100'
+                                      : 'text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {!hapticsSupported && (
+                          <p className="text-[11px] text-zinc-500 leading-relaxed">
+                            {t(
+                              'Toto zařízení nepodporuje vibrace.',
+                              'This device does not support haptics.'
+                            )}
+                          </p>
+                        )}
+                      </div>
+                    </CollapsibleSettingsRow>
+
+                    {/* 4. Format Filter */}
+                    <CollapsibleSettingsRow
+                      compact
+                      icon={
+                        <SlidersHorizontal
+                          className="w-4 h-4"
+                          aria-hidden="true"
+                        />
+                      }
+                      iconTone={formatFilter !== 'all' ? 'amber' : 'zinc'}
+                      title={t('Filtr formátů', 'Format filter')}
+                      summary={formatSummary}
+                      isOpen={openDrawerSection === 'format'}
+                      onToggle={() => toggleDrawerSection('format')}
+                    >
+                      <div
+                        className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
+                        role="group"
+                        aria-label={t('Filtr formátů', 'Format filter')}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setFormatFilter('all')}
+                          className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                            formatFilter === 'all'
+                              ? 'bg-zinc-800 text-zinc-100'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {t('Vše', 'All')} ({formatNumber(filterCounts.all)})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormatFilter('raw')}
+                          className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                            formatFilter === 'raw'
+                              ? 'bg-zinc-800 text-zinc-100'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          RAW ({formatNumber(filterCounts.raw)})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormatFilter('standard')}
+                          className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                            formatFilter === 'standard'
+                              ? 'bg-zinc-800 text-zinc-100'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          JPG ({formatNumber(filterCounts.standard)})
+                        </button>
+                      </div>
+                    </CollapsibleSettingsRow>
+                  </SettingsGroup>
+
+                  {/* Group 2: Queue & Folder Progress Reset */}
+                  <SettingsGroup
+                    compact
+                    label={t('Složka a fronta', 'Folder & queue')}
+                  >
+                    {/* 5. Active Mode Queue List */}
+                    <CollapsibleSettingsRow
+                      compact
+                      icon={
+                        isDeleteMode ? (
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <Star className="w-4 h-4" aria-hidden="true" />
+                        )
+                      }
+                      iconTone={isDeleteMode ? 'rose' : 'amber'}
+                      title={
+                        isDeleteMode
+                          ? t('Fronta ke smazání a export', 'Delete queue & export')
+                          : t(
+                              `Vybrané do „${LIKED_SUBFOLDER_NAME}“`,
+                              `Picked for “${LIKED_SUBFOLDER_NAME}”`
+                            )
+                      }
+                      summary={queueSummary}
+                      isOpen={openDrawerSection === 'queue'}
+                      onToggle={() => toggleDrawerSection('queue')}
+                    >
+                      {isDeleteMode ? (
+                        <div className="space-y-3">
+                          {trashFiles.length === 0 ? (
+                            <p className="text-xs text-zinc-500 leading-relaxed">
+                              {t(
+                                'Tažením doleva nebo tlačítkem „Smazat“ zařadíte nepovedené snímky do fronty. Na konci zvolíte přesun do koše nebo trvalé smazání.',
+                                'Swipe left or tap “Delete” to queue unwanted shots. At the end, choose whether to move them to Trash or delete permanently.'
+                              )}
+                            </p>
+                          ) : (
+                            <div className="space-y-3">
+                              <ul className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                                {trashFiles
+                                  .slice(0, pickedVisibleLimit)
+                                  .map((file) => {
+                                    const thumb =
+                                      thumbnailUrlLookup[file.id] ||
+                                      getFastPreviewThumbnailUrl(
+                                        file.thumbnailLink
+                                      );
+                                    return (
+                                      <li
+                                        key={file.id}
+                                        className="flex items-center justify-between gap-2.5 rounded-lg bg-[#09090B] border border-rose-500/25 p-2"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const matchedShot =
+                                              allOrderedShots.find((s) =>
+                                                s.files.some(
+                                                  (f) => f.id === file.id
+                                                )
+                                              );
+                                            if (matchedShot) {
+                                              setActiveShotId(matchedShot.id);
+                                              setIsDrawerOpen(false);
+                                            }
+                                          }}
+                                          className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
+                                        >
+                                          <div className="h-9 w-11 shrink-0 overflow-hidden rounded bg-zinc-900 flex items-center justify-center">
+                                            {thumb ? (
+                                              <img
+                                                src={thumb}
+                                                alt={file.name}
+                                                referrerPolicy="no-referrer"
+                                                loading="lazy"
+                                                className="h-full w-full object-cover"
+                                              />
+                                            ) : (
+                                              <span className="font-mono text-[10px] text-zinc-500">
+                                                {file.fileExtension.toUpperCase()}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="min-w-0">
+                                            <p className="text-xs font-medium text-zinc-200 truncate">
+                                              {file.name}
+                                            </p>
+                                            <p className="font-mono text-[11px] text-zinc-500 truncate tabular-nums">
+                                              {file.fileExtension.toUpperCase()}{' '}
+                                              · {formatBytes(file.sizeBytes)}
+                                            </p>
+                                          </div>
+                                        </button>
+
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const batchId = `${Date.now()}-untrash`;
+                                            setRatingsMap((prev) => {
+                                              const next = { ...prev };
+                                              const targets = pairSelectEnabled
+                                                ? activePhotos.filter(
+                                                    (p) => p.stem === file.stem
+                                                  )
+                                                : [file];
+                                              for (const p of targets) {
+                                                const updated =
+                                                  buildUpdatedEntry(
+                                                    prev[p.id],
+                                                    p,
+                                                    { deleteState: 'unrated' },
+                                                    batchId
+                                                  );
+                                                if (updated)
+                                                  next[p.id] = updated;
+                                                else delete next[p.id];
+                                              }
+                                              return next;
+                                            });
+                                          }}
+                                          className="shrink-0 px-2 py-1 text-[11px] font-medium text-zinc-400 hover:text-rose-300 cursor-pointer"
+                                          title={t(
+                                            'Odebrat z fronty mazání',
+                                            'Remove from delete queue'
+                                          )}
+                                        >
+                                          {t('Odebrat', 'Remove')}
+                                        </button>
+                                      </li>
+                                    );
+                                  })}
+                              </ul>
+
+                              {trashFiles.length > pickedVisibleLimit && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPickedVisibleLimit((l) => l + 50)
+                                  }
+                                  className="w-full py-1.5 text-xs text-rose-400 hover:text-rose-300 cursor-pointer tabular-nums"
+                                >
+                                  {t(
+                                    `Zobrazit dalších ${Math.min(50, trashFiles.length - pickedVisibleLimit)} (zbývá ${formatNumber(trashFiles.length - pickedVisibleLimit)})`,
+                                    `Show ${Math.min(50, trashFiles.length - pickedVisibleLimit)} more (${formatNumber(trashFiles.length - pickedVisibleLimit)} left)`
+                                  )}
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsDrawerOpen(false);
+                                  onRequestFinishTrash(
+                                    trashFiles,
+                                    trashShotsList.length,
+                                    thumbnailUrlLookup
+                                  );
+                                }}
+                                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-500 text-white text-sm font-semibold hover:bg-rose-400 transition-colors cursor-pointer tabular-nums"
+                              >
+                                {t('Smazat vybrané', 'Delete selected')} (
+                                {formatNumber(trashShotsList.length)}{' '}
+                                {plural(
+                                  trashShotsList.length,
+                                  ['snímek', 'snímky', 'snímků'],
+                                  ['shot', 'shots']
+                                )}{' '}
+                                / {formatNumber(trashFiles.length)}{' '}
+                                {plural(
+                                  trashFiles.length,
+                                  ['soubor', 'soubory', 'souborů'],
+                                  ['file', 'files']
+                                )}
+                                )
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Google Photos Export Card */}
+                          <div className="rounded-xl border border-sky-500/35 bg-sky-500/[0.06] p-3.5 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-200">
+                                <CloudUpload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                {t(
+                                  'Export do Google Fotek',
+                                  'Export to Google Photos'
+                                )}
+                              </span>
+                              {reviewedKeptBytes > 0 && (
+                                <span className="font-mono text-[11px] text-sky-300/80 tabular-nums">
+                                  {formatBytes(reviewedKeptBytes)}
+                                </span>
                               )}
                             </div>
+                            <p className="text-[11px] text-zinc-400 leading-relaxed">
+                              {reviewedTotalShotCount === 0
+                                ? t(
+                                    'Zatím nemáte projitou žádnou fotku. Exportuje pouze nesmazané snímky nalevo od poslední projité fotky.',
+                                    'No photos reviewed yet. Exports only non-deleted shots to the left of your furthest reviewed photo.'
+                                  )
+                                : reviewedTotalShotCount <
+                                    allOrderedShots.length
+                                  ? t(
+                                      `Exportuje jen projité nesmazané fotky nalevo (${formatNumber(reviewedKeptShotCount)} z ${formatNumber(reviewedTotalShotCount)} projitých) — zbývajících ${formatNumber(allOrderedShots.length - reviewedTotalShotCount)} neprojitých napravo zůstane nedotčeno.`,
+                                      `Exports only reviewed kept photos to the left (${formatNumber(reviewedKeptShotCount)} of ${formatNumber(reviewedTotalShotCount)} reviewed) — ${formatNumber(allOrderedShots.length - reviewedTotalShotCount)} unreviewed shots to the right stay untouched.`
+                                    )
+                                  : t(
+                                      `Celá složka je projitá — připraveno všech ${formatNumber(reviewedKeptShotCount)} nesmazaných snímků.`,
+                                      `Full folder reviewed — all ${formatNumber(reviewedKeptShotCount)} kept shots ready.`
+                                    )}
+                            </p>
+                            <button
+                              type="button"
+                              disabled={reviewedKeptFiles.length === 0}
+                              onClick={() => {
+                                setIsDrawerOpen(false);
+                                onRequestFinishSelection(
+                                  reviewedKeptFiles,
+                                  reviewedKeptShotCount,
+                                  thumbnailUrlLookup,
+                                  {
+                                    initialDestinationMode: 'google-photos',
+                                    selectionKind: 'kept',
+                                  }
+                                );
+                              }}
+                              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500 text-zinc-950 text-xs font-semibold hover:bg-sky-400 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed tabular-nums"
+                            >
+                              <CloudUpload className="w-4 h-4 shrink-0" />
+                              <span>
+                                {t(
+                                  `Vybrat album & nahrát (${formatNumber(reviewedKeptShotCount)})`,
+                                  `Choose album & upload (${formatNumber(reviewedKeptShotCount)})`
+                                )}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : pickedFiles.length === 0 ? (
+                        <p className="text-xs text-zinc-500 leading-relaxed">
+                          {t(
+                            `Tažením doprava nebo tlačítkem „Vybrat ★“ označíte snímky do výběru (ostatní fotky v sérii jen zešednou, nesmažou se). Na konci je zkopírujete nebo přesunete do podsložky „${LIKED_SUBFOLDER_NAME}“.`,
+                            `Swipe right or tap “Pick ★” to select photos (other shots in a series only dim without being deleted). At the end, copy or move them to the “${LIKED_SUBFOLDER_NAME}” subfolder.`
+                          )}
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          <ul className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                            {visiblePickedFiles.map((file) => {
+                              const thumb =
+                                thumbnailUrlLookup[file.id] ||
+                                getFastPreviewThumbnailUrl(file.thumbnailLink);
+                              return (
+                                <li
+                                  key={file.id}
+                                  className="flex items-center justify-between gap-2.5 rounded-lg bg-[#09090B] border border-zinc-800/80 p-2"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const matchedShot = allOrderedShots.find(
+                                        (s) =>
+                                          s.files.some((f) => f.id === file.id)
+                                      );
+                                      if (matchedShot) {
+                                        setActiveShotId(matchedShot.id);
+                                        setIsDrawerOpen(false);
+                                      }
+                                    }}
+                                    className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
+                                  >
+                                    <div className="h-9 w-11 shrink-0 overflow-hidden rounded bg-zinc-900 flex items-center justify-center">
+                                      {thumb ? (
+                                        <img
+                                          src={thumb}
+                                          alt={file.name}
+                                          referrerPolicy="no-referrer"
+                                          loading="lazy"
+                                          className="h-full w-full object-cover"
+                                        />
+                                      ) : (
+                                        <span className="font-mono text-[10px] text-zinc-500">
+                                          {file.fileExtension.toUpperCase()}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-medium text-zinc-200 truncate">
+                                        {file.name}
+                                      </p>
+                                      <p className="font-mono text-[11px] text-zinc-500 truncate tabular-nums">
+                                        {file.fileExtension.toUpperCase()} ·{' '}
+                                        {formatBytes(file.sizeBytes)}
+                                      </p>
+                                    </div>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const batchId = `${Date.now()}-unpick`;
+                                      setRatingsMap((prev) => {
+                                        const next = { ...prev };
+                                        const targets = pairSelectEnabled
+                                          ? activePhotos.filter(
+                                              (p) => p.stem === file.stem
+                                            )
+                                          : [file];
+                                        for (const p of targets) {
+                                          const updated = buildUpdatedEntry(
+                                            prev[p.id],
+                                            p,
+                                            { selectState: 'unrated' },
+                                            batchId
+                                          );
+                                          if (updated) next[p.id] = updated;
+                                          else delete next[p.id];
+                                        }
+                                        return next;
+                                      });
+                                    }}
+                                    className="shrink-0 px-2 py-1 text-[11px] font-medium text-zinc-400 hover:text-amber-300 cursor-pointer"
+                                    title={t(
+                                      'Odebrat z výběru',
+                                      'Remove from picks'
+                                    )}
+                                  >
+                                    {t('Odebrat', 'Remove')}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+
+                          {hiddenPickedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPickedVisibleLimit((l) => l + 50)
+                              }
+                              className="w-full py-1.5 text-xs text-amber-400 hover:text-amber-300 cursor-pointer tabular-nums"
+                            >
+                              {t(
+                                `Zobrazit dalších ${Math.min(50, hiddenPickedCount)} (zbývá ${formatNumber(hiddenPickedCount)})`,
+                                `Show ${Math.min(50, hiddenPickedCount)} more (${formatNumber(hiddenPickedCount)} left)`
+                              )}
+                            </button>
                           )}
 
                           <button
                             type="button"
                             onClick={() => {
                               setIsDrawerOpen(false);
-                              setIsCalibrationOpen(true);
+                              onRequestFinishSelection(
+                                pickedFiles,
+                                pickedShotsList.length,
+                                thumbnailUrlLookup
+                              );
                             }}
-                            disabled={allOrderedShots.length < 2}
-                            className="w-full min-h-[40px] flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-amber-500/45 bg-amber-500/10 text-left text-xs text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-45"
+                            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 text-zinc-950 text-sm font-semibold hover:bg-amber-400 transition-colors cursor-pointer tabular-nums"
                           >
-                            <span className="flex items-center gap-2 font-medium">
-                              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {t(
-                                  'Kalibrovat na ukázkách',
-                                  'Calibrate on samples'
-                                )}
-                              </span>
-                            </span>
-                            <span className="font-mono text-[11px] tabular-nums">
-                              {customCalibration
-                                ? t(
-                                    `${customCalibration.accuracyPct} %`,
-                                    `${customCalibration.accuracyPct}%`
-                                  )
-                                : t('Spustit', 'Start')}
-                            </span>
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setPairSelectEnabled((v) => !v)}
-                  aria-pressed={pairSelectEnabled}
-                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer tabular-nums ${
-                    pairSelectEnabled
-                      ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
-                      : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 font-medium">
-                    <Link2 className="w-4 h-4 shrink-0" />
-                    <span>
-                      {t('Párově JPG+RAW', 'Pair JPG+RAW')} ({pairCount})
-                    </span>
-                  </span>
-                  <span className="font-mono text-[11px]">
-                    {pairSelectEnabled ? t('Zapnuto', 'On') : t('Vypnuto', 'Off')}
-                  </span>
-                </button>
-
-                {/* Haptic Feedback Settings */}
-                <div className="pt-2 space-y-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateHapticSettings({
-                        ...hapticSettings,
-                        enabled: !hapticSettings.enabled,
-                      })
-                    }
-                    aria-pressed={hapticSettings.enabled}
-                    className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
-                      hapticSettings.enabled
-                        ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
-                        : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 font-medium">
-                      <Vibrate className="w-4 h-4 shrink-0" />
-                      <span>{t('Haptická odezva', 'Haptic feedback')}</span>
-                    </span>
-                    <span className="font-mono text-[11px]">
-                      {hapticSettings.enabled
-                        ? t('Zapnuto', 'On')
-                        : t('Vypnuto', 'Off')}
-                    </span>
-                  </button>
-
-                  {hapticSettings.enabled && (
-                    <div className="space-y-1.5">
-                      <p className="text-[11px] text-zinc-400">
-                        {t('Intenzita vibrací', 'Vibration intensity')}
-                      </p>
-                      <div
-                        className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
-                        role="group"
-                        aria-label={t(
-                          'Intenzita haptické odezvy',
-                          'Haptic feedback intensity'
-                        )}
-                      >
-                        {(
-                          [
-                            { id: 'light', label: t('Jemná', 'Light') },
-                            { id: 'medium', label: t('Střední', 'Medium') },
-                            { id: 'heavy', label: t('Silná', 'Strong') },
-                          ] as { id: HapticIntensity; label: string }[]
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() =>
-                              updateHapticSettings({
-                                ...hapticSettings,
-                                intensity: opt.id,
-                              })
-                            }
-                            className={`min-h-[40px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                              hapticSettings.intensity === opt.id
-                                ? 'bg-zinc-800 text-zinc-100'
-                                : 'text-zinc-400 hover:text-zinc-200'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {!hapticsSupported && (
-                    <p className="text-[11px] text-zinc-500 leading-relaxed">
-                      {t(
-                        'Toto zařízení nepodporuje vibrace.',
-                        'This device does not support haptics.'
-                      )}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* 1b. On-Photo Info Overlay & Live Histogram */}
-              <div className="border-t border-zinc-800/80 pt-5 space-y-2.5">
-                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                  {t('Informace na fotce a histogram', 'On-photo info & histogram')}
-                </h3>
-                <PhotoOverlaySettingsPanel
-                  compact
-                  settings={photoOverlaySettings}
-                  onChange={handleUpdatePhotoOverlaySettings}
-                />
-              </div>
-
-              {/* 2. Compact Session Counters */}
-              <div className="border-t border-zinc-800/80 pt-5">
-                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                  {isDeleteMode
-                    ? t('Stav mazání', 'Delete progress')
-                    : t('Stav výběru', 'Selection progress')}
-                </h3>
-                {isDeleteMode ? (
-                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-100 tabular-nums">
-                        {formatNumber(unratedDeleteCount)}
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        {t('Nehodnoceno', 'Unrated')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-700/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-200 tabular-nums">
-                        {formatNumber(sparedCount)}
-                      </p>
-                      <p className="text-[11px] text-zinc-400">
-                        {t('Nemazat', 'Keep')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-rose-500/40 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-rose-400 tabular-nums">
-                        {formatNumber(trashShotsList.length)}
-                      </p>
-                      <p className="text-[11px] text-rose-200/80">
-                        {t('Ke smazání', 'To delete')}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-100 tabular-nums">
-                        {formatNumber(
-                          Math.max(
-                            0,
-                            unratedSelectCount - autoDimmedShotIds.size
-                          )
-                        )}
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        {t('Nehodnoceno', 'Unrated')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-amber-500/30 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-amber-400 tabular-nums">
-                        {formatNumber(pickedShotsList.length)}
-                      </p>
-                      <p className="text-[11px] text-zinc-400">
-                        {t('Vybráno ★', 'Picked ★')}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-[#09090B] border border-zinc-800/80 p-2.5">
-                      <p className="font-mono text-lg font-semibold text-zinc-400 tabular-nums">
-                        {formatNumber(dimmedCount + autoDimmedShotIds.size)}
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        {t('Zešedlé', 'Dimmed')}
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* 3. Format Filter */}
-              <div className="border-t border-zinc-800/80 pt-5 space-y-2.5">
-                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                  {t('Filtr formátů', 'Format filter')}
-                </h3>
-                <div
-                  className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
-                  role="group"
-                  aria-label={t('Filtr formátů', 'Format filter')}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setFormatFilter('all')}
-                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                      formatFilter === 'all'
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {t('Vše', 'All')} ({formatNumber(filterCounts.all)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormatFilter('raw')}
-                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                      formatFilter === 'raw'
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    RAW ({formatNumber(filterCounts.raw)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormatFilter('standard')}
-                    className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                      formatFilter === 'standard'
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    JPG ({formatNumber(filterCounts.standard)})
-                  </button>
-                </div>
-              </div>
-
-              {/* 4. Active Mode Queue List: Picked/Liked (Výběr) or Trash Queue (Mazání) */}
-              {isDeleteMode ? (
-                <div className="border-t border-zinc-800/80 pt-5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                      {t('Fronta ke smazání', 'Delete queue')}
-                    </h3>
-                    <span className="font-mono text-xs text-rose-300 tabular-nums">
-                      {formatBytes(trashBytes)}
-                    </span>
-                  </div>
-
-                  {trashFiles.length === 0 ? (
-                    <p className="mt-3 text-xs text-zinc-500 leading-relaxed">
-                      {t(
-                        'Tažením doleva nebo tlačítkem „Smazat“ zařadíte nepovedené snímky do fronty. Na konci zvolíte přesun do koše nebo trvalé smazání.',
-                        'Swipe left or tap “Delete” to queue unwanted shots. At the end, choose whether to move them to Trash or delete permanently.'
-                      )}
-                    </p>
-                  ) : (
-                    <div className="mt-3 space-y-3">
-                      <ul className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
-                        {trashFiles.slice(0, pickedVisibleLimit).map((file) => {
-                          const thumb =
-                            thumbnailUrlLookup[file.id] ||
-                            getFastPreviewThumbnailUrl(file.thumbnailLink);
-                          return (
-                            <li
-                              key={file.id}
-                              className="flex items-center justify-between gap-2.5 rounded-lg bg-[#09090B] border border-rose-500/25 p-2"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const matchedShot = allOrderedShots.find((s) =>
-                                    s.files.some((f) => f.id === file.id)
-                                  );
-                                  if (matchedShot) {
-                                    setActiveShotId(matchedShot.id);
-                                    setIsDrawerOpen(false);
-                                  }
-                                }}
-                                className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
-                              >
-                                <div className="h-9 w-11 shrink-0 overflow-hidden rounded bg-zinc-900 flex items-center justify-center">
-                                  {thumb ? (
-                                    <img
-                                      src={thumb}
-                                      alt={file.name}
-                                      referrerPolicy="no-referrer"
-                                      loading="lazy"
-                                      className="h-full w-full object-cover"
-                                    />
-                                  ) : (
-                                    <span className="font-mono text-[10px] text-zinc-500">
-                                      {file.fileExtension.toUpperCase()}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="min-w-0">
-                                  <p className="text-xs font-medium text-zinc-200 truncate">
-                                    {file.name}
-                                  </p>
-                                  <p className="font-mono text-[11px] text-zinc-500 truncate tabular-nums">
-                                    {file.fileExtension.toUpperCase()} ·{' '}
-                                    {formatBytes(file.sizeBytes)}
-                                  </p>
-                                </div>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const batchId = `${Date.now()}-untrash`;
-                                  setRatingsMap((prev) => {
-                                    const next = { ...prev };
-                                    const targets = pairSelectEnabled
-                                      ? activePhotos.filter(
-                                          (p) => p.stem === file.stem
-                                        )
-                                      : [file];
-                                    for (const p of targets) {
-                                      const updated = buildUpdatedEntry(
-                                        prev[p.id],
-                                        p,
-                                        { deleteState: 'unrated' },
-                                        batchId
-                                      );
-                                      if (updated) next[p.id] = updated;
-                                      else delete next[p.id];
-                                    }
-                                    return next;
-                                  });
-                                }}
-                                className="shrink-0 px-2 py-1 text-[11px] font-medium text-zinc-400 hover:text-rose-300 cursor-pointer"
-                                title={t(
-                                  'Odebrat z fronty mazání',
-                                  'Remove from delete queue'
-                                )}
-                              >
-                                {t('Odebrat', 'Remove')}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-
-                      {trashFiles.length > pickedVisibleLimit && (
-                        <button
-                          type="button"
-                          onClick={() => setPickedVisibleLimit((l) => l + 50)}
-                          className="w-full py-1.5 text-xs text-rose-400 hover:text-rose-300 cursor-pointer tabular-nums"
-                        >
-                          {t(
-                            `Zobrazit dalších ${Math.min(50, trashFiles.length - pickedVisibleLimit)} (zbývá ${formatNumber(trashFiles.length - pickedVisibleLimit)})`,
-                            `Show ${Math.min(50, trashFiles.length - pickedVisibleLimit)} more (${formatNumber(trashFiles.length - pickedVisibleLimit)} left)`
-                          )}
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsDrawerOpen(false);
-                          onRequestFinishTrash(
-                            trashFiles,
-                            trashShotsList.length,
-                            thumbnailUrlLookup
-                          );
-                        }}
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-500 text-white text-sm font-semibold hover:bg-rose-400 transition-colors cursor-pointer tabular-nums"
-                      >
-                        {t('Smazat vybrané', 'Delete selected')} (
-                        {formatNumber(trashShotsList.length)}{' '}
-                        {plural(
-                          trashShotsList.length,
-                          ['snímek', 'snímky', 'snímků'],
-                          ['shot', 'shots']
-                        )}{' '}
-                        / {formatNumber(trashFiles.length)}{' '}
-                        {plural(
-                          trashFiles.length,
-                          ['soubor', 'soubory', 'souborů'],
-                          ['file', 'files']
-                        )}
-                        )
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Mid-album / End-of-folder Google Photos Export Card (ONLY reviewed kept photos to the left) */}
-                  <div className="mt-4 rounded-xl border border-sky-500/35 bg-sky-500/[0.06] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-200">
-                        <CloudUpload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                        {t('Export do Google Fotek', 'Export to Google Photos')}
-                      </span>
-                      {reviewedKeptBytes > 0 && (
-                        <span className="font-mono text-[11px] text-sky-300/80 tabular-nums">
-                          {formatBytes(reviewedKeptBytes)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-zinc-400 leading-relaxed">
-                      {reviewedTotalShotCount === 0
-                        ? t(
-                            'Zatím nemáte projitou žádnou fotku. Exportuje pouze nesmazané snímky nalevo od poslední projité fotky.',
-                            'No photos reviewed yet. Exports only non-deleted shots to the left of your furthest reviewed photo.'
-                          )
-                        : reviewedTotalShotCount < allOrderedShots.length
-                          ? t(
-                              `Exportuje jen projité nesmazané fotky nalevo (${formatNumber(reviewedKeptShotCount)} z ${formatNumber(reviewedTotalShotCount)} projitých) — zbývajících ${formatNumber(allOrderedShots.length - reviewedTotalShotCount)} neprojitých napravo zůstane nedotčeno.`,
-                              `Exports only reviewed kept photos to the left (${formatNumber(reviewedKeptShotCount)} of ${formatNumber(reviewedTotalShotCount)} reviewed) — ${formatNumber(allOrderedShots.length - reviewedTotalShotCount)} unreviewed shots to the right stay untouched.`
-                            )
-                          : t(
-                              `Celá složka je projitá — připraveno všech ${formatNumber(reviewedKeptShotCount)} nesmazaných snímků.`,
-                              `Full folder reviewed — all ${formatNumber(reviewedKeptShotCount)} kept shots ready.`
+                            {t('Dokončit výběr', 'Finish selection')} (
+                            {formatNumber(pickedShotsList.length)}{' '}
+                            {plural(
+                              pickedShotsList.length,
+                              ['snímek', 'snímky', 'snímků'],
+                              ['shot', 'shots']
+                            )}{' '}
+                            / {formatNumber(pickedFiles.length)}{' '}
+                            {plural(
+                              pickedFiles.length,
+                              ['soubor', 'soubory', 'souborů'],
+                              ['file', 'files']
                             )}
-                    </p>
-                    <button
-                      type="button"
-                      disabled={reviewedKeptFiles.length === 0}
-                      onClick={() => {
-                        setIsDrawerOpen(false);
-                        onRequestFinishSelection(
-                          reviewedKeptFiles,
-                          reviewedKeptShotCount,
-                          thumbnailUrlLookup,
-                          {
-                            initialDestinationMode: 'google-photos',
-                            selectionKind: 'kept',
-                          }
-                        );
-                      }}
-                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500 text-zinc-950 text-xs font-semibold hover:bg-sky-400 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed tabular-nums"
+                            )
+                          </button>
+                        </div>
+                      )}
+                    </CollapsibleSettingsRow>
+
+                    {/* 6. Progress Reset */}
+                    <CollapsibleSettingsRow
+                      compact
+                      icon={
+                        <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                      }
+                      iconTone="zinc"
+                      title={t(
+                        'Reset postupu ve složce',
+                        'Reset folder progress'
+                      )}
+                      summary={
+                        totalMarkedCount > 0
+                          ? t(
+                              `${formatNumber(totalMarkedCount)} značek`,
+                              `${formatNumber(totalMarkedCount)} marks`
+                            )
+                          : t('Čisté', 'Clean')
+                      }
+                      isOpen={openDrawerSection === 'reset'}
+                      onToggle={() => toggleDrawerSection('reset')}
                     >
-                      <CloudUpload className="w-4 h-4 shrink-0" />
-                      <span>
+                      {resetScopeNotice && (
+                        <p className="text-xs font-medium text-emerald-400">
+                          {resetScopeNotice}
+                        </p>
+                      )}
+
+                      <p className="text-[11px] text-zinc-400 leading-relaxed">
                         {t(
-                          `Vybrat album & nahrát (${formatNumber(reviewedKeptShotCount)})`,
-                          `Choose album & upload (${formatNumber(reviewedKeptShotCount)})`
+                          'Resetuje pouze tvé značky v aplikaci — žádné fotky z lokálního úložiště ani Google Disku se nesmažou.',
+                          'Resets only your in-app marks — no photos are deleted from local storage or Google Drive.'
                         )}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="border-t border-zinc-800/80 pt-5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                      {t(
-                        `Vybrané do „${LIKED_SUBFOLDER_NAME}“`,
-                        `Picked for “${LIKED_SUBFOLDER_NAME}”`
-                      )}
-                    </h3>
-                    <span className="font-mono text-xs text-zinc-500 tabular-nums">
-                      {formatBytes(pickedBytes)}
-                    </span>
-                  </div>
-
-                  {pickedFiles.length === 0 ? (
-                    <p className="mt-3 text-xs text-zinc-500 leading-relaxed">
-                      {t(
-                        `Tažením doprava nebo tlačítkem „Vybrat ★“ označíte snímky do výběru (ostatní fotky v sérii jen zešednou, nesmažou se). Na konci je zkopírujete nebo přesunete do podsložky „${LIKED_SUBFOLDER_NAME}“.`,
-                        `Swipe right or tap “Pick ★” to select photos (other shots in a series only dim without being deleted). At the end, copy or move them to the “${LIKED_SUBFOLDER_NAME}” subfolder.`
-                      )}
-                    </p>
-                  ) : (
-                    <div className="mt-3 space-y-3">
-                      <ul className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
-                        {visiblePickedFiles.map((file) => {
-                          const thumb =
-                            thumbnailUrlLookup[file.id] ||
-                            getFastPreviewThumbnailUrl(file.thumbnailLink);
-                          return (
-                            <li
-                              key={file.id}
-                              className="flex items-center justify-between gap-2.5 rounded-lg bg-[#09090B] border border-zinc-800/80 p-2"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const matchedShot = allOrderedShots.find((s) =>
-                                    s.files.some((f) => f.id === file.id)
-                                  );
-                                  if (matchedShot) {
-                                    setActiveShotId(matchedShot.id);
-                                    setIsDrawerOpen(false);
-                                  }
-                                }}
-                                className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
-                              >
-                                <div className="h-9 w-11 shrink-0 overflow-hidden rounded bg-zinc-900 flex items-center justify-center">
-                                  {thumb ? (
-                                    <img
-                                      src={thumb}
-                                      alt={file.name}
-                                      referrerPolicy="no-referrer"
-                                      loading="lazy"
-                                      className="h-full w-full object-cover"
-                                    />
-                                  ) : (
-                                    <span className="font-mono text-[10px] text-zinc-500">
-                                      {file.fileExtension.toUpperCase()}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="min-w-0">
-                                  <p className="text-xs font-medium text-zinc-200 truncate">
-                                    {file.name}
-                                  </p>
-                                  <p className="font-mono text-[11px] text-zinc-500 truncate tabular-nums">
-                                    {file.fileExtension.toUpperCase()} ·{' '}
-                                    {formatBytes(file.sizeBytes)}
-                                  </p>
-                                </div>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const batchId = `${Date.now()}-unpick`;
-                                  setRatingsMap((prev) => {
-                                    const next = { ...prev };
-                                    const targets = pairSelectEnabled
-                                      ? activePhotos.filter(
-                                          (p) => p.stem === file.stem
-                                        )
-                                      : [file];
-                                    for (const p of targets) {
-                                      const updated = buildUpdatedEntry(
-                                        prev[p.id],
-                                        p,
-                                        { selectState: 'unrated' },
-                                        batchId
-                                      );
-                                      if (updated) next[p.id] = updated;
-                                      else delete next[p.id];
-                                    }
-                                    return next;
-                                  });
-                                }}
-                                className="shrink-0 px-2 py-1 text-[11px] font-medium text-zinc-400 hover:text-amber-300 cursor-pointer"
-                                title={t(
-                                  'Odebrat z výběru',
-                                  'Remove from picks'
-                                )}
-                              >
-                                {t('Odebrat', 'Remove')}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-
-                      {hiddenPickedCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setPickedVisibleLimit((l) => l + 50)}
-                          className="w-full py-1.5 text-xs text-amber-400 hover:text-amber-300 cursor-pointer tabular-nums"
-                        >
-                          {t(
-                            `Zobrazit dalších ${Math.min(50, hiddenPickedCount)} (zbývá ${formatNumber(hiddenPickedCount)})`,
-                            `Show ${Math.min(50, hiddenPickedCount)} more (${formatNumber(hiddenPickedCount)} left)`
-                          )}
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsDrawerOpen(false);
-                          onRequestFinishSelection(
-                            pickedFiles,
-                            pickedShotsList.length,
-                            thumbnailUrlLookup
-                          );
-                        }}
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 text-zinc-950 text-sm font-semibold hover:bg-amber-400 transition-colors cursor-pointer tabular-nums"
-                      >
-                        {t('Dokončit výběr', 'Finish selection')} (
-                        {formatNumber(pickedShotsList.length)}{' '}
-                        {plural(
-                          pickedShotsList.length,
-                          ['snímek', 'snímky', 'snímků'],
-                          ['shot', 'shots']
-                        )}{' '}
-                        / {formatNumber(pickedFiles.length)}{' '}
-                        {plural(
-                          pickedFiles.length,
-                          ['soubor', 'soubory', 'souborů'],
-                          ['file', 'files']
-                        )}
-                        )
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 5. Redesigned Progress Reset at the VERY BOTTOM of the drawer */}
-              {(() => {
-                const selectTotalCount = pickedShotsList.length + dimmedCount;
-                const deleteTotalCount = trashShotsList.length + sparedCount;
-                const totalMarkedCount =
-                  selectTotalCount + deleteTotalCount + manualSeries.length;
-
-                const renderResetRow = (
-                  scope: PartialResetScope,
-                  title: string,
-                  hint: string,
-                  count: number,
-                  accent: 'neutral' | 'amber' | 'rose' = 'neutral'
-                ) => {
-                  const isEmpty = count === 0;
-                  return (
-                    <button
-                      key={scope}
-                      type="button"
-                      disabled={isEmpty}
-                      onClick={() => handlePartialResetScope(scope)}
-                      className={`w-full px-3 py-2.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-2.5 ${
-                        isEmpty
-                          ? 'border-zinc-800/60 bg-[#09090B]/40 text-zinc-500 opacity-50 cursor-not-allowed'
-                          : accent === 'rose'
-                            ? 'border-rose-500/30 bg-rose-500/[0.07] text-zinc-100 hover:border-rose-500/60 hover:bg-rose-500/15 cursor-pointer'
-                            : accent === 'amber'
-                              ? 'border-amber-500/30 bg-amber-500/[0.06] text-zinc-100 hover:border-amber-500/60 hover:bg-amber-500/15 cursor-pointer'
-                              : 'border-zinc-800 bg-[#09090B] text-zinc-200 hover:border-zinc-600 cursor-pointer'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold truncate">
-                            {title}
-                          </span>
-                          <span
-                            className={`font-mono text-[10px] px-1.5 py-0.5 rounded-md tabular-nums shrink-0 ${
-                              isEmpty
-                                ? 'bg-zinc-900 text-zinc-500'
-                                : accent === 'rose'
-                                  ? 'bg-rose-500/20 text-rose-200'
-                                  : accent === 'amber'
-                                    ? 'bg-amber-500/20 text-amber-200'
-                                    : 'bg-zinc-800 text-zinc-300'
-                            }`}
-                          >
-                            {formatNumber(count)}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">
-                          {hint}
-                        </p>
-                      </div>
-                      <RotateCcw
-                        className="w-3.5 h-3.5 mt-0.5 shrink-0 text-zinc-400"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  );
-                };
-
-                const selectGroup = (
-                  <div className="space-y-1.5">
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-300/80 px-0.5">
-                      {isDeleteMode
-                        ? t('Druhý režim: Výběr ★', 'Other mode: Select ★')
-                        : t('Aktuální režim: Výběr ★', 'Current mode: Select ★')}
-                    </p>
-                    {renderResetRow(
-                      'skipped',
-                      t('Vrátit přeskočené', 'Restore skipped'),
-                      t(
-                        'Zešedlé fotky budou znovu nehodnocené. Hvězdičky ★ zůstanou.',
-                        'Dimmed photos become unrated again. ★ picks stay.'
-                      ),
-                      dimmedCount,
-                      'neutral'
-                    )}
-                    {renderResetRow(
-                      'selected',
-                      t('Zrušit hvězdičky ★', 'Clear ★ picks'),
-                      t(
-                        'Odznačí vybrané fotky. Přeskočené zůstanou.',
-                        'Clears picked ★ stars. Skipped shots stay.'
-                      ),
-                      pickedShotsList.length,
-                      'amber'
-                    )}
-                    {renderResetRow(
-                      'all-select',
-                      t('Vyčistit celý Výběr', 'Reset all Select'),
-                      t(
-                        'Smaže hvězdičky ★ i přeskočené. Mazání a série zůstanou.',
-                        'Clears both ★ picks and skipped. Delete & series stay.'
-                      ),
-                      selectTotalCount,
-                      'amber'
-                    )}
-                  </div>
-                );
-
-                const deleteGroup = (
-                  <div className="space-y-1.5">
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-300/80 px-0.5">
-                      {isDeleteMode
-                        ? t('Aktuální režim: Mazání', 'Current mode: Delete')
-                        : t('Druhý režim: Mazání', 'Other mode: Delete')}
-                    </p>
-                    {renderResetRow(
-                      'trashed',
-                      t('Vyprázdnit frontu ke smazání', 'Clear delete queue'),
-                      t(
-                        'Zruší jen značky „Ke smazání“. Ponechané („Nemazat“) zůstanou.',
-                        'Removes delete marks only. Kept shots stay.'
-                      ),
-                      trashShotsList.length,
-                      'rose'
-                    )}
-                    {renderResetRow(
-                      'all-delete',
-                      t('Vyčistit celé Mazání', 'Reset all Delete'),
-                      t(
-                        'Vrátí „Ke smazání“ i „Nemazat“ zpět na nehodnoceno. Výběr zůstane.',
-                        'Clears Delete & Keep marks. Select progress stays.'
-                      ),
-                      deleteTotalCount,
-                      'rose'
-                    )}
-                  </div>
-                );
-
-                return (
-                  <div className="border-t border-zinc-800/80 pt-5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsResetSectionOpen((v) => !v);
-                        setConfirmResetAllArmed(false);
-                      }}
-                      aria-expanded={isResetSectionOpen}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-zinc-800 bg-[#09090B] hover:border-zinc-700 transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2 text-xs font-semibold text-zinc-300">
-                        <RotateCcw className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        <span>
-                          {t(
-                            'Reset postupu ve složce',
-                            'Reset folder progress'
-                          )}
-                        </span>
-                      </span>
-                      <span className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
-                          {totalMarkedCount > 0
-                            ? t(
-                                `${formatNumber(totalMarkedCount)} značek`,
-                                `${formatNumber(totalMarkedCount)} marks`
-                              )
-                            : t('Čisté', 'Clean')}
-                        </span>
-                        {isResetSectionOpen ? (
-                          <ChevronUp className="w-4 h-4 text-zinc-400" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4 text-zinc-400" />
-                        )}
-                      </span>
-                    </button>
-
-                    {resetScopeNotice && (
-                      <p className="mt-2 px-1 text-xs font-medium text-emerald-400">
-                        {resetScopeNotice}
                       </p>
-                    )}
 
-                    {isResetSectionOpen && (
-                      <div className="mt-3 space-y-4 rounded-xl border border-zinc-800/80 bg-[#09090B]/60 p-3.5">
-                        <p className="text-[11px] text-zinc-400 leading-relaxed">
-                          {t(
-                            'Resetuje pouze tvé značky v aplikaci — žádné fotky z lokálního úložiště ani Google Disku se nesmažou.',
-                            'Resets only your in-app marks — no photos are deleted from local storage or Google Drive.'
-                          )}
+                      {isDeleteMode ? (
+                        <>
+                          {deleteGroup}
+                          {selectGroup}
+                        </>
+                      ) : (
+                        <>
+                          {selectGroup}
+                          {deleteGroup}
+                        </>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 px-0.5">
+                          {t('Série', 'Series')}
                         </p>
-
-                        {/* Show current mode first so it's immediately relevant */}
-                        {isDeleteMode ? (
-                          <>
-                            {deleteGroup}
-                            {selectGroup}
-                          </>
-                        ) : (
-                          <>
-                            {selectGroup}
-                            {deleteGroup}
-                          </>
+                        {renderResetRow(
+                          'manual-series',
+                          t('Zrušit ruční série', 'Clear manual series'),
+                          t(
+                            'Rozpustí ručně spojené série. Označení fotek zůstane.',
+                            'Ungroups manually created series. Photo ratings stay.'
+                          ),
+                          manualSeries.length,
+                          'neutral'
                         )}
-
-                        {/* Manual Series */}
-                        <div className="space-y-1.5">
-                          <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 px-0.5">
-                            {t('Série', 'Series')}
-                          </p>
-                          {renderResetRow(
-                            'manual-series',
-                            t('Zrušit ruční série', 'Clear manual series'),
-                            t(
-                              'Rozpustí ručně spojené série. Označení fotek zůstane.',
-                              'Ungroups manually created series. Photo ratings stay.'
-                            ),
-                            manualSeries.length,
-                            'neutral'
-                          )}
-                        </div>
-
-                        {/* Full Folder Reset with 2-step confirmation */}
-                        <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-                          <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-400/90 px-0.5">
-                            {t('Kompletní reset', 'Full reset')}
-                          </p>
-                          {!confirmResetAllArmed ? (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmResetAllArmed(true)}
-                              className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/65 text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                            >
-                              <span>
-                                {t(
-                                  'Vynulovat úplně vše v této složce',
-                                  'Reset everything in this folder'
-                                )}
-                              </span>
-                              <RotateCcw className="w-3.5 h-3.5 shrink-0 text-rose-300" />
-                            </button>
-                          ) : (
-                            <div className="rounded-xl border border-rose-500/60 bg-rose-500/15 p-3 space-y-2.5">
-                              <p className="text-[11px] text-rose-100 leading-relaxed">
-                                {t(
-                                  'Opravdu vynulovat Výběr, Mazání, ruční série i pozici ve složce? (Soubory fotek zůstanou nedotčené.)',
-                                  'Reset Select, Delete, manual series, and folder position? (Photo files stay untouched.)'
-                                )}
-                              </p>
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmResetAllArmed(false)}
-                                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer"
-                                >
-                                  {t('Zrušit', 'Cancel')}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handlePartialResetScope('everything')
-                                  }
-                                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
-                                >
-                                  {t('Ano, vynulovat', 'Yes, reset all')}
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
                       </div>
-                    )}
-                  </div>
-                );
-              })()}
+
+                      <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-400/90 px-0.5">
+                          {t('Kompletní reset', 'Full reset')}
+                        </p>
+                        {!confirmResetAllArmed ? (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmResetAllArmed(true)}
+                            className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 hover:border-rose-500/65 text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <span>
+                              {t(
+                                'Vynulovat úplně vše v této složce',
+                                'Reset everything in this folder'
+                              )}
+                            </span>
+                            <RotateCcw className="w-3.5 h-3.5 shrink-0 text-rose-300" />
+                          </button>
+                        ) : (
+                          <div className="rounded-xl border border-rose-500/60 bg-rose-500/15 p-3 space-y-2.5">
+                            <p className="text-[11px] text-rose-100 leading-relaxed">
+                              {t(
+                                'Opravdu vynulovat Výběr, Mazání, ruční série i pozici ve složce? (Soubory fotek zůstanou nedotčené.)',
+                                'Reset Select, Delete, manual series, and folder position? (Photo files stay untouched.)'
+                              )}
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmResetAllArmed(false)}
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer"
+                              >
+                                {t('Zrušit', 'Cancel')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handlePartialResetScope('everything')
+                                }
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                              >
+                                {t('Ano, vynulovat', 'Yes, reset all')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </CollapsibleSettingsRow>
+                  </SettingsGroup>
+                </div>
+              </aside>
             </div>
-          </aside>
-        </div>
-      )}
+          );
+        })()}
 
       <SeriesCalibrationModal
         isOpen={isCalibrationOpen}
@@ -9961,7 +10388,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         const isRawOnlyChooser = !jpgFile && Boolean(rawFile);
         return (
           <div
-            className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+            className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm px-3 sm:px-4 modal-safe"
             onClick={() => setShareChooserShot(null)}
           >
             <div
@@ -10089,7 +10516,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           typeof navigator.share === 'function';
         return (
           <div
-            className="fixed inset-0 z-[112] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+            className="fixed inset-0 z-[112] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm px-3 sm:px-4 modal-safe"
             onClick={() => {
               if (!isTriggeringPendingShare) setPendingWebShare(null);
             }}
@@ -10311,7 +10738,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           onClick={() => setIsDeleteFinishMenuOpen(false)}
         >
           <div
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-zinc-800 bg-[#141417] shadow-2xl overflow-hidden pb-[max(env(safe-area-inset-bottom,0px),12px)] sm:pb-0"
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-zinc-800 bg-[#141417] shadow-2xl overflow-hidden pb-[calc(var(--selectra-safe-bottom)+0.75rem)] sm:pb-0"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="sm:hidden flex justify-center pt-2.5 pb-1">
