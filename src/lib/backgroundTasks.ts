@@ -142,15 +142,28 @@ function mapFileToNativeJobItem(
   sourceKind: 'local' | 'drive',
   folderId?: string
 ): NativeBackgroundJobItemSpec {
-  return {
+  const exifHints = buildExifHintsFromPhoto(file);
+  const item: NativeBackgroundJobItemSpec = {
     id: file.id,
     name: file.name,
-    uri: sourceKind === 'local' ? file.nativeUri || null : null,
-    driveFileId: sourceKind === 'drive' ? file.id : null,
-    sourceParentId: sourceKind === 'drive' ? file.parents?.[0] || folderId || null : null,
-    mimeType: file.mimeType || null,
-    exifHints: buildExifHintsFromPhoto(file),
   };
+  if (sourceKind === 'local' && file.nativeUri) {
+    item.uri = file.nativeUri;
+  }
+  if (sourceKind === 'drive' && file.id) {
+    item.driveFileId = file.id;
+    const parentId = file.parents?.[0] || folderId;
+    if (parentId) {
+      item.sourceParentId = parentId;
+    }
+  }
+  if (file.mimeType) {
+    item.mimeType = file.mimeType;
+  }
+  if (exifHints) {
+    item.exifHints = exifHints;
+  }
+  return item;
 }
 
 export function buildNativeDeleteJobSpec(params: {
@@ -195,8 +208,8 @@ export function buildNativeDeleteJobSpec(params: {
         : isEn
           ? 'Google Drive Trash'
           : 'Koš Google Disku',
-    accountEmail: accountEmail || null,
-    driveAccessToken: sourceKind === 'drive' ? accessToken || null : null,
+    ...(accountEmail ? { accountEmail } : {}),
+    ...(sourceKind === 'drive' && accessToken ? { driveAccessToken: accessToken } : {}),
     items: files.map((f) => mapFileToNativeJobItem(f, sourceKind, folder?.id)),
   };
 }
@@ -262,8 +275,10 @@ export function buildNativeTransferJobSpec(params: {
       transfer.destinationMode === 'subfolder' || transfer.useSubfolderInExternal,
     driveBaseParentId,
     driveSubfolderName: transfer.cleanFolderName,
-    accountEmail: accountEmail || null,
-    driveAccessToken: sourceKind === 'drive' ? transfer.accessToken || null : null,
+    ...(accountEmail ? { accountEmail } : {}),
+    ...(sourceKind === 'drive' && transfer.accessToken
+      ? { driveAccessToken: transfer.accessToken }
+      : {}),
     skippedCount: transfer.skippedExistingCount || 0,
     items: transfer.files.map((f) =>
       mapFileToNativeJobItem(f, sourceKind, transfer.folder?.id)
@@ -295,12 +310,16 @@ export function buildNativeGooglePhotosJobSpec(params: {
     targetDisplayLabel: photos.targetDisplayLabel,
     photosTargetMode: photos.targetMode,
     newAlbumTitle: photos.newAlbumTitle,
-    existingAlbumId: photos.existingAlbumId,
+    existingAlbumId: photos.existingAlbumId || '',
     existingAlbumTitle: photos.existingAlbumTitle || '',
     convertRawToJpg: photos.convertRawToJpg,
-    accountEmail: accountEmail || null,
-    driveAccessToken: sourceKind === 'drive' ? photos.driveAccessToken || null : null,
-    photosAccessToken: photos.photosAccessToken,
+    ...(accountEmail ? { accountEmail } : {}),
+    ...(sourceKind === 'drive' && photos.driveAccessToken
+      ? { driveAccessToken: photos.driveAccessToken }
+      : {}),
+    ...(photos.photosAccessToken
+      ? { photosAccessToken: photos.photosAccessToken }
+      : {}),
     skippedCount: photos.skippedExistingCount || 0,
     items: photos.files.map((f) =>
       mapFileToNativeJobItem(f, sourceKind, photos.folder?.id)

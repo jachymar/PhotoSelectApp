@@ -114,12 +114,67 @@ public class SelectraBackgroundService extends Service {
         stateListener = listener;
     }
 
-    public static void cacheRuntimeTokens(@Nullable String driveToken, @Nullable String photosToken) {
-        if (driveToken != null && !driveToken.trim().isEmpty()) {
-            RUNTIME_TOKENS.put("drive", driveToken.trim());
+    private static String optCleanString(@Nullable JSONObject obj, String key, String fallback) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) {
+            return fallback;
         }
-        if (photosToken != null && !photosToken.trim().isEmpty()) {
-            RUNTIME_TOKENS.put("photos", photosToken.trim());
+        String v = obj.optString(key, fallback);
+        if (v == null) return fallback;
+        String trimmed = v.trim();
+        if (trimmed.isEmpty() || "null".equalsIgnoreCase(trimmed) || "undefined".equalsIgnoreCase(trimmed)) {
+            return fallback;
+        }
+        return v;
+    }
+
+    private static boolean isValidLocalUri(@Nullable String uriStr) {
+        if (uriStr == null) return false;
+        String trimmed = uriStr.trim();
+        if (trimmed.isEmpty() || "null".equalsIgnoreCase(trimmed)) return false;
+        return trimmed.startsWith("file://")
+            || trimmed.startsWith("/")
+            || trimmed.startsWith("content://");
+    }
+
+    private static boolean isRedirectStatus(int status) {
+        return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    private static boolean isAuthRedirectLocation(@Nullable String location) {
+        if (location == null || location.trim().isEmpty()) return true;
+        String lower = location.toLowerCase(Locale.ROOT);
+        return lower.contains("accounts.google.")
+            || lower.contains("servicelogin")
+            || lower.contains("/signin")
+            || lower.contains("oauth2/auth");
+    }
+
+    private static boolean isTrustedGoogleHost(@Nullable String urlStr) {
+        if (urlStr == null) return false;
+        try {
+            URL u = new URL(urlStr);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
+            return host.endsWith(".googleapis.com")
+                || host.endsWith(".google.com")
+                || host.endsWith(".googleusercontent.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void cacheRuntimeTokens(@Nullable String driveToken, @Nullable String photosToken) {
+        if (driveToken != null) {
+            String t = driveToken.trim();
+            if (!t.isEmpty() && !"null".equalsIgnoreCase(t) && !"undefined".equalsIgnoreCase(t)) {
+                RUNTIME_TOKENS.put("drive", t);
+            }
+        }
+        if (photosToken != null) {
+            String t = photosToken.trim();
+            if (!t.isEmpty() && !"null".equalsIgnoreCase(t) && !"undefined".equalsIgnoreCase(t)) {
+                RUNTIME_TOKENS.put("photos", t);
+            }
         }
     }
 
@@ -141,15 +196,15 @@ public class SelectraBackgroundService extends Service {
 
     public static JSONObject enqueueJob(Context context, JSONObject jobSpec) throws Exception {
         Context appCtx = context.getApplicationContext();
-        String jobId = jobSpec.optString("id", "");
+        String jobId = optCleanString(jobSpec, "id", "");
         if (jobId.isEmpty()) {
             jobId = "bg-" + System.currentTimeMillis() + "-" + Integer.toHexString((int) (Math.random() * 0xFFFF));
             jobSpec.put("id", jobId);
         }
 
         // Cache transient tokens in memory only, never persist them to disk
-        String driveToken = jobSpec.optString("driveAccessToken", "");
-        String photosToken = jobSpec.optString("photosAccessToken", "");
+        String driveToken = optCleanString(jobSpec, "driveAccessToken", "");
+        String photosToken = optCleanString(jobSpec, "photosAccessToken", "");
         cacheRuntimeTokens(driveToken, photosToken);
         jobSpec.remove("driveAccessToken");
         jobSpec.remove("photosAccessToken");
@@ -159,7 +214,7 @@ public class SelectraBackgroundService extends Service {
         if (items != null) {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
-                if (item != null && item.optString("status", "").isEmpty()) {
+                if (item != null && optCleanString(item, "status", "").isEmpty()) {
                     item.put("status", "pending");
                 }
             }
@@ -577,10 +632,10 @@ public class SelectraBackgroundService extends Service {
             String itemSt = item.optString("status", "pending");
             if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
 
-            String uriStr = item.optString("uri", "");
-            String photoId = item.optString("id", "");
+            String uriStr = optCleanString(item, "uri", "");
+            String photoId = optCleanString(item, "id", "");
             try {
-                if (uriStr.isEmpty()) {
+                if (!isValidLocalUri(uriStr)) {
                     throw new Exception(isEn ? "Missing local file URI." : "Chybí Android URI souboru.");
                 }
                 if (SelectraNativePlugin.isFileSchemeUriStatic(uriStr)) {
@@ -658,8 +713,9 @@ public class SelectraBackgroundService extends Service {
         String firstUri = "";
         for (int i = 0; i < items.length(); i++) {
             JSONObject it = items.optJSONObject(i);
-            if (it != null && !it.optString("uri", "").isEmpty()) {
-                firstUri = it.optString("uri", "");
+            String candidate = optCleanString(it, "uri", "");
+            if (isValidLocalUri(candidate)) {
+                firstUri = candidate;
                 break;
             }
         }
@@ -716,8 +772,8 @@ public class SelectraBackgroundService extends Service {
                 String itemSt = item.optString("status", "pending");
                 if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
 
-                String uriStr = item.optString("uri", "");
-                String photoId = item.optString("id", "");
+                String uriStr = optCleanString(item, "uri", "");
+                String photoId = optCleanString(item, "id", "");
                 try {
                     File srcFile = SelectraNativePlugin.resolveFileFromUriStatic(uriStr);
                     if (srcFile == null || !srcFile.exists() || !srcFile.isFile()) {
@@ -853,8 +909,8 @@ public class SelectraBackgroundService extends Service {
             String itemSt = item.optString("status", "pending");
             if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
 
-            String uriStr = item.optString("uri", "");
-            String photoId = item.optString("id", "");
+            String uriStr = optCleanString(item, "uri", "");
+            String photoId = optCleanString(item, "id", "");
             try {
                 Uri srcUri = Uri.parse(uriStr);
                 String[] meta = SelectraNativePlugin.queryNameAndMimeStatic(resolver, srcUri);
@@ -945,8 +1001,8 @@ public class SelectraBackgroundService extends Service {
     }
 
     private void runDriveDeleteJob(JSONObject job, boolean permanent, boolean isEn) {
-        final String jobId = job.optString("id", "");
-        final String accountEmail = job.optString("accountEmail", "");
+        final String jobId = optCleanString(job, "id", "");
+        final String accountEmail = optCleanString(job, "accountEmail", "");
         JSONArray items = job.optJSONArray("items");
         if (items == null) items = new JSONArray();
 
@@ -965,11 +1021,11 @@ public class SelectraBackgroundService extends Service {
             }
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
-            String itemSt = item.optString("status", "pending");
+            String itemSt = optCleanString(item, "status", "pending");
             if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
 
-            String fileId = item.optString("driveFileId", item.optString("id", ""));
-            String photoId = item.optString("id", "");
+            String photoId = optCleanString(item, "id", "");
+            String fileId = optCleanString(item, "driveFileId", photoId);
 
             try {
                 final String currentFileId = fileId;
@@ -1030,9 +1086,9 @@ public class SelectraBackgroundService extends Service {
     }
 
     private void runDriveTransferJob(JSONObject job, boolean move, boolean isEn) {
-        final String jobId = job.optString("id", "");
-        final String accountEmail = job.optString("accountEmail", "");
-        final String sourceFolderId = job.optString("folderId", "");
+        final String jobId = optCleanString(job, "id", "");
+        final String accountEmail = optCleanString(job, "accountEmail", "");
+        final String sourceFolderId = optCleanString(job, "folderId", "");
         JSONArray items = job.optJSONArray("items");
         if (items == null) items = new JSONArray();
 
@@ -1043,10 +1099,10 @@ public class SelectraBackgroundService extends Service {
             return;
         }
 
-        String targetDriveFolderId = job.optString("driveTargetFolderId", "");
+        String targetDriveFolderId = optCleanString(job, "driveTargetFolderId", "");
         if (targetDriveFolderId.isEmpty()) {
-            final String parentId = job.optString("driveBaseParentId", sourceFolderId);
-            final String subName = job.optString("driveSubfolderName", job.optString("subfolderName", "Liked"));
+            final String parentId = optCleanString(job, "driveBaseParentId", sourceFolderId);
+            final String subName = optCleanString(job, "driveSubfolderName", optCleanString(job, "subfolderName", "Liked"));
             final boolean useSub = job.optBoolean("driveUseSubfolder", true);
             if (!useSub && !parentId.isEmpty()) {
                 targetDriveFolderId = parentId;
@@ -1088,13 +1144,13 @@ public class SelectraBackgroundService extends Service {
             }
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
-            String itemSt = item.optString("status", "pending");
+            String itemSt = optCleanString(item, "status", "pending");
             if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
 
-            final String fileId = item.optString("driveFileId", item.optString("id", ""));
-            final String photoId = item.optString("id", "");
-            final String fileName = item.optString("name", "photo.jpg");
-            final String srcParent = item.optString("sourceParentId", sourceFolderId);
+            final String photoId = optCleanString(item, "id", "");
+            final String fileId = optCleanString(item, "driveFileId", photoId);
+            final String fileName = optCleanString(item, "name", "photo.jpg");
+            final String srcParent = optCleanString(item, "sourceParentId", sourceFolderId);
 
             try {
                 String updatedToken = executeWithNetworkAndRetry(job, isEn, DRIVE_OAUTH_SCOPE, "drive", accountEmail, token, (tok) -> {
@@ -1159,11 +1215,11 @@ public class SelectraBackgroundService extends Service {
     }
 
     private void runGooglePhotosJob(JSONObject job, boolean isEn) {
-        final String jobId = job.optString("id", "");
-        final String accountEmail = job.optString("accountEmail", "");
-        final String targetMode = job.optString("photosTargetMode", "new-album");
-        final String newAlbumTitle = job.optString("newAlbumTitle", "Selectra");
-        final String existingAlbumId = job.optString("existingAlbumId", "");
+        final String jobId = optCleanString(job, "id", "");
+        final String accountEmail = optCleanString(job, "accountEmail", "");
+        final String targetMode = optCleanString(job, "photosTargetMode", "new-album");
+        final String newAlbumTitle = optCleanString(job, "newAlbumTitle", "Selectra");
+        final String existingAlbumId = optCleanString(job, "existingAlbumId", "");
         final boolean convertRawToJpg = job.optBoolean("convertRawToJpg", true);
         JSONArray items = job.optJSONArray("items");
         if (items == null) items = new JSONArray();
@@ -1176,7 +1232,7 @@ public class SelectraBackgroundService extends Service {
         }
 
         // Resolve or create album once (persisted on job as resolvedAlbumId so retries don't duplicate albums)
-        String targetAlbumId = job.optString("resolvedAlbumId", "");
+        String targetAlbumId = optCleanString(job, "resolvedAlbumId", "");
         if (targetAlbumId.isEmpty()) {
             if ("existing-album".equals(targetMode)) {
                 targetAlbumId = existingAlbumId;
@@ -1198,7 +1254,7 @@ public class SelectraBackgroundService extends Service {
                         );
                         if (!res.ok) throw new HttpStatusException(res.status, res.body);
                         JSONObject parsed = new JSONObject(res.body);
-                        createdId[0] = parsed.optString("id", "");
+                        createdId[0] = optCleanString(parsed, "id", "");
                         return null;
                     });
                     if (updatedToken != null) photosToken = updatedToken;
@@ -1219,6 +1275,10 @@ public class SelectraBackgroundService extends Service {
         }
 
         String driveToken = RUNTIME_TOKENS.get("drive");
+        if (driveToken != null && ("null".equalsIgnoreCase(driveToken.trim()) || driveToken.trim().isEmpty())) {
+            RUNTIME_TOKENS.remove("drive");
+            driveToken = null;
+        }
         List<PendingPhotoCommit> pendingCommits = new ArrayList<>();
         boolean fatalApiDisabled = false;
         String fatalApiMsg = null;
@@ -1230,7 +1290,7 @@ public class SelectraBackgroundService extends Service {
             }
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
-            String itemSt = item.optString("status", "pending");
+            String itemSt = optCleanString(item, "status", "pending");
             if ("done".equals(itemSt) || "skipped".equals(itemSt)) continue;
 
             if (fatalApiDisabled) {
@@ -1242,13 +1302,14 @@ public class SelectraBackgroundService extends Service {
                 continue;
             }
 
-            final String uriStr = item.optString("uri", "");
-            final String driveFileId = item.optString("driveFileId", "");
-            final String fileName = item.optString("name", "photo.jpg");
-            final String explicitMime = item.optString("mimeType", "");
+            final String uriStr = optCleanString(item, "uri", "");
+            final boolean hasLocalUri = isValidLocalUri(uriStr);
+            final String driveFileId = optCleanString(item, "driveFileId", "");
+            final String fileName = optCleanString(item, "name", "photo.jpg");
+            final String explicitMime = optCleanString(item, "mimeType", "");
             final JSONObject exifHints = item.optJSONObject("exifHints");
 
-            if (uriStr.isEmpty() && !driveFileId.isEmpty() && (driveToken == null || driveToken.isEmpty())) {
+            if (!hasLocalUri && !driveFileId.isEmpty() && (driveToken == null || driveToken.isEmpty())) {
                 driveToken = ensureFreshToken(DRIVE_OAUTH_SCOPE, "drive", accountEmail, null);
             }
 
@@ -1261,7 +1322,7 @@ public class SelectraBackgroundService extends Service {
                 String finalName = fileName.trim().isEmpty() ? "photo.jpg" : fileName.trim();
                 String finalMime;
 
-                if (!shouldConvertRaw && !uriStr.isEmpty() && SelectraNativePlugin.isFileSchemeUriStatic(uriStr)) {
+                if (!shouldConvertRaw && hasLocalUri && SelectraNativePlugin.isFileSchemeUriStatic(uriStr)) {
                     File directSrc = SelectraNativePlugin.resolveFileFromUriStatic(uriStr);
                     if (directSrc == null || !directSrc.exists() || !directSrc.isFile()) {
                         throw new NonRetryableException(isEn ? "Source file was not found in storage." : "Zdrojový soubor nebyl nalezen v úložišti.");
@@ -1269,7 +1330,7 @@ public class SelectraBackgroundService extends Service {
                     uploadFile = directSrc;
                     finalMime = SelectraNativePlugin.guessShareMimeTypeStatic(finalName, explicitMime);
                 } else {
-                    if (!uriStr.isEmpty()) {
+                    if (hasLocalUri) {
                         preparedFile = copyUriToTempFile(uriStr, finalName);
                     } else if (!driveFileId.isEmpty()) {
                         final File[] dlHolder = new File[1];
@@ -1449,40 +1510,61 @@ public class SelectraBackgroundService extends Service {
     }
 
     private String uploadBytesToGooglePhotos(String token, File fileToUpload, String mimeType) throws Exception {
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL("https://photoslibrary.googleapis.com/v1/uploads");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(25000);
-            conn.setReadTimeout(120000);
-            conn.setRequestProperty("Authorization", "Bearer " + token.trim());
-            conn.setRequestProperty("Content-type", "application/octet-stream");
-            conn.setRequestProperty("X-Goog-Upload-Content-Type", mimeType);
-            conn.setRequestProperty("X-Goog-Upload-Protocol", "raw");
-            conn.setFixedLengthStreamingMode(fileToUpload.length());
+        String safeMime = (mimeType == null || mimeType.trim().isEmpty() || "null".equalsIgnoreCase(mimeType.trim()))
+            ? "image/jpeg"
+            : mimeType.trim();
+        String currentUrl = "https://photoslibrary.googleapis.com/v1/uploads";
 
-            try (FileInputStream in = new FileInputStream(fileToUpload);
-                 OutputStream out = conn.getOutputStream()) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
+        for (int redirectHop = 0; redirectHop < 3; redirectHop++) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(25000);
+                conn.setReadTimeout(120000);
+                conn.setRequestProperty("Authorization", "Bearer " + token.trim());
+                conn.setRequestProperty("Content-type", "application/octet-stream");
+                conn.setRequestProperty("X-Goog-Upload-Content-Type", safeMime);
+                conn.setRequestProperty("X-Goog-Upload-Protocol", "raw");
+                conn.setFixedLengthStreamingMode(fileToUpload.length());
+
+                try (FileInputStream in = new FileInputStream(fileToUpload);
+                     OutputStream out = conn.getOutputStream()) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
                 }
-                out.flush();
-            }
 
-            int status = conn.getResponseCode();
-            InputStream stream = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
-            String body = readStreamAsUtf8(stream).trim();
-            if (status < 200 || status >= 300 || body.isEmpty()) {
-                throw new HttpStatusException(status, body);
+                int status = conn.getResponseCode();
+                if (isRedirectStatus(status)) {
+                    String loc = conn.getHeaderField("Location");
+                    if (isAuthRedirectLocation(loc)) {
+                        throw new HttpStatusException(401, "Google Photos auth redirect (HTTP " + status + ")");
+                    }
+                    if (isTrustedGoogleHost(loc)) {
+                        currentUrl = loc;
+                        continue;
+                    }
+                    throw new HttpStatusException(status, loc != null ? ("Redirect -> " + loc) : "Empty redirect");
+                }
+
+                InputStream stream = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
+                String body = readStreamAsUtf8(stream).trim();
+                if (status < 200 || status >= 300 || body.isEmpty()) {
+                    throw new HttpStatusException(status, body);
+                }
+                return body;
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-            return body;
-        } finally {
-            if (conn != null) conn.disconnect();
         }
+        throw new HttpStatusException(302, "Too many redirects during Google Photos upload");
     }
 
     private String findOrCreateDriveSubfolder(String token, String parentId, String subfolderName) throws Exception {
@@ -1564,35 +1646,55 @@ public class SelectraBackgroundService extends Service {
         String safeName = fileName.replaceAll("[^A-Za-z0-9._-]", "_");
         File outFile = new File(cacheDir, System.currentTimeMillis() + "_" + safeName);
 
-        HttpURLConnection conn = null;
+        String currentUrl = "https://www.googleapis.com/drive/v3/files/"
+            + URLEncoder.encode(driveFileId.trim(), "UTF-8")
+            + "?alt=media&supportsAllDrives=true";
+
         try {
-            String urlStr = "https://www.googleapis.com/drive/v3/files/"
-                + URLEncoder.encode(driveFileId.trim(), "UTF-8")
-                + "?alt=media&supportsAllDrives=true";
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setConnectTimeout(25000);
-            conn.setReadTimeout(120000);
-            conn.setRequestProperty("Authorization", "Bearer " + driveToken.trim());
-            int status = conn.getResponseCode();
-            if (status < 200 || status >= 300) {
-                String body = readStreamAsUtf8(conn.getErrorStream());
-                throw new HttpStatusException(status, body);
-            }
-            try (InputStream in = conn.getInputStream();
-                 FileOutputStream out = new FileOutputStream(outFile)) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
+            for (int redirectHop = 0; redirectHop < 4; redirectHop++) {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(25000);
+                    conn.setReadTimeout(120000);
+                    if (isTrustedGoogleHost(currentUrl) && driveToken != null && !driveToken.trim().isEmpty()) {
+                        conn.setRequestProperty("Authorization", "Bearer " + driveToken.trim());
+                    }
+                    int status = conn.getResponseCode();
+                    if (isRedirectStatus(status)) {
+                        String loc = conn.getHeaderField("Location");
+                        if (isAuthRedirectLocation(loc)) {
+                            throw new HttpStatusException(401, "Google Drive auth redirect (HTTP " + status + ")");
+                        }
+                        if (loc != null && loc.startsWith("https://")) {
+                            currentUrl = loc;
+                            continue;
+                        }
+                        throw new HttpStatusException(status, loc != null ? ("Redirect -> " + loc) : "Empty redirect");
+                    }
+                    if (status < 200 || status >= 300) {
+                        String body = readStreamAsUtf8(conn.getErrorStream());
+                        throw new HttpStatusException(status, body);
+                    }
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream out = new FileOutputStream(outFile)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        out.flush();
+                    }
+                    return outFile;
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-                out.flush();
             }
-            return outFile;
+            throw new HttpStatusException(302, "Too many redirects while downloading from Google Drive");
         } catch (Exception e) {
             if (outFile.exists()) outFile.delete();
             throw e;
-        } finally {
-            if (conn != null) conn.disconnect();
         }
     }
 
@@ -1603,7 +1705,7 @@ public class SelectraBackgroundService extends Service {
     /**
      * Executes a network call with:
      * 1) Pre-flight connectivity check & automatic wait-for-network (Wi-Fi AND mobile data)
-     * 2) Silent Google OAuth token refresh on HTTP 401
+     * 2) Silent Google OAuth token refresh on HTTP 401 (or auth 302 redirect)
      * 3) Exponential backoff retry up to 5 attempts on network / 429 / 5xx errors
      */
     private String executeWithNetworkAndRetry(
@@ -1615,7 +1717,7 @@ public class SelectraBackgroundService extends Service {
         String initialToken,
         TokenAction action
     ) throws Exception {
-        final String jobId = job.optString("id", "");
+        final String jobId = optCleanString(job, "id", "");
         String currentToken = initialToken;
         boolean tokenRefreshedForThisCall = false;
 
@@ -1631,7 +1733,7 @@ public class SelectraBackgroundService extends Service {
                 updateJobStatus(job, "running", "", true, null);
             }
 
-            if (currentToken == null || currentToken.isEmpty()) {
+            if (currentToken == null || currentToken.trim().isEmpty() || "null".equalsIgnoreCase(currentToken.trim())) {
                 currentToken = ensureFreshToken(oauthScope, tokenCacheKey, accountEmail, null);
                 if (currentToken == null || currentToken.isEmpty()) {
                     throw new NonRetryableException(
@@ -1642,7 +1744,7 @@ public class SelectraBackgroundService extends Service {
 
             try {
                 action.run(currentToken);
-                if (!"running".equals(job.optString("status", ""))) {
+                if (!"running".equals(optCleanString(job, "status", ""))) {
                     updateJobStatus(job, "running", "", false, null);
                 }
                 return currentToken;
@@ -1656,7 +1758,7 @@ public class SelectraBackgroundService extends Service {
                             : "Google Photos Library API není povoleno nebo chybí oprávnění v Google Cloud."
                     );
                 }
-                if (hse.status == 401 && !tokenRefreshedForThisCall) {
+                if ((hse.status == 401 || hse.status == 302) && !tokenRefreshedForThisCall) {
                     tokenRefreshedForThisCall = true;
                     String refreshed = ensureFreshToken(oauthScope, tokenCacheKey, accountEmail, currentToken);
                     if (refreshed != null && !refreshed.isEmpty()) {
@@ -1664,9 +1766,11 @@ public class SelectraBackgroundService extends Service {
                         attempt--; // Don't burn retry budget on silent token refresh
                         continue;
                     }
-                    throw new NonRetryableException(
-                        isEn ? "Google session expired. Please sign in again." : "Relace Google vypršela. Přihlaste se prosím znovu."
-                    );
+                    if (hse.status == 401) {
+                        throw new NonRetryableException(
+                            isEn ? "Google session expired. Please sign in again." : "Relace Google vypršela. Přihlaste se prosím znovu."
+                        );
+                    }
                 }
                 boolean retryable = (hse.status == 429 || hse.status == 408 || hse.status >= 500);
                 if (!retryable || attempt == MAX_RETRY_ATTEMPTS - 1) {
@@ -1818,7 +1922,7 @@ public class SelectraBackgroundService extends Service {
         @Nullable String invalidateToken
     ) {
         try {
-            if (invalidateToken != null && !invalidateToken.trim().isEmpty()) {
+            if (invalidateToken != null && !invalidateToken.trim().isEmpty() && !"null".equalsIgnoreCase(invalidateToken.trim())) {
                 try {
                     GoogleAuthUtil.clearToken(this, invalidateToken.trim());
                 } catch (Exception ignored) {
@@ -1826,8 +1930,8 @@ public class SelectraBackgroundService extends Service {
                 RUNTIME_TOKENS.remove(cacheKey);
             } else {
                 String cached = RUNTIME_TOKENS.get(cacheKey);
-                if (cached != null && !cached.isEmpty()) {
-                    return cached;
+                if (cached != null && !cached.trim().isEmpty() && !"null".equalsIgnoreCase(cached.trim())) {
+                    return cached.trim();
                 }
             }
 
@@ -1836,7 +1940,7 @@ public class SelectraBackgroundService extends Service {
             if (last != null && last.getAccount() != null) {
                 targetAccount = last.getAccount();
             }
-            if (targetAccount == null && accountEmail != null && !accountEmail.trim().isEmpty()) {
+            if (targetAccount == null && accountEmail != null && !accountEmail.trim().isEmpty() && !"null".equalsIgnoreCase(accountEmail.trim())) {
                 targetAccount = new Account(accountEmail.trim(), "com.google");
             }
             if (targetAccount == null) {
@@ -1844,7 +1948,7 @@ public class SelectraBackgroundService extends Service {
             }
 
             String fresh = GoogleAuthUtil.getToken(this, targetAccount, oauthScope);
-            if (fresh != null && !fresh.trim().isEmpty()) {
+            if (fresh != null && !fresh.trim().isEmpty() && !"null".equalsIgnoreCase(fresh.trim())) {
                 RUNTIME_TOKENS.put(cacheKey, fresh.trim());
                 return fresh.trim();
             }
@@ -1862,43 +1966,69 @@ public class SelectraBackgroundService extends Service {
         int connectTimeoutMs,
         int readTimeoutMs
     ) throws IOException {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            // Android's HttpURLConnection supports PATCH on API 21+, use X-HTTP-Method-Override if needed
-            if ("PATCH".equalsIgnoreCase(method)) {
-                try {
-                    conn.setRequestMethod("PATCH");
-                } catch (Exception e) {
-                    conn.setRequestMethod("POST");
-                    conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
-                }
-            } else {
-                conn.setRequestMethod(method);
-            }
-            conn.setConnectTimeout(connectTimeoutMs);
-            conn.setReadTimeout(readTimeoutMs);
-            conn.setRequestProperty("Authorization", "Bearer " + bearerToken.trim());
-            conn.setRequestProperty("Accept", "application/json");
+        String currentUrl = urlStr;
+        String currentMethod = method;
+        String currentBody = jsonBody;
 
-            if (jsonBody != null) {
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
-                conn.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(bytes);
-                    out.flush();
+        for (int redirectHop = 0; redirectHop < 3; redirectHop++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                // Android's HttpURLConnection supports PATCH on API 21+, use X-HTTP-Method-Override if needed
+                if ("PATCH".equalsIgnoreCase(currentMethod)) {
+                    try {
+                        conn.setRequestMethod("PATCH");
+                    } catch (Exception e) {
+                        conn.setRequestMethod("POST");
+                        conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+                    }
+                } else {
+                    conn.setRequestMethod(currentMethod);
                 }
-            }
+                conn.setConnectTimeout(connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs);
+                if (isTrustedGoogleHost(currentUrl) && bearerToken != null && !bearerToken.trim().isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + bearerToken.trim());
+                }
+                conn.setRequestProperty("Accept", "application/json");
 
-            int status = conn.getResponseCode();
-            InputStream stream = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
-            String body = readStreamAsUtf8(stream);
-            return new HttpResult(status, status >= 200 && status < 300, body);
-        } finally {
-            if (conn != null) conn.disconnect();
+                if (currentBody != null) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                    byte[] bytes = currentBody.getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(bytes.length);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(bytes);
+                        out.flush();
+                    }
+                }
+
+                int status = conn.getResponseCode();
+                if (isRedirectStatus(status)) {
+                    String loc = conn.getHeaderField("Location");
+                    if (isAuthRedirectLocation(loc)) {
+                        return new HttpResult(401, false, "Auth redirect (HTTP " + status + ")");
+                    }
+                    if (isTrustedGoogleHost(loc)) {
+                        currentUrl = loc;
+                        if (status == 303 || (status == 302 && "GET".equalsIgnoreCase(currentMethod))) {
+                            currentMethod = "GET";
+                            currentBody = null;
+                        }
+                        continue;
+                    }
+                    return new HttpResult(status, false, loc != null ? ("Redirect -> " + loc) : "Empty redirect");
+                }
+
+                InputStream stream = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
+                String body = readStreamAsUtf8(stream);
+                return new HttpResult(status, status >= 200 && status < 300, body);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
         }
+        return new HttpResult(302, false, "Too many redirects");
     }
 
     private static String readStreamAsUtf8(@Nullable InputStream stream) throws IOException {
@@ -2241,7 +2371,7 @@ public class SelectraBackgroundService extends Service {
         );
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_PROGRESS_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_selectra)
             .setColor(0xFFF59E0B)
             .setContentTitle(title)
             .setContentText(contentText)
@@ -2279,11 +2409,31 @@ public class SelectraBackgroundService extends Service {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
 
-            String jobId = job.optString("id", "");
-            String status = job.optString("status", "done");
+            String jobId = optCleanString(job, "id", "");
+            String status = optCleanString(job, "status", "done");
             int failedCount = job.optInt("failedCount", 0);
-            String jobTitle = job.optString("title", "Selectra");
-            String summary = job.optString("summaryMessage", "");
+            String jobTitle = optCleanString(job, "title", "Selectra");
+            String summary = optCleanString(job, "summaryMessage", "");
+
+            String firstFailureReason = "";
+            if (failedCount > 0) {
+                JSONArray items = job.optJSONArray("items");
+                if (items != null) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject it = items.optJSONObject(i);
+                        if (it != null && "failed".equals(optCleanString(it, "status", ""))) {
+                            String err = optCleanString(it, "error", "");
+                            if (!err.isEmpty()) {
+                                firstFailureReason = err;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            String expandedBody = !firstFailureReason.isEmpty()
+                ? (summary + "\n" + firstFailureReason)
+                : summary;
 
             String notifTitle;
             if ("done".equals(status)) {
@@ -2307,11 +2457,11 @@ public class SelectraBackgroundService extends Service {
             );
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_RESULT_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_selectra)
                 .setColor(failedCount > 0 ? 0xFFF43F5E : 0xFF10B981)
                 .setContentTitle(notifTitle)
                 .setContentText(summary)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(summary))
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(expandedBody))
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openPi);

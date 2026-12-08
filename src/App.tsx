@@ -98,6 +98,7 @@ import {
 import {
   BackgroundGooglePhotosJobParams,
   BackgroundTaskItem,
+  BackgroundTaskKind,
   BackgroundTransferJobParams,
   buildNativeDeleteJobSpec,
   buildNativeGooglePhotosJobSpec,
@@ -111,6 +112,12 @@ import {
 import { getCachedGooglePhotosSession } from './lib/googlePhotosApi';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useI18n } from './lib/i18n';
+import {
+  Bell,
+  CloudUpload,
+  FolderOutput,
+  Trash2,
+} from 'lucide-react';
 
 export default function App() {
   const { lang, isEn, t, formatNumber, plural } = useI18n();
@@ -215,6 +222,13 @@ export default function App() {
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskItem[]>(
     []
   );
+  // Instant tap-outside-to-dismiss confirmation screen when a background job starts
+  const [bgStartedNotice, setBgStartedNotice] = useState<{
+    kind: BackgroundTaskKind;
+    title: string;
+    subtitle?: string;
+    count: number;
+  } | null>(null);
 
   // Finish Trash modal state (Mazání)
   const [finishTrashState, setFinishTrashState] = useState<{
@@ -314,6 +328,10 @@ export default function App() {
   // Android Hardware / System Edge-Back gesture support — NEVER closes the app
   useEffect(() => {
     const handleSystemBack = () => {
+      if (bgStartedNotice) {
+        setBgStartedNotice(null);
+        return;
+      }
       if (finishState.isOpen) {
         setFinishState({
           isOpen: false,
@@ -347,13 +365,22 @@ export default function App() {
       // At root ('phone'), stay inside the app and never close it.
     };
 
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && bgStartedNotice) {
+        setBgStartedNotice(null);
+      }
+    };
+
     window.addEventListener('selectraHardwareBack', handleSystemBack);
     window.addEventListener('popstate', handleSystemBack);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('selectraHardwareBack', handleSystemBack);
       window.removeEventListener('popstate', handleSystemBack);
+      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [
+    bgStartedNotice,
     finishState.isOpen,
     finishTrashState.isOpen,
     isStudioOpen,
@@ -1578,6 +1605,22 @@ export default function App() {
         lang,
       });
 
+      const startedKind: BackgroundTaskKind =
+        executionMode === 'permanent' ? 'delete-permanent' : 'delete-trash';
+      setBgStartedNotice({
+        kind: startedKind,
+        title:
+          executionMode === 'permanent'
+            ? isEn
+              ? 'Permanent deletion started'
+              : 'Trvalé mazání začalo'
+            : isEn
+              ? 'Moving to Trash started'
+              : 'Přesun do koše začal',
+        subtitle: activeFolder?.name,
+        count: files.length,
+      });
+
       if (native?.enqueueBackgroundJob && nativeSpec) {
         void (async () => {
           try {
@@ -1597,6 +1640,7 @@ export default function App() {
                 : isEn
                   ? 'Background delete failed to start.'
                   : 'Nepodařilo se spustit mazání na pozadí.';
+            setBgStartedNotice(null);
             setLastActionSummary(msg);
           }
         })();
@@ -1722,6 +1766,20 @@ export default function App() {
         accountEmail: user?.email || rememberedEmail,
       });
 
+      setBgStartedNotice({
+        kind: params.transferMode === 'move' ? 'export-move' : 'export-copy',
+        title:
+          params.transferMode === 'move'
+            ? isEn
+              ? 'Moving photos started'
+              : 'Přesun fotek začal'
+            : isEn
+              ? 'Copying photos started'
+              : 'Kopírování fotek začalo',
+        subtitle: params.targetDisplayLabel,
+        count: params.files.length,
+      });
+
       if (native?.enqueueBackgroundJob && nativeSpec) {
         void (async () => {
           try {
@@ -1741,6 +1799,7 @@ export default function App() {
                 : isEn
                   ? 'Background transfer failed to start.'
                   : 'Nepodařilo se spustit přenos na pozadí.';
+            setBgStartedNotice(null);
             setLastActionSummary(msg);
           }
         })();
@@ -1841,9 +1900,20 @@ export default function App() {
       if (params.files.length === 0) return;
 
       const native = window.FrameCullNative;
+      const photosAccountEmail =
+        getCachedGooglePhotosSession()?.email || user?.email || rememberedEmail;
       const nativeSpec = buildNativeGooglePhotosJobSpec({
         photos: params,
-        accountEmail: user?.email || rememberedEmail,
+        accountEmail: photosAccountEmail,
+      });
+
+      setBgStartedNotice({
+        kind: 'google-photos',
+        title: isEn
+          ? 'Google Photos upload started'
+          : 'Nahrávání na Google Fotky začalo',
+        subtitle: params.targetDisplayLabel,
+        count: params.files.length,
       });
 
       if (native?.enqueueBackgroundJob && nativeSpec) {
@@ -1865,6 +1935,7 @@ export default function App() {
                 : isEn
                   ? 'Google Photos upload failed to start.'
                   : 'Nepodařilo se spustit nahrávání do Google Fotek.';
+            setBgStartedNotice(null);
             setLastActionSummary(msg);
           }
         })();
@@ -2557,6 +2628,90 @@ export default function App() {
             onComplete={handleFinishTrashComplete}
           />
         </>
+      )}
+
+      {bgStartedNotice && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setBgStartedNotice(null)}
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 backdrop-blur-sm p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#121216] p-5 shadow-2xl"
+          >
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
+                  bgStartedNotice.kind === 'google-photos'
+                    ? 'border-sky-500/30 bg-sky-500/15 text-sky-400'
+                    : bgStartedNotice.kind === 'delete-trash' ||
+                        bgStartedNotice.kind === 'delete-permanent'
+                      ? 'border-rose-500/30 bg-rose-500/15 text-rose-400'
+                      : 'border-amber-500/30 bg-amber-500/15 text-amber-400'
+                }`}
+              >
+                {bgStartedNotice.kind === 'google-photos' ? (
+                  <CloudUpload className="h-5 w-5" />
+                ) : bgStartedNotice.kind === 'delete-trash' ||
+                  bgStartedNotice.kind === 'delete-permanent' ? (
+                  <Trash2 className="h-5 w-5" />
+                ) : (
+                  <FolderOutput className="h-5 w-5" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold text-zinc-100 leading-snug">
+                  {bgStartedNotice.title}
+                </h3>
+                <p className="mt-1 text-xs text-zinc-400">
+                  {plural(bgStartedNotice.count, ['soubor', 'soubory', 'souborů'], ['file', 'files'])}
+                  {bgStartedNotice.subtitle ? ` · ${bgStartedNotice.subtitle}` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-300">
+              <Bell className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                {t(
+                  'Běží na pozadí, takže můžete dál vybírat fotky nebo aplikaci zavřít. Průběh uvidíte v notifikaci telefonu a v Menu → Procesy.',
+                  'Running in the background so you can keep culling or close the app. Track progress in the Android notification and Menu → Processes.'
+                )}
+              </span>
+            </div>
+
+            <div className="mt-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setBgStartedNotice(null)}
+                className="flex-1 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 active:scale-[0.99] cursor-pointer"
+              >
+                {t('Pokračovat', 'Continue')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBgStartedNotice(null);
+                  setIsStudioOpen(false);
+                  setView('menu');
+                  window.setTimeout(() => {
+                    const el = document.getElementById('menu-processes-section');
+                    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 120);
+                }}
+                className="rounded-xl border border-zinc-700/80 bg-zinc-900 px-3.5 py-2.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 cursor-pointer"
+              >
+                {t('Procesy', 'Processes')}
+              </button>
+            </div>
+
+            <p className="mt-2.5 text-center text-[11px] text-zinc-500">
+              {t('Klepnutím mimo okno zavřete', 'Tap outside to dismiss')}
+            </p>
+          </div>
+        </div>
       )}
     </div>
   );
