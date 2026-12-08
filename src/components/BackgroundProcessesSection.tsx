@@ -229,7 +229,7 @@ export const BackgroundProcessesSection: React.FC<
     return (
       <div
         key={task.id}
-        className={`rounded-xl border p-4 space-y-2.5 ${
+        className={`rounded-xl border p-3 sm:p-4 space-y-2.5 ${
           isQueued
             ? 'border-zinc-800/80 bg-[#0b0b0e]/90'
             : active
@@ -237,7 +237,7 @@ export const BackgroundProcessesSection: React.FC<
               : 'border-zinc-800/90 bg-[#09090B]/90'
         }`}
       >
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
           <div className="flex items-start gap-3 min-w-0 flex-1">
             {isQueued && typeof queueIndex === 'number' ? (
               <div className="relative w-9 h-9 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0 mt-0.5">
@@ -282,8 +282,8 @@ export const BackgroundProcessesSection: React.FC<
             )}
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-baseline justify-between gap-2">
-                <p className="text-sm font-semibold text-zinc-100 truncate">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                <p className="text-sm font-semibold text-zinc-100 break-words sm:truncate">
                   {task.title}
                 </p>
                 {task.total > 0 && (
@@ -299,7 +299,7 @@ export const BackgroundProcessesSection: React.FC<
                 )}
               </div>
               {task.subtitle && (
-                <p className="text-xs text-zinc-400 truncate mt-0.5">
+                <p className="text-xs text-zinc-400 break-words sm:truncate mt-0.5">
                   {task.subtitle}
                 </p>
               )}
@@ -324,33 +324,35 @@ export const BackgroundProcessesSection: React.FC<
                     aria-hidden="true"
                   />
                 )}
-                <span className="min-w-0">{getStatusLabel(task, queueIndex)}</span>
+                <span className="min-w-0 break-words">{getStatusLabel(task, queueIndex)}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {active && (
-              <button
-                type="button"
-                onClick={() => onCancelTask(task.id)}
-                className="min-h-[44px] px-3 rounded-xl border border-zinc-700/80 bg-zinc-900 hover:bg-rose-500/15 hover:border-rose-500/40 text-xs font-medium text-zinc-200 hover:text-rose-200 transition-colors cursor-pointer"
-              >
-                {t('Zrušit', 'Cancel')}
-              </button>
-            )}
+          {(active || canRetry) && (
+            <div className="flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+              {active && (
+                <button
+                  type="button"
+                  onClick={() => onCancelTask(task.id)}
+                  className="flex-1 sm:flex-none min-h-[44px] px-3 rounded-xl border border-zinc-700/80 bg-zinc-900 hover:bg-rose-500/15 hover:border-rose-500/40 text-xs font-medium text-zinc-200 hover:text-rose-200 inline-flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  {t('Zrušit', 'Cancel')}
+                </button>
+              )}
 
-            {canRetry && (
-              <button
-                type="button"
-                onClick={() => onRetryTask(task.id)}
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{t('Opakovat', 'Retry')}</span>
-              </button>
-            )}
-          </div>
+              {canRetry && (
+                <button
+                  type="button"
+                  onClick={() => onRetryTask(task.id)}
+                  className="flex-1 sm:flex-none min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('Opakovat', 'Retry')}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {active && !isQueued && (
@@ -412,7 +414,7 @@ export const BackgroundProcessesSection: React.FC<
     <section
       id="menu-processes-section"
       aria-label={t('Procesy na pozadí', 'Background processes')}
-      className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 scroll-mt-20"
+      className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 scroll-mt-20"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-3.5 min-w-0">
@@ -465,7 +467,7 @@ export const BackgroundProcessesSection: React.FC<
 
           {queuedTasks.length > 0 && (
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 px-0.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 px-0.5">
                 <span className="inline-flex items-center gap-1.5">
                   <ListOrdered className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
                   <span>

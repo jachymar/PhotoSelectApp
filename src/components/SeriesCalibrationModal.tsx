@@ -403,12 +403,12 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
     >
       <div className="w-full max-w-4xl max-h-[94dvh] flex flex-col rounded-2xl border border-zinc-800 bg-[#111114] text-zinc-100 shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-800">
+        <div className="flex items-start sm:items-center justify-between gap-3 px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-800">
           <div className="min-w-0">
-            <h2 className="font-display text-sm sm:text-lg font-semibold text-white truncate">
+            <h2 className="font-display text-sm sm:text-lg font-semibold text-white break-words sm:truncate">
               {t('Kalibrace sérií podle vzhledu', 'Visual Series Calibration')}
             </h2>
-            <p className="text-[11px] sm:text-xs text-zinc-400 truncate">
+            <p className="text-[11px] sm:text-xs text-zinc-400 leading-snug sm:truncate">
               {t(
                 'Označte pár dvojic a aplikace nastaví přesný práh podobnosti',
                 'Tag a few photo pairs so Selectra learns your exact series threshold'
@@ -594,30 +594,30 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
               )}
 
               {/* Tagging Action Buttons */}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-2 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => handleLabelCurrent('same')}
-                  className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[48px] px-2.5 sm:px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 sm:gap-2 text-center transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap ${
                     currentLabel === 'same'
                       ? 'border-amber-400 bg-amber-500 text-zinc-950'
                       : 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
                   }`}
                 >
-                  <Check className="w-4 h-4" />
+                  <Check className="w-4 h-4 shrink-0" />
                   <span>{t('Stejná série', 'Same series')}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleLabelCurrent('different')}
-                  className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[48px] px-2.5 sm:px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 sm:gap-2 text-center transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap ${
                     currentLabel === 'different'
                       ? 'border-rose-400 bg-rose-500 text-white'
                       : 'border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
                   }`}
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4 shrink-0" />
                   <span>{t('Jiné fotky', 'Different')}</span>
                 </button>
               </div>
@@ -641,7 +641,7 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
         </div>
 
         {/* Footer Summary & Apply */}
-        <div className="px-5 py-3.5 border-t border-zinc-800 bg-[#0D0D10] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 border-t border-zinc-800 bg-[#0D0D10] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
           <div className="text-xs text-zinc-400 tabular-nums space-y-0.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-zinc-200">
               <span>
@@ -675,7 +675,7 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0">
             {(currentCalibration || taggedExamples.length > 0) && (
               <button
                 type="button"
@@ -683,9 +683,9 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
                   setLabelsByKey({});
                   onResetCalibration();
                 }}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#141417] text-xs font-medium text-zinc-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#141417] text-xs font-medium text-zinc-300 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('Výchozí', 'Default')}</span>
               </button>
             )}
@@ -698,9 +698,9 @@ export const SeriesCalibrationModal: React.FC<SeriesCalibrationModalProps> = ({
                 onApplyCalibration(draftCalibration, taggedExamples);
                 onClose();
               }}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs sm:text-sm font-semibold hover:bg-amber-400 transition-colors inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs sm:text-sm font-semibold hover:bg-amber-400 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span>{t('Použít kalibraci', 'Apply calibration')}</span>
             </button>
           </div>

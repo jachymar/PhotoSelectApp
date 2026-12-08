@@ -2616,16 +2616,16 @@ export default function App() {
         }
       >
         {folderLoadError && !isStudioFullscreen && (
-          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-4">
+          <div className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4">
             <div
               role="alert"
-              className="flex items-center justify-between gap-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 sm:px-4 py-3 text-sm text-rose-200"
             >
-              <span>{folderLoadError}</span>
+              <span className="break-words">{folderLoadError}</span>
               <button
                 type="button"
                 onClick={() => setFolderLoadError(null)}
-                className="text-xs font-medium text-rose-300 hover:text-white cursor-pointer"
+                className="self-end sm:self-auto text-xs font-medium text-rose-300 hover:text-white cursor-pointer shrink-0"
               >
                 {t('Skrýt', 'Dismiss')}
               </button>
@@ -2905,13 +2905,13 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           onClick={() => setBgStartedNotice(null)}
-          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 backdrop-blur-sm p-5"
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 backdrop-blur-sm p-3 sm:p-5"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#121216] p-5 shadow-2xl"
+            className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#121216] p-4 sm:p-5 shadow-2xl"
           >
-            <div className="flex items-start gap-3.5">
+            <div className="flex items-start gap-3 sm:gap-3.5">
               <div
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
                   bgStartedNotice.kind === 'google-photos'
@@ -2932,17 +2932,17 @@ export default function App() {
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-base font-semibold text-zinc-100 leading-snug">
+                <h3 className="text-base font-semibold text-zinc-100 leading-snug break-words">
                   {bgStartedNotice.title}
                 </h3>
-                <p className="mt-1 text-xs text-zinc-400">
+                <p className="mt-1 text-xs text-zinc-400 break-words">
                   {plural(bgStartedNotice.count, ['soubor', 'soubory', 'souborů'], ['file', 'files'])}
                   {bgStartedNotice.subtitle ? ` · ${bgStartedNotice.subtitle}` : ''}
                 </p>
               </div>
             </div>
 
-            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-300">
+            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-3 sm:px-3.5 py-2.5 text-xs leading-relaxed text-zinc-300">
               <Bell className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span>
                 {bgStartedNotice.queued
@@ -2957,11 +2957,11 @@ export default function App() {
               </span>
             </div>
 
-            <div className="mt-4 flex items-center gap-2">
+            <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <button
                 type="button"
                 onClick={() => setBgStartedNotice(null)}
-                className="flex-1 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 active:scale-[0.99] cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 flex-1 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 active:scale-[0.99] cursor-pointer"
               >
                 {t('Pokračovat', 'Continue')}
               </button>
@@ -2976,7 +2976,7 @@ export default function App() {
                     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   }, 120);
                 }}
-                className="rounded-xl border border-zinc-700/80 bg-zinc-900 px-3.5 py-2.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 rounded-xl border border-zinc-700/80 bg-zinc-900 px-3.5 py-2.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 cursor-pointer"
               >
                 {t('Procesy', 'Processes')}
               </button>

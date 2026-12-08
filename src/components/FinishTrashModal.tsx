@@ -349,22 +349,22 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="finish-trash-title"
     >
-      <div className="w-full max-w-2xl rounded-2xl border border-zinc-800 bg-[#141417] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="w-full max-w-2xl rounded-2xl border border-zinc-800 bg-[#141417] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[90vh]">
         {/* Header */}
-        <div className="px-6 py-5 border-b border-zinc-800 flex items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
-              <Trash2 className="w-5 h-5" />
+        <div className="px-3.5 sm:px-6 py-3.5 sm:py-5 border-b border-zinc-800 flex items-start justify-between gap-3 sm:gap-4">
+          <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
+            <div className="mt-0.5 flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
+              <Trash2 className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2
                 id="finish-trash-title"
-                className="font-display text-lg font-bold text-zinc-100"
+                className="font-display text-base sm:text-lg font-bold text-zinc-100 break-words"
               >
                 {isReadOnlyLocal
                   ? t(
@@ -406,7 +406,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+        <div className="flex-1 overflow-y-auto px-3.5 sm:px-6 py-3.5 sm:py-5 space-y-4 sm:space-y-5">
           {isStillLoadingFolder && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 leading-relaxed">
               {t(
@@ -426,17 +426,17 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
           )}
 
           {/* Format Selector: All (Both) / JPG only / RAW only */}
-          <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3.5 space-y-2.5">
+          <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3 sm:p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-semibold text-zinc-200">
                 {t('Co všechno smazat (formát)', 'Which formats to delete')}
               </p>
-              <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+              <span className="font-mono text-[11px] text-zinc-400 tabular-nums shrink-0">
                 {formatBytes(totalBytes)}
               </span>
             </div>
             <div
-              className="grid grid-cols-3 gap-1.5"
+              className="grid grid-cols-1 sm:grid-cols-3 gap-1.5"
               role="group"
               aria-label={t('Výběr formátu ke smazání', 'Delete format filter')}
             >
@@ -627,7 +627,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
           )}
 
           {/* Selection toggle bar */}
-          <div className="flex items-center justify-between text-xs text-zinc-400">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 text-xs text-zinc-400">
             <span className="tabular-nums">
               {t(
                 `Ke zpracování ${formatNumber(selectedFiles.length)} z ${formatNumber(formatFilteredFiles.length)} souborů`,
@@ -811,7 +811,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-4 border-t border-zinc-800 bg-[#0E0E11] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-t border-zinc-800 bg-[#0E0E11] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
           {onStartBackgroundDelete && !isReadOnlyLocal ? (
             <p className="text-[11px] text-zinc-400">
               {t(
@@ -822,12 +822,12 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
           ) : (
             <span />
           )}
-          <div className="flex items-center justify-end gap-3">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-3 w-full sm:w-auto">
             <button
               type="button"
               onClick={onCancel}
               disabled={isProcessing}
-              className="min-h-[42px] px-4 py-2 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] px-4 py-2 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 hover:text-white hover:border-zinc-500 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
             >
               {isReadOnlyLocal
                 ? t('Zavřít', 'Close')
@@ -843,7 +843,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
                 (deleteMode === 'permanent' && !confirmPermanent)
               }
               onClick={handleConfirmDelete}
-              className={`min-h-[42px] inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums ${
+              className={`w-full sm:w-auto min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 text-center px-4 sm:px-5 py-2 rounded-lg text-sm font-semibold text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums ${
                 deleteMode === 'permanent'
                   ? 'bg-rose-600 hover:bg-rose-500'
                   : 'bg-rose-500 hover:bg-rose-400'

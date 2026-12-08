@@ -13,11 +13,13 @@
     color: #f4f4f5;
     -webkit-tap-highlight-color: transparent;
     touch-action: pan-x pan-y;
+    overflow-x: clip;
   }
 
   body {
     overscroll-behavior-y: none;
     touch-action: pan-x pan-y;
+    overflow-x: clip;
   }
 
   h1, h2, h3, h4 {
@@ -67,6 +69,17 @@
   white-space: nowrap;
   width: auto;
   min-width: 210px;
+}
+
+@media (max-width: 639px) {
+  .gsi-material-button {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 44px;
+    padding: 8px 14px;
+    white-space: normal;
+  }
 }
 
 .gsi-material-button .gsi-material-button-icon {

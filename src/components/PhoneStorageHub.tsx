@@ -27,11 +27,11 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
   const { t } = useI18n();
 
   return (
-    <main className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:pb-12 space-y-6">
+    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-4 sm:space-y-6">
       {/* Top Header */}
-      <div className="pb-5 border-b border-zinc-800/80 flex items-start justify-between gap-4">
+      <div className="pb-3.5 sm:pb-5 border-b border-zinc-800/80 flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-50 [text-wrap:balance]">
+          <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-zinc-50 [text-wrap:balance]">
             {t('Lokální úložiště', 'Local Storage')}
           </h1>
           <p className="mt-1 text-sm text-zinc-400">

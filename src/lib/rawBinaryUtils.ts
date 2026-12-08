@@ -13,6 +13,7 @@ export interface ParsedExif {
   exposureTime?: number;
   focalLength?: number;
   dateTaken?: string;
+  dateTakenMs?: number;
   orientation?: number;
 }
 
@@ -447,7 +448,8 @@ export function binaryMetaToParsedExif(
     aperture: normalizedAperture,
     exposureTime: primary?.exposureTime ?? secondary?.exposureTime,
     focalLength: primary?.focalLength ?? secondary?.focalLength,
-    dateTaken: parsedDate?.dateOnlyLabel,
+    dateTaken: parsedDate?.label,
+    dateTakenMs: parsedDate?.ms,
     orientation: primary?.orientation ?? secondary?.orientation,
   };
   return Object.values(out).some((v) => v !== undefined) ? out : undefined;

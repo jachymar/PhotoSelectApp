@@ -470,14 +470,14 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   };
 
   return (
-    <section className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:pb-12">
+    <section className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12">
       {/* Page Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-zinc-800/80">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 sm:gap-4 pb-3.5 sm:pb-5 border-b border-zinc-800/80">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-50">
+          <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-zinc-50">
             Google Drive
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">
+          <p className="mt-1 text-sm text-zinc-400 break-words">
             {knownEmail
               ? t(
                   `Účet ${knownEmail} · Procházejte složky a otevřete je samostatně pro výběr nebo mazání.`,
@@ -491,29 +491,29 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
         </div>
 
         {accessToken && (
-          <div className="flex items-center gap-1 p-1 bg-[#141417] border border-zinc-800 rounded-xl self-start md:self-auto">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 bg-[#141417] border border-zinc-800 rounded-xl w-full sm:w-auto self-stretch md:self-auto">
             <button
               type="button"
               onClick={() => handleSwitchTab('my-drive')}
-              className={`flex items-center gap-2 min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center justify-center gap-2 min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'my-drive'
                   ? 'bg-zinc-800 text-zinc-100'
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+              <Cloud className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{t('Můj disk', 'My Drive')}</span>
             </button>
             <button
               type="button"
               onClick={() => handleSwitchTab('shared')}
-              className={`flex items-center gap-2 min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center justify-center gap-2 min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'shared'
                   ? 'bg-zinc-800 text-zinc-100'
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              <Users className="w-3.5 h-3.5" aria-hidden="true" />
+              <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{t('Sdílené se mnou', 'Shared with me')}</span>
             </button>
           </div>
@@ -533,9 +533,9 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </div>
         </div>
       ) : !isAuthenticated && !knownEmail ? (
-        <div className="mt-6 rounded-2xl border border-zinc-800 bg-[#141417] p-6 sm:p-8 max-w-2xl space-y-5">
+        <div className="mt-4 sm:mt-6 rounded-2xl border border-zinc-800 bg-[#141417] p-4 sm:p-8 max-w-2xl space-y-4 sm:space-y-5">
           <div className="space-y-2">
-            <h2 className="font-display text-xl font-semibold text-zinc-100">
+            <h2 className="font-display text-lg sm:text-xl font-semibold text-zinc-100">
               {t('Přihlásit se ke Google Drive', 'Sign in to Google Drive')}
             </h2>
             <p className="text-sm text-zinc-400 leading-relaxed">
@@ -552,7 +552,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             </p>
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3">
             {onReconnectDrive && (
               <GoogleSignInButton
                 onClick={onReconnectDrive}
@@ -564,7 +564,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
               <button
                 type="button"
                 onClick={onNavigatePhone}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 hover:text-white transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 hover:text-white transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap cursor-pointer"
               >
                 <HardDrive
                   className="w-4 h-4 text-zinc-400 shrink-0"
@@ -578,9 +578,9 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </div>
         </div>
       ) : !accessToken ? (
-        <div className="mt-6 rounded-2xl border border-zinc-800 bg-[#141417] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-          <div className="space-y-1.5 max-w-xl">
-            <p className="text-base font-semibold text-zinc-100">
+        <div className="mt-4 sm:mt-6 rounded-2xl border border-zinc-800 bg-[#141417] p-4 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:gap-5">
+          <div className="space-y-1.5 max-w-xl min-w-0">
+            <p className="text-base font-semibold text-zinc-100 break-words">
               {t(
                 `Účet ${knownEmail || 'Google'} je v aplikaci zapamatován`,
                 `Account ${knownEmail || 'Google'} is remembered`
@@ -594,12 +594,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 )}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5 w-full sm:w-auto shrink-0">
             <button
               type="button"
               onClick={onReconnectDrive}
               disabled={isReconnectingDrive}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white inline-flex items-center justify-center text-center transition-colors cursor-pointer disabled:opacity-50 whitespace-normal sm:whitespace-nowrap"
             >
               {isReconnectingDrive
                 ? t('Obnovuji přístup…', 'Restoring access…')
@@ -610,7 +610,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 type="button"
                 onClick={onSwitchAccount}
                 disabled={isReconnectingDrive}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 inline-flex items-center justify-center text-center transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap disabled:opacity-50"
               >
                 {t('Jiný účet', 'Switch account')}
               </button>
@@ -649,7 +649,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       type="button"
                       onClick={() => handleBreadcrumbClick(idx)}
                       disabled={isLast && !activeSearch}
-                      className={`px-2 py-1 rounded-md transition-colors truncate max-w-[200px] ${
+                      className={`px-2 py-1 rounded-md transition-colors text-left break-words sm:truncate sm:max-w-[200px] ${
                         isLast && !activeSearch
                           ? 'font-semibold text-zinc-100 cursor-default'
                           : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 cursor-pointer'
@@ -721,17 +721,17 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
           {/* Action bar for currently opened folder */}
           {!activeSearch && (tab === 'my-drive' || breadcrumbs.length > 1) && (
-            <div className="mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-[#141417] p-4">
-              <div className="flex items-center gap-3 min-w-0">
+            <div className="mt-4 sm:mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 rounded-xl border border-zinc-800 bg-[#141417] p-3 sm:p-4">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-400">
                   <Images className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-zinc-100 truncate">
+                  <p className="text-sm font-medium text-zinc-100 break-words sm:truncate">
                     {t('Aktuální složka', 'Current folder')}:{' '}
                     {currentFolderDisplayName}
                   </p>
-                  <p className="text-xs text-zinc-400 tabular-nums truncate">
+                  <p className="text-xs text-zinc-400 tabular-nums leading-snug sm:truncate mt-0.5">
                     {(() => {
                       const summary = folderSummaries[currentFolder.id];
                       const reviewed =
@@ -765,7 +765,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                 <button
                   type="button"
                   disabled={isLoadingPhotos}
@@ -779,7 +779,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       'select'
                     )
                   }
-                  className="min-h-[42px] px-4 py-2 rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-sm inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] px-4 py-2 rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   <Star
                     className="w-4 h-4 fill-current shrink-0"
@@ -805,7 +805,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                       'delete'
                     )
                   }
-                  className="min-h-[42px] px-4 py-2 rounded-lg bg-rose-500 text-white hover:bg-rose-400 font-semibold text-sm inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] px-4 py-2 rounded-lg bg-rose-500 text-white hover:bg-rose-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{t('Mazání v této složce', 'Delete in folder')}</span>
@@ -876,21 +876,21 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                   return (
                     <li
                       key={folder.id}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-800/35 transition-colors"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-3 hover:bg-zinc-800/35 transition-colors"
                     >
                       <button
                         type="button"
                         onClick={() => handleEnterFolder(folder)}
-                        className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-amber-500 rounded-md"
+                        className="flex items-start sm:items-center gap-3 sm:gap-3.5 min-w-0 flex-1 text-left cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-amber-500 rounded-md"
                       >
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-zinc-800/80 text-zinc-300">
                           <Folder className="w-5 h-5" aria-hidden="true" />
                         </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-zinc-100 truncate">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium text-zinc-100 break-words sm:truncate">
                             {folder.name}
                           </p>
-                          <p className="text-xs text-zinc-500 tabular-nums truncate">
+                          <p className="text-xs text-zinc-500 tabular-nums leading-snug sm:truncate mt-0.5">
                             {folder.modifiedTime
                               ? `${t('Upraveno', 'Modified')} ${formatDate(folder.modifiedTime)}`
                               : t('Složka Google Drive', 'Google Drive folder')}
@@ -922,11 +922,11 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                         </div>
                       </button>
 
-                      <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                      <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto sm:self-auto shrink-0">
                         <button
                           type="button"
                           onClick={() => handleEnterFolder(folder)}
-                          className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white rounded-lg border border-zinc-800 hover:border-zinc-700 transition-colors whitespace-nowrap cursor-pointer"
+                          className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white rounded-lg border border-zinc-800 hover:border-zinc-700 inline-flex items-center justify-center transition-colors whitespace-nowrap cursor-pointer"
                         >
                           {t('Otevřít', 'Open')}
                         </button>
@@ -947,7 +947,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                               'select'
                             )
                           }
-                          className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                          className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                         >
                           <Star
                             className="w-3.5 h-3.5 fill-current shrink-0"
@@ -976,7 +976,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                               'delete'
                             )
                           }
-                          className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                          className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                         >
                           <Trash2
                             className="w-3.5 h-3.5 shrink-0"
@@ -996,7 +996,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           {canPreviewCurrentFolder &&
             !loadingPreviewsInitial &&
             previewPhotos.length > 0 && (
-              <div className="mt-5 rounded-2xl border border-zinc-800 bg-[#141417] p-4 sm:p-5 space-y-3.5">
+              <div className="mt-4 sm:mt-5 rounded-2xl border border-zinc-800 bg-[#141417] p-3 sm:p-5 space-y-3.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h3 className="font-display text-sm sm:text-base font-semibold text-zinc-100">
                     {t('Fotky v této složce', 'Photos in this folder')}

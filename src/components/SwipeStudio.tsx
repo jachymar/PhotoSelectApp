@@ -34,8 +34,6 @@ import {
   Share2,
   Star,
   RotateCcw,
-  ZoomIn,
-  ZoomOut,
   Info,
   FolderOpen,
   Sparkles,
@@ -51,6 +49,7 @@ import {
   FolderCheck,
   LayoutGrid,
   Maximize2,
+  Minimize2,
   Check,
   Trash2,
 } from 'lucide-react';
@@ -136,8 +135,12 @@ import {
 import {
   CalibrationMode,
   GlobalCalibrationState,
+  PhotoOverlaySettings,
   PreferredPhotoEditor,
+  readPhotoOverlaySettings,
   readPreferredPhotoEditor,
+  subscribePhotoOverlaySettings,
+  writePhotoOverlaySettings,
   writePreferredPhotoEditor,
 } from '../lib/appSettings';
 import type { NativePhotoExifHints } from '../lib/localMedia';
@@ -178,6 +181,8 @@ import {
 import { Filmstrip } from './Filmstrip';
 import { GalleryGridView } from './GalleryGridView';
 import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
+import { PhotoHistogram } from './PhotoHistogram';
+import { PhotoOverlaySettingsPanel } from './PhotoOverlaySettingsPanel';
 import { SeriesCalibrationModal } from './SeriesCalibrationModal';
 import { SeriesScrubStrip } from './SeriesScrubStrip';
 
@@ -748,22 +753,121 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const [isZoomed, setIsZoomed] = useState(false);
   const [isMultiTouchPinching, setIsMultiTouchPinching] = useState(false);
   const [showExifPanel, setShowExifPanel] = useState(false);
+  const [isPhotoFullscreen, setIsPhotoFullscreen] = useState(false);
+  const [stageImgLoadSeq, setStageImgLoadSeq] = useState(0);
+  const [photoOverlaySettings, setPhotoOverlaySettings] =
+    useState<PhotoOverlaySettings>(() => readPhotoOverlaySettings());
+  const [onDemandTakenMap, setOnDemandTakenMap] = useState<
+    Record<string, { ms: number; label: string }>
+  >({});
   const [isDeleteFinishMenuOpen, setIsDeleteFinishMenuOpen] = useState(false);
 
   useEffect(() => {
-    setIsDeleteFinishMenuOpen(false);
-  }, [folder.id, isDeleteMode]);
+    return subscribePhotoOverlaySettings((next) => {
+      setPhotoOverlaySettings(next);
+    });
+  }, []);
+
+  const handleUpdatePhotoOverlaySettings = useCallback(
+    (next: PhotoOverlaySettings) => {
+      const saved = writePhotoOverlaySettings(next);
+      setPhotoOverlaySettings(saved);
+    },
+    []
+  );
+
+  const exitPhotoFullscreen = useCallback(() => {
+    setIsPhotoFullscreen(false);
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {
+          // Ignore fullscreen exit errors on WebView
+        });
+      }
+    } catch {
+      // Ignore fullscreen API errors
+    }
+  }, []);
+
+  const togglePhotoFullscreen = useCallback(() => {
+    triggerHaptic('selection', hapticSettingsRef.current);
+    setIsPhotoFullscreen((prev) => {
+      const next = !prev;
+      try {
+        if (next) {
+          if (
+            !document.fullscreenElement &&
+            document.documentElement.requestFullscreen
+          ) {
+            void document.documentElement.requestFullscreen().catch(() => {
+              // CSS fullscreen still fills 100dvh edge-to-edge
+            });
+          }
+        } else if (document.fullscreenElement && document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {
+            // Ignore fullscreen exit errors
+          });
+        }
+      } catch {
+        // Ignore fullscreen API errors
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
-    if (!isDeleteFinishMenuOpen) return;
+    return () => {
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setIsDeleteFinishMenuOpen(false);
+    exitPhotoFullscreen();
+  }, [folder.id, isDeleteMode, exitPhotoFullscreen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsDeleteFinishMenuOpen(false);
+        if (isDeleteFinishMenuOpen) {
+          setIsDeleteFinishMenuOpen(false);
+        } else if (isPhotoFullscreen) {
+          exitPhotoFullscreen();
+        }
+        return;
+      }
+      if (
+        (e.key === 'f' || e.key === 'F') &&
+        studioMode === 'detail' &&
+        !isDrawerOpen &&
+        !isDeleteFinishMenuOpen &&
+        !(
+          e.target instanceof HTMLElement &&
+          (e.target.tagName === 'INPUT' ||
+            e.target.tagName === 'TEXTAREA' ||
+            e.target.isContentEditable)
+        )
+      ) {
+        e.preventDefault();
+        togglePhotoFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isDeleteFinishMenuOpen]);
+  }, [
+    isDeleteFinishMenuOpen,
+    isPhotoFullscreen,
+    exitPhotoFullscreen,
+    studioMode,
+    isDrawerOpen,
+    togglePhotoFullscreen,
+  ]);
   const [exitingSwipeCard, setExitingSwipeCard] = useState<{
     key: string;
     url?: string;
@@ -3066,21 +3170,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       dragX,
     ]
   );
-
-  const toggleCenterZoom = useCallback(() => {
-    if (zoomTransformRef.current.scale > 1.001) {
-      resetZoom();
-      return;
-    }
-    const containerEl = zoomContainerRef.current;
-    if (!containerEl) return;
-    const rect = containerEl.getBoundingClientRect();
-    zoomAtPoint(
-      rect.left + rect.width / 2,
-      rect.top + rect.height / 2,
-      CLICK_ZOOM_SCALE
-    );
-  }, [resetZoom, zoomAtPoint]);
 
   const displayedShotRef = useRef<PhotoShotItem | null>(null);
   const currentDisplayUrlRef = useRef<string | undefined>(undefined);
@@ -5619,12 +5708,13 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       if (nextMode === studioMode) return;
       triggerHaptic('selection', hapticSettingsRef.current);
       setGalleryToDetailAnim(null);
-      if (nextMode === 'gallery' && isZoomed) {
-        resetZoom();
+      if (nextMode === 'gallery') {
+        if (isZoomed) resetZoom();
+        if (isPhotoFullscreen) exitPhotoFullscreen();
       }
       setStudioMode(nextMode);
     },
-    [studioMode, isZoomed, resetZoom]
+    [studioMode, isZoomed, resetZoom, isPhotoFullscreen, exitPhotoFullscreen]
   );
 
   const handleUndo = useCallback(() => {
@@ -6064,6 +6154,189 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     ? sharpMediaMap[nextPeekPhoto.id]?.url || tempPreviewMap[nextPeekPhoto.id]
     : undefined;
 
+  // If user opens Photo Details on a photo whose EXIF capture timestamp hasn't been read yet
+  // (e.g. local file loaded from older preview cache), read it on-demand from the file header.
+  useEffect(() => {
+    if ((!showExifPanel && !photoOverlaySettings.showDateTaken) || !displayedPhoto) {
+      return;
+    }
+    const hasExactMs =
+      (typeof currentSharp?.exif?.dateTakenMs === 'number' &&
+        Number.isFinite(currentSharp.exif.dateTakenMs)) ||
+      (typeof displayedShot?.takenAtMs === 'number' &&
+        Number.isFinite(displayedShot.takenAtMs)) ||
+      (typeof displayedPhoto.takenAtMs === 'number' &&
+        Number.isFinite(displayedPhoto.takenAtMs)) ||
+      Boolean(onDemandTakenMap[displayedPhoto.id]);
+    if (hasExactMs) return;
+
+    const controller = new AbortController();
+    const photoId = displayedPhoto.id;
+    void extractExifTimestampFromHeader(
+      accessToken,
+      displayedPhoto,
+      controller.signal
+    )
+      .then((ts) => {
+        if (!ts || controller.signal.aborted) return;
+        setOnDemandTakenMap((prev) =>
+          prev[photoId]?.ms === ts.ms ? prev : { ...prev, [photoId]: ts }
+        );
+        onUpdatePhotoTimestamps?.({ [photoId]: ts });
+      })
+      .catch(() => {
+        // Ignore header read failures; panel falls back cleanly
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    showExifPanel,
+    photoOverlaySettings.showDateTaken,
+    displayedPhoto,
+    displayedShot?.takenAtMs,
+    currentSharp?.exif?.dateTakenMs,
+    onDemandTakenMap,
+    accessToken,
+    onUpdatePhotoTimestamps,
+  ]);
+
+  const displayedTakenAtText = useMemo(() => {
+    const locale = lang === 'en' ? 'en-US' : 'cs-CZ';
+    const formatDateTimeMs = (ms: number) =>
+      new Date(ms).toLocaleString(locale, {
+        day: 'numeric',
+        month: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+
+    const exactMs =
+      typeof currentSharp?.exif?.dateTakenMs === 'number' &&
+      Number.isFinite(currentSharp.exif.dateTakenMs)
+        ? currentSharp.exif.dateTakenMs
+        : displayedPhoto && onDemandTakenMap[displayedPhoto.id]
+          ? onDemandTakenMap[displayedPhoto.id].ms
+          : typeof displayedShot?.takenAtMs === 'number' &&
+              Number.isFinite(displayedShot.takenAtMs)
+            ? displayedShot.takenAtMs
+            : typeof displayedPhoto?.takenAtMs === 'number' &&
+                Number.isFinite(displayedPhoto.takenAtMs)
+              ? displayedPhoto.takenAtMs
+              : null;
+
+    if (exactMs !== null) {
+      return formatDateTimeMs(exactMs);
+    }
+
+    const exifDate = currentSharp?.exif?.dateTaken?.trim();
+    if (exifDate && /\d{1,2}:\d{2}/.test(exifDate)) {
+      return exifDate;
+    }
+
+    if (displayedShot?.takenAtLabel) {
+      return displayedShot.takenAtLabel;
+    }
+    if (displayedPhoto?.takenAtLabel) {
+      return displayedPhoto.takenAtLabel;
+    }
+
+    if (displayedPhoto?.modifiedTime) {
+      const modMs = Date.parse(displayedPhoto.modifiedTime);
+      if (Number.isFinite(modMs) && modMs > 0) {
+        return formatDateTimeMs(modMs);
+      }
+    }
+
+    if (exifDate) {
+      return exifDate;
+    }
+
+    return t('Neuvedeno', 'Not available');
+  }, [
+    lang,
+    t,
+    currentSharp?.exif?.dateTakenMs,
+    currentSharp?.exif?.dateTaken,
+    displayedShot?.takenAtMs,
+    displayedShot?.takenAtLabel,
+    displayedPhoto,
+    onDemandTakenMap,
+  ]);
+
+  const overlayGrayInfoParts = useMemo(() => {
+    if (!displayedPhoto) return [] as string[];
+    const parts: string[] = [];
+    const exif = currentSharp?.exif;
+
+    if (photoOverlaySettings.showExposure) {
+      const apertureVal = exif?.aperture ?? displayedPhoto.aperture;
+      const shutterVal = exif?.exposureTime ?? displayedPhoto.exposureTime;
+      const isoVal = exif?.iso ?? displayedPhoto.isoSpeed;
+      const expPieces = [
+        typeof apertureVal === 'number' && apertureVal > 0
+          ? `f/${Number(apertureVal.toFixed(1))}`
+          : null,
+        formatShutterSpeed(shutterVal),
+        typeof isoVal === 'number' && isoVal > 0 ? `ISO ${isoVal}` : null,
+      ].filter(Boolean) as string[];
+      if (expPieces.length > 0) {
+        parts.push(expPieces.join(' · '));
+      }
+    }
+
+    if (photoOverlaySettings.showFocalLength) {
+      const focalVal = exif?.focalLength ?? displayedPhoto.focalLength;
+      if (typeof focalVal === 'number' && focalVal > 0) {
+        parts.push(`${Math.round(focalVal)} mm`);
+      }
+    }
+
+    if (photoOverlaySettings.showCamera) {
+      const cam = exif?.model || displayedPhoto.cameraModel;
+      if (cam) parts.push(cam);
+    }
+
+    if (photoOverlaySettings.showLens) {
+      if (exif?.lens) parts.push(exif.lens);
+    }
+
+    if (photoOverlaySettings.showDateTaken) {
+      const naLabel = t('Neuvedeno', 'Not available');
+      if (displayedTakenAtText && displayedTakenAtText !== naLabel) {
+        parts.push(displayedTakenAtText);
+      }
+    }
+
+    if (photoOverlaySettings.showFileDetails) {
+      const detailPieces = [
+        displayedPhoto.fileExtension
+          ? displayedPhoto.fileExtension.toUpperCase()
+          : null,
+        displayedPhoto.sizeBytes > 0
+          ? formatBytes(displayedPhoto.sizeBytes)
+          : null,
+        displayedPhoto.width && displayedPhoto.height
+          ? `${displayedPhoto.width}×${displayedPhoto.height}`
+          : null,
+      ].filter(Boolean) as string[];
+      if (detailPieces.length > 0) {
+        parts.push(detailPieces.join(' · '));
+      }
+    }
+
+    return parts;
+  }, [
+    displayedPhoto,
+    currentSharp?.exif,
+    photoOverlaySettings,
+    displayedTakenAtText,
+    t,
+  ]);
+
   // Keep zoomed focal crop synchronized ONLY when switching frames inside comparison or upgrading sharpness
   const prevZoomedSrcKeyRef = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -6252,19 +6525,29 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               touchAction: 'none',
               willChange: 'transform',
             }}
-            className={`relative h-full w-full rounded-2xl border bg-[#0D0D10] shadow-2xl overflow-hidden ${
-              isDeleteMode
-                ? displayedDeleteState === 'trash'
-                  ? 'border-rose-500/80 shadow-[0_0_24px_rgba(244,63,94,0.16)]'
-                  : 'border-zinc-800'
-                : displayedSelectState === 'selected'
-                  ? 'border-amber-400/80 shadow-[0_0_24px_rgba(245,158,11,0.16)]'
-                  : 'border-zinc-800'
+            className={`relative h-full w-full overflow-hidden ${
+              isPhotoFullscreen
+                ? 'rounded-none border-0 bg-black'
+                : `rounded-2xl border bg-[#0D0D10] shadow-2xl ${
+                    isDeleteMode
+                      ? displayedDeleteState === 'trash'
+                        ? 'border-rose-500/80 shadow-[0_0_24px_rgba(244,63,94,0.16)]'
+                        : 'border-zinc-800'
+                      : displayedSelectState === 'selected'
+                        ? 'border-amber-400/80 shadow-[0_0_24px_rgba(245,158,11,0.16)]'
+                        : 'border-zinc-800'
+                  }`
             }`}
           >
             {/* Top Status Indicators */}
             {!isZoomed && (
-              <div className="pointer-events-none absolute top-3.5 left-3.5 right-3.5 z-20 flex items-center justify-between gap-2">
+              <div
+                className={`pointer-events-none absolute z-20 flex items-center justify-between gap-2 ${
+                  isPhotoFullscreen
+                    ? 'top-[max(0.75rem,env(safe-area-inset-top))] left-3 right-3'
+                    : 'top-3.5 left-3.5 right-3.5'
+                }`}
+              >
                 <div className="flex items-center gap-2">
                   {isDeleteMode ? (
                     displayedDeleteState === 'trash' && (
@@ -6290,46 +6573,66 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   ) : null}
                 </div>
 
-                {(isSeriesOpen || isEditingSeries) &&
-                  activeComparisonIds.size > 0 &&
-                  displayedShot && (
-                    <div className="pointer-events-auto flex items-center gap-1.5">
-                      {isComparisonActive &&
-                        seriesPreloadStatus &&
-                        seriesPreloadStatus.ready <
-                          seriesPreloadStatus.total && (
-                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-black/80 px-2 py-1 font-mono text-[11px] font-medium text-amber-200 tabular-nums">
-                            <span className="h-2.5 w-2.5 rounded-full border-[1.5px] border-amber-400/35 border-t-amber-300 animate-spin" />
-                            <span>
-                              {t('Kvalita série', 'Series quality')}{' '}
-                              {seriesPreloadStatus.ready}/
-                              {seriesPreloadStatus.total}
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  {(isSeriesOpen || isEditingSeries) &&
+                    activeComparisonIds.size > 0 &&
+                    displayedShot && (
+                      <>
+                        {isComparisonActive &&
+                          seriesPreloadStatus &&
+                          seriesPreloadStatus.ready <
+                            seriesPreloadStatus.total && (
+                            <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-black/80 px-2 py-1 font-mono text-[11px] font-medium text-amber-200 tabular-nums">
+                              <span className="h-2.5 w-2.5 rounded-full border-[1.5px] border-amber-400/35 border-t-amber-300 animate-spin" />
+                              <span>
+                                {t('Kvalita série', 'Series quality')}{' '}
+                                {seriesPreloadStatus.ready}/
+                                {seriesPreloadStatus.total}
+                              </span>
                             </span>
+                          )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleShotInSeries(displayedShot.id);
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                            activeComparisonIds.has(displayedShot.id)
+                              ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/30'
+                              : 'bg-black/80 border-zinc-700 text-zinc-200 hover:border-amber-400/60 hover:text-amber-200'
+                          }`}
+                        >
+                          {activeComparisonIds.has(displayedShot.id) && (
+                            <Check className="w-3 h-3" />
+                          )}
+                          <span>
+                            {activeComparisonIds.has(displayedShot.id)
+                              ? t('V sérii', 'In series')
+                              : t('Zařadit do série', 'Add to series')}
                           </span>
-                        )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleToggleShotInSeries(displayedShot.id);
-                        }}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
-                          activeComparisonIds.has(displayedShot.id)
-                            ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/30'
-                            : 'bg-black/80 border-zinc-700 text-zinc-200 hover:border-amber-400/60 hover:text-amber-200'
-                        }`}
-                      >
-                        {activeComparisonIds.has(displayedShot.id) && (
-                          <Check className="w-3 h-3" />
-                        )}
-                        <span>
-                          {activeComparisonIds.has(displayedShot.id)
-                            ? t('V sérii', 'In series')
-                            : t('Zařadit do série', 'Add to series')}
-                        </span>
-                      </button>
-                    </div>
+                        </button>
+                      </>
+                    )}
+
+                  {isPhotoFullscreen && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        exitPhotoFullscreen();
+                      }}
+                      title={t('Ukončit celou obrazovku', 'Exit fullscreen')}
+                      aria-label={t(
+                        'Ukončit celou obrazovku',
+                        'Exit fullscreen'
+                      )}
+                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-black/70 border border-zinc-700/80 text-zinc-100 hover:bg-black/90 hover:text-white backdrop-blur-sm transition-colors cursor-pointer shadow-lg"
+                    >
+                      <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
                   )}
+                </div>
               </div>
             )}
 
@@ -6401,7 +6704,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   transformOrigin: '0 0',
                   transform: `translate3d(${zoomTransformRef.current.tx}px, ${zoomTransformRef.current.ty}px, 0) scale(${zoomTransformRef.current.scale})`,
                 }}
-                className="relative h-full w-full flex items-center justify-center p-1.5 sm:p-4 will-change-transform"
+                className={`relative h-full w-full flex items-center justify-center will-change-transform ${
+                  isPhotoFullscreen ? 'p-0' : 'p-1.5 sm:p-4'
+                }`}
               >
                 {currentError && !currentDisplayUrl ? (
                   <div className="max-w-sm text-center space-y-3 p-6 mx-auto">
@@ -6437,6 +6742,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     decoding="async"
                     onLoad={() => {
                       detailErrorRetryRef.current[displayedPhoto.id] = 0;
+                      setStageImgLoadSeq((s) => s + 1);
                       const curr = zoomTransformRef.current;
                       if (curr.scale > 1.001) {
                         const metrics = getBaseImageMetrics();
@@ -6459,7 +6765,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       }
                     }}
                     onError={() => handleImageElementError(displayedPhoto)}
-                    className={`w-full h-full object-contain select-none rounded-lg pointer-events-none transition-opacity ${
+                    className={`w-full h-full object-contain select-none pointer-events-none transition-opacity ${
+                      isPhotoFullscreen ? 'rounded-none' : 'rounded-lg'
+                    } ${
                       isDeleteMode && displayedDeleteState === 'trash'
                         ? 'opacity-45 grayscale'
                         : ''
@@ -6520,101 +6828,205 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               </button>
             )}
 
-            {/* Subtle Scrim Metadata Overlay at Bottom of Card */}
-            {!isZoomed && !showExifPanel && (
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3.5 sm:px-5 pt-8 pb-2.5 sm:pb-3.5 flex items-end justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-semibold text-zinc-100 truncate flex items-center gap-2">
-                    <span className="truncate">
-                      {isComparisonActive && comparisonIndex >= 0
-                        ? `${comparisonIndex + 1}/${activeComparisonShots.length}${
-                            activeBurstGroup?.matchReason === 'visual'
-                              ? t(' · podobný vzhled', ' · similar look')
-                              : activeBurstGroup?.matchReason === 'mixed'
-                                ? t(' · čas i vzhled', ' · time & look')
-                                : ''
-                          } · `
-                        : activeShotIndex >= 0
-                          ? `#${activeShotIndex + 1}/${allOrderedShots.length} · `
-                          : ''}
-                      {displayedShot.primary.name}
-                    </span>
-                    {displayedShot.isPaired && (
-                      <span className="shrink-0 inline-flex items-center gap-1 text-xs font-medium text-amber-300">
-                        <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        {t('Pár', 'Pair')}: {displayedShot.formatSummary}
-                      </span>
+            {/* Subtle Scrim Metadata & Histogram Overlay at Bottom of Card */}
+            {!isZoomed &&
+              !showExifPanel &&
+              (photoOverlaySettings.showFileName ||
+                overlayGrayInfoParts.length > 0 ||
+                photoOverlaySettings.showHistogram ||
+                (currentSharp?.source === 'drive-thumbnail' &&
+                  displayedPhoto.isRaw)) && (
+                <div
+                  className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3 sm:px-5 pt-8 flex items-end justify-between gap-2.5 sm:gap-3 ${
+                    isPhotoFullscreen
+                      ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+                      : 'pb-2.5 sm:pb-3.5'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    {(photoOverlaySettings.showFileName ||
+                      overlayGrayInfoParts.length > 0) && (
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        {photoOverlaySettings.showFileName && (
+                          <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                            <span className="break-all sm:truncate">
+                              {isComparisonActive && comparisonIndex >= 0
+                                ? `${comparisonIndex + 1}/${activeComparisonShots.length}${
+                                    activeBurstGroup?.matchReason === 'visual'
+                                      ? t(' · podobný vzhled', ' · similar look')
+                                      : activeBurstGroup?.matchReason === 'mixed'
+                                        ? t(' · čas i vzhled', ' · time & look')
+                                        : ''
+                                  } · `
+                                : activeShotIndex >= 0
+                                  ? `#${activeShotIndex + 1}/${allOrderedShots.length} · `
+                                  : ''}
+                              {displayedShot.primary.name}
+                            </span>
+                            {displayedShot.isPaired && (
+                              <span className="shrink-0 inline-flex items-center gap-1 text-[11px] sm:text-xs font-medium text-amber-300">
+                                <Link2
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                                {t('Pár', 'Pair')}: {displayedShot.formatSummary}
+                              </span>
+                            )}
+                          </p>
+                        )}
+
+                        {overlayGrayInfoParts.length > 0 && (
+                          <p className="font-mono text-[11px] sm:text-xs text-zinc-400 tabular-nums leading-snug break-words">
+                            {overlayGrayInfoParts.join(' · ')}
+                          </p>
+                        )}
+                      </div>
                     )}
-                  </p>
+                  </div>
+
+                  <div className="shrink-0 flex flex-col items-end gap-1.5">
+                    {photoOverlaySettings.showHistogram && currentDisplayUrl && (
+                      <PhotoHistogram
+                        imageUrl={currentDisplayUrl}
+                        imageEl={zoomImgRef.current}
+                        imageVersion={stageImgLoadSeq}
+                        mode={photoOverlaySettings.histogramMode}
+                        variant="overlay"
+                      />
+                    )}
+
+                    {currentSharp?.source === 'drive-thumbnail' &&
+                      displayedPhoto.isRaw && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void loadPhotoProgressive(displayedPhoto, true);
+                          }}
+                          disabled={currentUpgrading}
+                          className="pointer-events-auto shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-black/75 border border-zinc-700 text-[11px] font-medium text-amber-300 hover:bg-zinc-900 cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span className="hidden sm:inline">
+                            {currentUpgrading
+                              ? t('Dekóduji RAW…', 'Decoding RAW…')
+                              : t('Načíst RAW náhled', 'Load RAW preview')}
+                          </span>
+                          <span className="sm:hidden">RAW</span>
+                        </button>
+                      )}
+                  </div>
                 </div>
+              )}
 
-                {currentSharp?.source === 'drive-thumbnail' &&
-                  displayedPhoto.isRaw && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void loadPhotoProgressive(displayedPhoto, true);
-                      }}
-                      disabled={currentUpgrading}
-                      className="pointer-events-auto shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-black/75 border border-zinc-700 text-[11px] font-medium text-amber-300 hover:bg-zinc-900 cursor-pointer"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      <span className="hidden sm:inline">
-                        {currentUpgrading
-                          ? t('Dekóduji RAW…', 'Decoding RAW…')
-                          : t('Načíst RAW náhled', 'Load RAW preview')}
-                      </span>
-                      <span className="sm:hidden">RAW</span>
-                    </button>
-                  )}
-              </div>
-            )}
-
-            {/* Floating EXIF Overlay Inside Card */}
+            {/* Floating EXIF & Histogram Overlay Inside Card */}
             {showExifPanel && !isZoomed && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute inset-x-2.5 sm:inset-x-4 bottom-2.5 sm:bottom-4 z-30 rounded-xl border border-zinc-700/80 bg-black/90 backdrop-blur-md p-3.5 shadow-2xl"
+                className="absolute inset-x-2 sm:inset-x-4 bottom-2 sm:bottom-4 z-30 rounded-xl border border-zinc-700/80 bg-black/92 backdrop-blur-md p-3 sm:p-3.5 shadow-2xl max-h-[75%] overflow-y-auto"
               >
                 <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <span className="text-xs font-semibold text-zinc-200 truncate">
+                  <span className="text-xs font-semibold text-zinc-200 break-all sm:truncate">
                     {displayedShot.primary.name}
                   </span>
                   <button
                     type="button"
                     onClick={() => setShowExifPanel(false)}
                     aria-label={t('Zavřít EXIF detaily', 'Close EXIF details')}
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                    className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
+
+                {currentDisplayUrl && (
+                  <div className="mb-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                      <span>Histogram</span>
+                      <div className="inline-flex items-center gap-1 p-0.5 rounded-md border border-zinc-800 bg-zinc-950">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdatePhotoOverlaySettings({
+                              ...photoOverlaySettings,
+                              histogramMode: 'rgb',
+                            })
+                          }
+                          className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                            photoOverlaySettings.histogramMode === 'rgb'
+                              ? 'bg-zinc-800 text-zinc-100'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          RGB
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdatePhotoOverlaySettings({
+                              ...photoOverlaySettings,
+                              histogramMode: 'luma',
+                            })
+                          }
+                          className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                            photoOverlaySettings.histogramMode === 'luma'
+                              ? 'bg-zinc-800 text-zinc-100'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {t('Jas', 'Luma')}
+                        </button>
+                      </div>
+                    </div>
+                    <PhotoHistogram
+                      imageUrl={currentDisplayUrl}
+                      imageEl={zoomImgRef.current}
+                      imageVersion={stageImgLoadSeq}
+                      mode={photoOverlaySettings.histogramMode}
+                      variant="panel"
+                    />
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  <div className="col-span-2 sm:col-span-4 pb-2 border-b border-zinc-800/80">
+                    <p className="text-zinc-500">{t('Pořízeno', 'Taken')}</p>
+                    <p className="mt-0.5 font-mono font-medium text-zinc-100 tabular-nums">
+                      {displayedTakenAtText}
+                    </p>
+                  </div>
                   <div>
                     <p className="text-zinc-500">{t('Fotoaparát', 'Camera')}</p>
-                    <p className="mt-0.5 font-medium text-zinc-200 truncate">
+                    <p className="mt-0.5 font-medium text-zinc-200 break-words sm:truncate">
                       {currentSharp?.exif?.model ||
+                        displayedPhoto.cameraModel ||
                         t('Neuvedeno', 'Not available')}
                     </p>
                   </div>
                   <div>
                     <p className="text-zinc-500">{t('Objektiv', 'Lens')}</p>
-                    <p className="mt-0.5 font-medium text-zinc-200 truncate">
+                    <p className="mt-0.5 font-medium text-zinc-200 break-words sm:truncate">
                       {currentSharp?.exif?.lens ||
                         t('Neuvedeno', 'Not available')}
                     </p>
                   </div>
                   <div>
                     <p className="text-zinc-500">{t('Expozice', 'Exposure')}</p>
-                    <p className="mt-0.5 font-mono text-zinc-200 tabular-nums">
+                    <p className="mt-0.5 font-mono text-zinc-200 tabular-nums break-words">
                       {[
-                        currentSharp?.exif?.aperture
-                          ? `f/${currentSharp.exif.aperture}`
+                        (currentSharp?.exif?.aperture ?? displayedPhoto.aperture)
+                          ? `f/${Number((currentSharp?.exif?.aperture ?? displayedPhoto.aperture)!.toFixed(1))}`
                           : null,
-                        formatShutterSpeed(currentSharp?.exif?.exposureTime),
-                        currentSharp?.exif?.iso
-                          ? `ISO ${currentSharp.exif.iso}`
+                        formatShutterSpeed(
+                          currentSharp?.exif?.exposureTime ??
+                            displayedPhoto.exposureTime
+                        ),
+                        (currentSharp?.exif?.iso ?? displayedPhoto.isoSpeed)
+                          ? `ISO ${currentSharp?.exif?.iso ?? displayedPhoto.isoSpeed}`
+                          : null,
+                        (currentSharp?.exif?.focalLength ??
+                          displayedPhoto.focalLength)
+                          ? `${Math.round((currentSharp?.exif?.focalLength ?? displayedPhoto.focalLength)!)} mm`
                           : null,
                       ]
                         .filter(Boolean)
@@ -6625,7 +7037,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     <p className="text-zinc-500">
                       {t('Zdroj náhledu', 'Preview source')}
                     </p>
-                    <p className="mt-0.5 font-medium text-zinc-200">
+                    <p className="mt-0.5 font-medium text-zinc-200 break-words">
                       {isShowingTempOnly
                         ? t('Dočasný náhled', 'Temp preview')
                         : currentSharp?.source === 'raw-embedded'
@@ -6707,10 +7119,18 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       if (exif?.lens) hints.lensModel = exif.lens;
       if (exif?.dateTaken && /^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}/.test(exif.dateTaken)) {
         hints.dateTimeOriginal = exif.dateTaken.slice(0, 19);
-      } else if (typeof file.takenAtMs === 'number' && Number.isFinite(file.takenAtMs)) {
-        const d = new Date(file.takenAtMs);
-        const pad = (n: number) => String(n).padStart(2, '0');
-        hints.dateTimeOriginal = `${d.getFullYear()}:${pad(d.getMonth() + 1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      } else {
+        const bestMs =
+          typeof exif?.dateTakenMs === 'number' && Number.isFinite(exif.dateTakenMs)
+            ? exif.dateTakenMs
+            : typeof file.takenAtMs === 'number' && Number.isFinite(file.takenAtMs)
+              ? file.takenAtMs
+              : null;
+        if (bestMs !== null) {
+          const d = new Date(bestMs);
+          const pad = (n: number) => String(n).padStart(2, '0');
+          hints.dateTimeOriginal = `${d.getFullYear()}:${pad(d.getMonth() + 1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        }
       }
       const iso =
         typeof exif?.iso === 'number' && exif.iso > 0
@@ -7021,6 +7441,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         resetZoom();
         return true;
       }
+      if (isPhotoFullscreen) {
+        exitPhotoFullscreen();
+        return true;
+      }
       if (isEditingSeries) {
         setIsEditingSeries(false);
         return true;
@@ -7051,6 +7475,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     showExifPanel,
     isZoomed,
     resetZoom,
+    isPhotoFullscreen,
+    exitPhotoFullscreen,
     isEditingSeries,
     isSeriesOpen,
     handleCloseSeries,
@@ -7175,24 +7601,28 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
           <button
             type="button"
-            onClick={toggleCenterZoom}
-            disabled={!currentDisplayUrl}
-            title={t('Lupa 2,5×', '2.5× Loupe')}
-            aria-label={
-              isZoomed
-                ? t('Oddálit', 'Zoom out')
-                : t('Přiblížit lupou', 'Zoom in')
+            onClick={togglePhotoFullscreen}
+            title={
+              isPhotoFullscreen
+                ? t('Ukončit celou obrazovku', 'Exit fullscreen')
+                : t('Celá obrazovka', 'Fullscreen')
             }
-            className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-35 ${
-              isZoomed
+            aria-label={
+              isPhotoFullscreen
+                ? t('Ukončit celou obrazovku', 'Exit fullscreen')
+                : t('Přepnout na celou obrazovku', 'Enter fullscreen')
+            }
+            aria-pressed={isPhotoFullscreen}
+            className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+              isPhotoFullscreen
                 ? 'border-amber-500 bg-amber-500/15 text-amber-300'
                 : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700'
             }`}
           >
-            {isZoomed ? (
-              <ZoomOut className="w-4 h-4" />
+            {isPhotoFullscreen ? (
+              <Minimize2 className="w-4 h-4" />
             ) : (
-              <ZoomIn className="w-4 h-4" />
+              <Maximize2 className="w-4 h-4" />
             )}
           </button>
 
@@ -7503,8 +7933,15 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   };
 
   return (
-    <section className="h-full w-full flex flex-col min-h-0 overflow-hidden overscroll-none max-w-7xl mx-auto px-2 sm:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] gap-1.5 sm:gap-2">
-      {/* Compact Modular Studio Top Bar (2 clean tiers on mobile/tablet, 1 row on lg+) */}
+    <section
+      className={`h-full w-full flex flex-col min-h-0 overflow-hidden overscroll-none ${
+        isPhotoFullscreen
+          ? 'bg-black px-0 pt-0 pb-0 gap-0'
+          : 'max-w-7xl mx-auto px-2 sm:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] gap-1.5 sm:gap-2'
+      }`}
+    >
+      {/* Compact Modular Studio Top Bar (hidden in fullscreen mode) */}
+      {!isPhotoFullscreen && (
       <div className="shrink-0 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-2 pb-1.5 sm:pb-2 border-b border-zinc-800/80">
         {/* Tier 1: Back + Generous Folder Name & Counter + Mobile Primary Export/Filters */}
         <div className="flex items-center justify-between gap-2 min-w-0 lg:flex-1">
@@ -7852,17 +8289,19 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Feedback Banner after successful Liked export */}
-      {lastActionSummary && (
+      {!isPhotoFullscreen && lastActionSummary && (
         <div className="shrink-0 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs text-emerald-200">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="truncate">{lastActionSummary}</span>
+          <span className="break-words sm:truncate">{lastActionSummary}</span>
         </div>
       )}
 
       {/* End-of-Folder Completion Banner (all photos reviewed -> delete or export kept photos to Google Photos) */}
-      {!isLoadingMore &&
+      {!isPhotoFullscreen &&
+        !isLoadingMore &&
         isDecisionsLoaded &&
         ratingsHydrated &&
         allOrderedShots.length > 0 &&
@@ -8169,6 +8608,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   {renderPhotoStage()}
                 </motion.div>
 
+                {!isPhotoFullscreen && (
                 <motion.div
                   key={`dock-${galleryToDetailAnim?.seq ?? 0}`}
                   initial={
@@ -8270,6 +8710,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     />
                   )}
                 </motion.div>
+                )}
               </motion.div>
             )}
           </AnimatePresence>
@@ -8289,7 +8730,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             aria-label={t('Nastavení a výběr', 'Settings & Selection')}
             className="relative z-10 w-full sm:max-w-md h-full bg-[#141417] border-l border-zinc-800 flex flex-col overflow-hidden shadow-2xl"
           >
-            <div className="shrink-0 px-5 py-4 border-b border-zinc-800 flex items-center justify-between gap-3">
+            <div className="shrink-0 px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-zinc-800 flex items-center justify-between gap-3">
               <h2 className="font-display text-base font-semibold text-zinc-100">
                 {t('Nastavení a výběr', 'Settings & Selection')}
               </h2>
@@ -8303,7 +8744,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-6">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-5 sm:space-y-6">
               {/* 1. Series & Calibration FIRST (most frequently used setting) */}
               <div className="space-y-3">
                 <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
@@ -8721,6 +9162,18 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     </p>
                   )}
                 </div>
+              </div>
+
+              {/* 1b. On-Photo Info Overlay & Live Histogram */}
+              <div className="border-t border-zinc-800/80 pt-5 space-y-2.5">
+                <h3 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+                  {t('Informace na fotce a histogram', 'On-photo info & histogram')}
+                </h3>
+                <PhotoOverlaySettingsPanel
+                  compact
+                  settings={photoOverlaySettings}
+                  onChange={handleUpdatePhotoOverlaySettings}
+                />
               </div>
 
               {/* 2. Compact Session Counters */}

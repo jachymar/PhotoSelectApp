@@ -190,6 +190,16 @@ export async function parseExifSafe(
       data.FNumber > 0
         ? Math.round(data.FNumber * 100) / 100
         : fastParsed?.aperture;
+    const exifrDate: Date | null =
+      data.DateTimeOriginal instanceof Date
+        ? data.DateTimeOriginal
+        : data.CreateDate instanceof Date
+          ? data.CreateDate
+          : null;
+    const exifrDateMs =
+      exifrDate && Number.isFinite(exifrDate.getTime())
+        ? exifrDate.getTime()
+        : undefined;
     return {
       make: data.Make ? String(data.Make).trim() : fastParsed?.make,
       model: data.Model ? String(data.Model).trim() : fastParsed?.model,
@@ -204,14 +214,17 @@ export async function parseExifSafe(
         typeof data.FocalLength === 'number'
           ? data.FocalLength
           : fastParsed?.focalLength,
-      dateTaken:
-        data.DateTimeOriginal instanceof Date
-          ? data.DateTimeOriginal.toLocaleDateString(getIntlLocale(), {
-              day: 'numeric',
-              month: 'short',
-              year: 'numeric',
-            })
-          : fastParsed?.dateTaken,
+      dateTaken: exifrDate
+        ? exifrDate.toLocaleString(getIntlLocale(), {
+            day: 'numeric',
+            month: 'numeric',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        : fastParsed?.dateTaken,
+      dateTakenMs: exifrDateMs ?? fastParsed?.dateTakenMs,
       orientation:
         typeof data.Orientation === 'number'
           ? data.Orientation
@@ -364,7 +377,12 @@ function mergeExifWithDrive(
     aperture: parsed?.aperture ?? file.aperture,
     exposureTime: parsed?.exposureTime ?? file.exposureTime,
     focalLength: parsed?.focalLength ?? file.focalLength,
-    dateTaken: parsed?.dateTaken,
+    dateTaken: parsed?.dateTaken || file.takenAtLabel,
+    dateTakenMs:
+      parsed?.dateTakenMs ??
+      (typeof file.takenAtMs === 'number' && Number.isFinite(file.takenAtMs)
+        ? file.takenAtMs
+        : undefined),
     orientation: parsed?.orientation ?? orientationHintCache.get(file.id),
   };
   const hasAny = Object.values(merged).some((v) => v !== undefined);

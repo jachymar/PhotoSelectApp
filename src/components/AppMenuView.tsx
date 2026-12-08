@@ -6,6 +6,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  Eye,
   Globe,
   HardDrive,
   LogOut,
@@ -58,12 +59,17 @@ import { APP_VERSION } from '../lib/version';
 import { isCapacitorNativeApp } from '../lib/androidNativeBridge';
 import { AppLanguage, useI18n } from '../lib/i18n';
 import {
+  PhotoOverlaySettings,
   PreferredPhotoEditor,
+  readPhotoOverlaySettings,
   readPreferredPhotoEditor,
+  subscribePhotoOverlaySettings,
+  writePhotoOverlaySettings,
   writePreferredPhotoEditor,
 } from '../lib/appSettings';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
+import { PhotoOverlaySettingsPanel } from './PhotoOverlaySettingsPanel';
 import { BackgroundProcessesSection } from './BackgroundProcessesSection';
 import type { BackgroundTaskItem } from '../lib/backgroundTasks';
 
@@ -129,10 +135,24 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     loadHapticSettings()
   );
   const hapticsAvailable = isHapticsSupported();
+  const [photoOverlay, setPhotoOverlay] = useState<PhotoOverlaySettings>(() =>
+    readPhotoOverlaySettings()
+  );
   const [preferredEditor, setPreferredEditor] =
     useState<PreferredPhotoEditor | null>(() => readPreferredPhotoEditor());
   const [isEditorPickerOpen, setIsEditorPickerOpen] = useState(false);
   const displayEmail = userEmail || rememberedEmail;
+
+  useEffect(() => {
+    return subscribePhotoOverlaySettings((next) => {
+      setPhotoOverlay(next);
+    });
+  }, []);
+
+  const handleUpdatePhotoOverlay = (next: PhotoOverlaySettings) => {
+    const saved = writePhotoOverlaySettings(next);
+    setPhotoOverlay(saved);
+  };
 
   const [installedLabel, setInstalledLabel] = useState<string>(APP_VERSION);
   const [installedCode, setInstalledCode] = useState<number | null>(null);
@@ -628,20 +648,20 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   };
 
   return (
-    <main className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:pb-12 space-y-6">
-      <div className="pb-5 border-b border-zinc-800/80">
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-50">
+    <main className="mx-auto max-w-4xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-4 sm:space-y-6">
+      <div className="pb-3.5 sm:pb-5 border-b border-zinc-800/80">
+        <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-zinc-50">
           {t('Menu a nastavení', 'Menu & Settings')}
         </h1>
         <p className="mt-1 text-sm text-zinc-400">
           {isNativeAndroid
             ? t(
-                'Správa jazyka, aktualizací, Google účtu a nastavení zařízení.',
-                'Manage language, updates, Google account, and device preferences.'
+                'Správa zobrazení na fotce, jazyka, aktualizací, Google účtu a nastavení zařízení.',
+                'Manage photo overlay, language, updates, Google account, and device preferences.'
               )
             : t(
-                'Správa jazyka, Google účtu a nastavení aplikace.',
-                'Manage language, Google account, and app settings.'
+                'Správa zobrazení na fotce, jazyka, Google účtu a nastavení aplikace.',
+                'Manage photo overlay, language, Google account, and app settings.'
               )}
         </p>
       </div>
@@ -654,10 +674,44 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         onClearCompleted={() => onClearCompletedBackgroundTasks?.()}
       />
 
+      {/* 0b. Photo Info Overlay & Histogram in Swipe Studio */}
+      <section
+        aria-label={t(
+          'Informace na fotografii a histogram',
+          'On-photo info & histogram'
+        )}
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-3.5 sm:space-y-4"
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 text-amber-400">
+            <Eye className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <div className="space-y-0.5 min-w-0">
+            <h2 className="font-display text-base sm:text-lg font-semibold text-zinc-100">
+              {t(
+                'Informace na fotografii a histogram',
+                'On-photo info & histogram'
+              )}
+            </h2>
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+              {t(
+                'Vyberte, jaké údaje a případně živý histogram chcete mít zobrazené přímo na fotce při prohlížení ve Swipe Studiu i na celé obrazovce.',
+                'Choose which metadata fields and optional live histogram appear directly on the photo while browsing in Swipe Studio and fullscreen.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <PhotoOverlaySettingsPanel
+          settings={photoOverlay}
+          onChange={handleUpdatePhotoOverlay}
+        />
+      </section>
+
       {/* 1. Language Selector (Čeština / English) */}
       <section
         aria-label={t('Jazyk aplikace', 'App language')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6"
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -714,7 +768,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {isNativeAndroid ? (
       <section
         aria-label={t('Aktualizace aplikace', 'App updates')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
       >
         <div className="space-y-1 min-w-0">
           <h2 className="font-display text-lg font-semibold text-zinc-100">
@@ -824,14 +878,14 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
           {updateCheck?.status === 'update_available' ? (
             <>
               <button
                 type="button"
                 onClick={() => void handleDownloadAndInstall()}
                 disabled={isDownloadingApk}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-sm font-semibold hover:bg-amber-400 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-sm font-semibold hover:bg-amber-400 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>
@@ -851,7 +905,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       updateCheck.release.htmlUrl
                   )
                 }
-                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>
@@ -864,7 +918,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               type="button"
               onClick={() => void handleCheckUpdates()}
               disabled={isCheckingUpdate || isDownloadingApk}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
                 className={`w-4 h-4 shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`}
@@ -883,7 +937,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               type="button"
               onClick={() => void handleCheckUpdates()}
               disabled={isCheckingUpdate}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-zinc-200 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {t('Zkontrolovat znovu', 'Check again')}
             </button>
@@ -893,7 +947,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             <button
               type="button"
               onClick={() => void handleCompletePendingInstall()}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-amber-500/60 bg-amber-500/10 text-amber-200 text-sm font-semibold hover:bg-amber-500/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-amber-500/60 bg-amber-500/10 text-amber-200 text-sm font-semibold hover:bg-amber-500/20 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t(
                 'Dokončit instalaci stažené verze',
@@ -907,7 +961,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       ) : (
         <section
           aria-label={t('Verze aplikace', 'App version')}
-          className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 flex items-center justify-between gap-4"
+          className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 flex items-center justify-between gap-4"
         >
           <div className="space-y-0.5 min-w-0">
             <h2 className="font-display text-lg font-semibold text-zinc-100">
@@ -926,7 +980,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {/* 2. Google Account & Remembered Login */}
       <section
         aria-label={t('Google účet', 'Google account')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
       >
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1 min-w-0">
@@ -960,11 +1014,11 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         </div>
 
         {displayEmail && (
-          <div className="py-2.5 border-y border-zinc-800/80 flex items-center justify-between gap-3 text-sm">
-            <span className="text-zinc-400">
+          <div className="py-2.5 border-y border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 text-sm">
+            <span className="text-zinc-400 shrink-0">
               {t('Zapamatovaný účet', 'Remembered account')}
             </span>
-            <span className="font-medium text-zinc-100 truncate">
+            <span className="font-medium text-zinc-100 break-all sm:truncate">
               {displayEmail}
             </span>
           </div>
@@ -977,7 +1031,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         )}
 
         {apkSha1 && (!hasDriveToken || Boolean(authError)) && (
-          <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3 flex items-center justify-between gap-3">
+          <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
             <div className="min-w-0 space-y-0.5">
               <p className="text-[11px] text-zinc-400">
                 {t(
@@ -992,7 +1046,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             <button
               type="button"
               onClick={() => void handleCopySha1()}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#141417] text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              className="min-h-[40px] sm:min-h-[38px] w-full sm:w-auto px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#141417] text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:text-white inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
             >
               {copiedSha1 ? (
                 <>
@@ -1010,11 +1064,11 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         )}
 
         {isAuthenticated && hasDriveToken ? (
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={onNavigateDrive}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t('Otevřít Google Drive', 'Open Google Drive')}
             </button>
@@ -1022,7 +1076,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               type="button"
               onClick={onSwitchGoogleAccount}
               disabled={isSigningIn}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 hover:text-white transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 hover:text-white transition-colors inline-flex items-center justify-center gap-2 whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{t('Přepnout účet', 'Switch account')}</span>
@@ -1030,19 +1084,19 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             <button
               type="button"
               onClick={onSignOut}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors inline-flex items-center justify-center gap-2 whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{t('Odhlásit se', 'Sign out')}</span>
             </button>
           </div>
         ) : displayEmail ? (
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={onSignIn}
               disabled={isSigningIn}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-zinc-100 text-zinc-950 text-sm font-semibold hover:bg-white transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {isSigningIn
                 ? t('Připojuji Drive…', 'Connecting Drive…')
@@ -1052,14 +1106,14 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               type="button"
               onClick={onSwitchGoogleAccount}
               disabled={isSigningIn}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-sm font-medium hover:border-zinc-500 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {t('Jiný účet', 'Other account')}
             </button>
             <button
               type="button"
               onClick={onSignOut}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-sm font-medium hover:text-rose-300 transition-colors text-center whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t('Zapomenout účet', 'Forget account')}
             </button>
@@ -1078,9 +1132,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {/* 3. Haptics & Mobile Ergonomics */}
       <section
         aria-label={t('Haptická odezva', 'Haptic feedback')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
       >
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
           <div className="space-y-1">
             <h2 className="font-display text-lg font-semibold text-zinc-100">
               {t('Vibrace při swipování', 'Swipe haptics')}
@@ -1101,7 +1155,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             type="button"
             onClick={handleToggleHaptics}
             aria-pressed={haptics.enabled}
-            className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               haptics.enabled
                 ? 'bg-amber-500 text-zinc-950'
                 : 'border border-zinc-700 bg-[#09090B] text-zinc-300'
@@ -1116,7 +1170,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
         {haptics.enabled && (
           <div
-            className="flex items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#09090B] w-fit"
+            className="grid grid-cols-3 sm:flex items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#09090B] w-full sm:w-fit"
             role="group"
             aria-label={t('Intenzita vibrací', 'Vibration intensity')}
           >
@@ -1131,7 +1185,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => handleSelectIntensity(opt.id)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer text-center ${
                   haptics.intensity === opt.id
                     ? 'bg-zinc-800 text-zinc-100'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -1148,9 +1202,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {isNativeAndroid && (
         <section
           aria-label={t('Výchozí editor fotek', 'Default photo editor')}
-          className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-3"
+          className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-3"
         >
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
             <div className="space-y-1 min-w-0">
               <h2 className="font-display text-lg font-semibold text-zinc-100">
                 {t('Výchozí editor fotek', 'Default photo editor')}
@@ -1167,11 +1221,11 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     )}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setIsEditorPickerOpen(true)}
-                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-normal sm:whitespace-nowrap text-center shrink-0 cursor-pointer ${
                   preferredEditor
                     ? 'border border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
                     : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
@@ -1195,7 +1249,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           'Částečný reset postupu ve složkách',
           'Partial folder progress reset'
         )}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
       >
         <div className="space-y-1">
           <h2 className="font-display text-lg font-semibold text-zinc-100">
@@ -1394,9 +1448,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {/* 5. Cache Storage, Retention Rules & Remembered Series */}
       <section
         aria-label={t('Úložiště a paměť sérií', 'Cache & series memory')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-4"
       >
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
           <div className="space-y-1 min-w-0">
             <h2 className="font-display text-lg font-semibold text-zinc-100">
               {t('Úložiště a paměť sérií', 'Cache & series memory')}
@@ -1408,7 +1462,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               )}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
             <span className="font-mono text-base font-semibold text-amber-300 tabular-nums">
               {isLoadingCacheStats && !cacheStats
                 ? '…'
@@ -1609,7 +1663,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="font-medium text-zinc-200 truncate">
+                      <p className="font-medium text-zinc-200 break-words sm:truncate">
                         {f.folderName}
                       </p>
                       {folderPath && (
@@ -1650,14 +1704,14 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           <p className="text-xs text-amber-300 leading-relaxed">{cacheNotice}</p>
         )}
 
-        <div className="pt-1 flex flex-wrap items-center gap-2.5">
+        <div className="pt-1 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
           <button
             type="button"
             onClick={() => void handlePurgeCulledDetails()}
             disabled={
               isPurgingCulled || (cacheStats?.detailCulledPendingCount || 0) === 0
             }
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-xs font-semibold hover:border-zinc-500 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 text-xs font-semibold hover:border-zinc-500 transition-colors inline-flex items-center justify-center gap-2 text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Trash2 className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
             <span>
@@ -1674,17 +1728,17 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               disabled={
                 isClearingAllCache || (cacheStats?.totalBytes || 0) === 0
               }
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-xs font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl border border-zinc-800 text-zinc-400 text-xs font-medium hover:text-rose-300 hover:border-rose-500/40 transition-colors text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               {t('Vymazat celou mezipaměť', 'Clear all cache')}
             </button>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => void handleConfirmClearAllCache()}
                 disabled={isClearingAllCache}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] w-full sm:w-auto px-4 py-2 rounded-xl bg-rose-500 text-white text-xs font-semibold hover:bg-rose-400 transition-colors text-center whitespace-normal sm:whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 {isClearingAllCache
                   ? t('Mažu…', 'Clearing…')
@@ -1693,7 +1747,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmClearAllCache(false)}
-                className="min-h-[44px] px-3 py-2 rounded-xl border border-zinc-700 text-zinc-300 text-xs font-medium hover:text-white cursor-pointer"
+                className="min-h-[44px] w-full sm:w-auto px-3 py-2 rounded-xl border border-zinc-700 text-zinc-300 text-xs font-medium hover:text-white cursor-pointer"
               >
                 {t('Zrušit', 'Cancel')}
               </button>
@@ -1705,7 +1759,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {/* 6. Device Install & Version Info */}
       <section
         aria-label={t('O aplikaci', 'About')}
-        className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
       >
         <div className="flex items-center gap-3.5 min-w-0">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-800/90 text-zinc-200">

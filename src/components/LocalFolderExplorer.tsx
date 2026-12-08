@@ -1126,8 +1126,8 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
 
       {/* Android One-Time All-Files Permission Card (disappears immediately once granted) */}
       {isNative && !hasAllFilesAccess && !loadingRoots && (
-        <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-5 sm:p-6 space-y-4">
-          <div className="flex items-start gap-3.5">
+        <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-3.5 sm:p-6 space-y-3.5 sm:space-y-4">
+          <div className="flex items-start gap-3 sm:gap-3.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400">
               <ShieldCheck className="w-5 h-5" aria-hidden="true" />
             </div>
@@ -1147,12 +1147,12 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={() => void handleRequestAllFiles()}
               disabled={requestingPermission}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-amber-500"
+              className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-sm font-semibold inline-flex items-center justify-center gap-2 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-amber-500"
             >
               <HardDrive className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>
@@ -1169,7 +1169,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
               type="button"
               onClick={handleAttachExternalRoot}
               disabled={attachingRoot}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-zinc-500 hover:text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-zinc-500 hover:text-white text-sm font-medium inline-flex items-center justify-center gap-2 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <Usb className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
               <span>
@@ -1187,7 +1187,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
           <div
             role="tablist"
             aria-label={t('Dostupná úložiště', 'Available storage volumes')}
-            className="flex flex-wrap items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#141417]"
+            className="flex flex-wrap items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#141417] w-full sm:w-auto"
           >
             {roots.map((root) => {
               const isSelected = activeRoot?.id === root.id;
@@ -1196,13 +1196,13 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                 root.kind === 'web-handle' ||
                 root.kind === 'web-virtual';
               return (
-                <div key={root.id} className="inline-flex items-center">
+                <div key={root.id} className="inline-flex items-center max-w-full">
                   <button
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
                     onClick={() => selectRootAndOpen(root)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 text-left transition-colors whitespace-normal sm:whitespace-nowrap sm:shrink-0 cursor-pointer ${
                       isSelected
                         ? 'bg-zinc-800 text-zinc-100'
                         : 'text-zinc-400 hover:text-zinc-200'
@@ -1216,7 +1216,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                         aria-hidden="true"
                       />
                     )}
-                    <span className="truncate max-w-[180px]">
+                    <span className="break-words sm:truncate sm:max-w-[180px]">
                       {getRootDisplayLabel(root)}
                     </span>
                   </button>
@@ -1361,7 +1361,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                       type="button"
                       onClick={() => handleBreadcrumbClick(idx)}
                       disabled={isLast}
-                      className={`min-h-[36px] px-2 py-1 rounded-lg transition-colors truncate max-w-[200px] ${
+                      className={`min-h-[36px] px-2 py-1 rounded-lg transition-colors text-left break-words sm:truncate sm:max-w-[200px] ${
                         isLast
                           ? 'font-semibold text-zinc-100 cursor-default'
                           : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 cursor-pointer'
@@ -1415,20 +1415,20 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
 
           {/* Current Folder Action Bar */}
           {listing && currentNode && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-zinc-800 bg-[#141417] p-4">
-              <div className="flex items-center gap-3 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 rounded-2xl border border-zinc-800 bg-[#141417] p-3 sm:p-4">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400">
                   <Images className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-zinc-100 truncate">
+                  <p className="text-sm font-semibold text-zinc-100 break-words sm:truncate">
                     {t('Aktuální složka', 'Current folder')}:{' '}
                     {breadcrumbs.length === 1 &&
                     activeRoot.volumeType === 'internal'
                       ? t('Interní úložiště', 'Internal Storage')
                       : listing.name}
                   </p>
-                  <p className="text-xs text-zinc-400 tabular-nums truncate mt-0.5">
+                  <p className="text-xs text-zinc-400 tabular-nums leading-snug sm:truncate mt-0.5">
                     {listing.photos.length > 0 ? (
                       <>
                         {formatNumber(listing.photos.length)}{' '}
@@ -1471,7 +1471,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                 {(!fixedMode || fixedMode === 'select') && (
                   <button
                     type="button"
@@ -1493,7 +1493,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                         'select'
                       )
                     }
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-sm inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Star
                       className="w-4 h-4 fill-current shrink-0"
@@ -1528,7 +1528,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                         'delete'
                       )
                     }
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-500 text-white hover:bg-rose-400 font-semibold text-sm inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-rose-500 text-white hover:bg-rose-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>
@@ -1633,37 +1633,37 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                   return (
                     <li
                       key={sub.id}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 hover:bg-zinc-800/35 transition-colors"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 sm:px-4 py-3 hover:bg-zinc-800/35 transition-colors"
                     >
                       <button
                         type="button"
                         onClick={() => handleEnterSubfolder(sub)}
-                        className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer min-h-[44px] focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg"
+                        className="flex items-start sm:items-center gap-3 sm:gap-3.5 min-w-0 flex-1 text-left cursor-pointer min-h-[44px] focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg"
                       >
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-800/80 text-zinc-200">
                           <Folder className="w-5 h-5" aria-hidden="true" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium text-zinc-100 truncate">
+                          <p className="text-sm font-medium text-zinc-100 break-words sm:truncate">
                             {sub.name}
                           </p>
-                          <p className="text-xs text-zinc-400 tabular-nums truncate mt-0.5">
+                          <p className="text-xs text-zinc-400 tabular-nums leading-snug sm:truncate mt-0.5">
                             {metaParts.length > 0
                               ? metaParts.join(' · ')
                               : t('Otevřít složku', 'Open folder')}
                           </p>
                         </div>
                         <ChevronRight
-                          className="w-4 h-4 text-zinc-500 shrink-0 sm:hidden"
+                          className="w-4 h-4 text-zinc-500 shrink-0 mt-1 sm:mt-0 sm:hidden"
                           aria-hidden="true"
                         />
                       </button>
 
-                      <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                      <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto sm:self-auto shrink-0">
                         <button
                           type="button"
                           onClick={() => handleEnterSubfolder(sub)}
-                          className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white rounded-lg border border-zinc-800 hover:border-zinc-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white rounded-lg border border-zinc-800 hover:border-zinc-700 inline-flex items-center justify-center transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           {t('Otevřít', 'Open')}
                         </button>
@@ -1692,7 +1692,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                                 'select'
                               )
                             }
-                            className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                           >
                             <Star
                               className="w-3.5 h-3.5 fill-current shrink-0"
@@ -1730,7 +1730,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                                 'delete'
                               )
                             }
-                            className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                           >
                             <Trash2
                               className="w-3.5 h-3.5 shrink-0"
@@ -1749,7 +1749,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
 
           {/* Interactive Photo Preview Grid with Seamless Automatic Infinite Scroll */}
           {!loadingDir && listing && listing.photos.length > 0 && (
-            <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-4 sm:p-5 space-y-3.5">
+            <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-3 sm:p-5 space-y-3.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="font-display text-sm sm:text-base font-semibold text-zinc-100">
                   {t('Fotky v této složce', 'Photos in this folder')}

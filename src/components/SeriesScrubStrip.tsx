@@ -634,7 +634,7 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
     >
       {/* Top Bar of Open Series */}
       <div
-        className={`flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 border-b border-zinc-800/90 text-[11px] sm:text-xs ${
+        className={`flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 border-b border-zinc-800/90 text-[11px] sm:text-xs overflow-x-auto no-scrollbar ${
           isMultiSelectMode ? 'bg-emerald-500/12' : 'bg-amber-500/10'
         }`}
       >

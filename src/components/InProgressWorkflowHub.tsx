@@ -465,11 +465,11 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
   };
 
   return (
-    <main className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-5 pb-24 md:pb-12 space-y-6">
+    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-4 sm:space-y-6">
       {/* Page Header */}
-      <div className="pb-5 border-b border-zinc-800/80 flex items-start justify-between gap-4">
+      <div className="pb-3.5 sm:pb-5 border-b border-zinc-800/80 flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-50 [text-wrap:balance]">
+          <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-zinc-50 [text-wrap:balance]">
             {isDeleteMode
               ? t('Rozpracované mazání', 'In-Progress Deletion')
               : t('Rozpracovaný výběr', 'In-Progress Selection')}
@@ -537,7 +537,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
         </div>
 
         {items.length === 0 ? (
-          <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-6 sm:p-8 space-y-5">
+          <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-4 sm:p-8 space-y-4 sm:space-y-5">
             <div className="space-y-1.5 max-w-xl">
               <p className="font-display text-base sm:text-lg font-semibold text-zinc-100">
                 {isDeleteMode
@@ -563,11 +563,11 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
               <button
                 type="button"
                 onClick={onNavigatePhone}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <HardDrive className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{t('Lokální úložiště', 'Local Storage')}</span>
@@ -575,7 +575,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
               <button
                 type="button"
                 onClick={onNavigateDrive}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-100 hover:border-zinc-500 hover:bg-zinc-900 text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-100 hover:border-zinc-500 hover:bg-zinc-900 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Cloud
                   className="w-4 h-4 text-sky-300 shrink-0"
@@ -633,13 +633,13 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                 return (
                   <li
                     key={`${item.source}:${item.folderId}`}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 hover:bg-zinc-800/35 transition-colors"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-3 sm:py-3.5 hover:bg-zinc-800/35 transition-colors"
                   >
                     <button
                       type="button"
                       disabled={isReopening}
                       onClick={() => void handleOpenItem(item)}
-                      className="flex items-start gap-3.5 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg disabled:opacity-60"
+                      className="flex items-start gap-3 sm:gap-3.5 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg disabled:opacity-60"
                     >
                       <div
                         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl mt-0.5 ${
@@ -655,7 +655,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium text-zinc-100 truncate">
+                        <p className="text-sm font-medium text-zinc-100 break-words sm:truncate">
                           {item.folderName}
                         </p>
                         {item.folderPath && (
@@ -667,7 +667,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                           </p>
                         )}
                         <p
-                          className={`tabular-nums truncate ${
+                          className={`tabular-nums leading-snug sm:truncate ${
                             item.folderPath
                               ? 'text-[11px] text-zinc-500 mt-1'
                               : 'text-xs text-zinc-400 mt-0.5'
@@ -678,12 +678,12 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                       </div>
                     </button>
 
-                    <div className="flex flex-wrap items-center gap-1.5 self-end sm:self-auto shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:self-auto shrink-0">
                       {!isDeleteMode && isCurrentlyActive && pickedCount > 0 && (
                         <button
                           type="button"
                           onClick={onOpenFinishSelection}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                          className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                         >
                           {t(
                             `Uložit výběr (${pickedCount})`,
@@ -696,7 +696,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                         <button
                           type="button"
                           onClick={onOpenFinishTrash}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                          className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[40px] px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                         >
                           {t(
                             `Dokončit mazání (${trashCount})`,
@@ -709,7 +709,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                         type="button"
                         onClick={() => void handleOpenItem(item)}
                         disabled={isReopening}
-                        className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                        className={`flex-1 sm:flex-none min-h-[42px] sm:min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                           isDeleteMode
                             ? 'bg-rose-500 text-white hover:bg-rose-400'
                             : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
@@ -741,7 +741,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
                           `Remove ${item.folderName} from in-progress`
                         )}
                         title={t('Odebrat z rozpracovaných', 'Remove from list')}
-                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition-colors shrink-0 cursor-pointer"
+                        className="min-h-[42px] min-w-[42px] sm:min-h-[40px] sm:min-w-[40px] inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition-colors shrink-0 cursor-pointer"
                       >
                         <X className="w-4 h-4" aria-hidden="true" />
                       </button>
@@ -758,7 +758,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
       {items.length > 0 && (
         <section
           aria-label={t('Otevřít další složku', 'Open another folder')}
-          className="rounded-2xl border border-zinc-800/80 bg-[#141417]/60 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="rounded-2xl border border-zinc-800/80 bg-[#141417]/60 px-3 sm:px-4 py-3 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
         >
           <p className="text-xs text-zinc-400">
             {t(
@@ -766,11 +766,11 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
               'Want to start working on a new folder?'
             )}
           </p>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
             <button
               type="button"
               onClick={onNavigatePhone}
-              className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-zinc-500 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-[40px] px-3.5 py-1.5 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-zinc-500 hover:text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
             >
               <HardDrive
                 className="w-3.5 h-3.5 text-amber-400 shrink-0"
@@ -781,7 +781,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
             <button
               type="button"
               onClick={onNavigateDrive}
-              className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-zinc-500 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-[40px] px-3.5 py-1.5 rounded-xl border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-zinc-500 hover:text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Cloud
                 className="w-3.5 h-3.5 text-sky-300 shrink-0"

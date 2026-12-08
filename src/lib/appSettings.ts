@@ -328,3 +328,131 @@ export function appendContinuousCalibrationFeedback(params: {
   writeGlobalCalibrationState(nextState);
   return nextState;
 }
+
+const PHOTO_OVERLAY_SETTINGS_KEY = 'selectra_photo_overlay_settings_v1';
+const PHOTO_OVERLAY_SETTINGS_EVENT = 'selectra:photo-overlay-settings-changed';
+
+export type HistogramDisplayMode = 'rgb' | 'luma';
+
+export interface PhotoOverlaySettings {
+  showFileName: boolean;
+  showExposure: boolean;
+  showFocalLength: boolean;
+  showCamera: boolean;
+  showLens: boolean;
+  showDateTaken: boolean;
+  showFileDetails: boolean;
+  showHistogram: boolean;
+  histogramMode: HistogramDisplayMode;
+}
+
+export const DEFAULT_PHOTO_OVERLAY_SETTINGS: PhotoOverlaySettings = {
+  showFileName: true,
+  showExposure: true,
+  showFocalLength: true,
+  showCamera: false,
+  showLens: false,
+  showDateTaken: false,
+  showFileDetails: false,
+  showHistogram: false,
+  histogramMode: 'rgb',
+};
+
+function sanitizePhotoOverlaySettings(
+  raw: unknown
+): PhotoOverlaySettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_PHOTO_OVERLAY_SETTINGS };
+  }
+  const r = raw as Partial<PhotoOverlaySettings>;
+  return {
+    showFileName:
+      typeof r.showFileName === 'boolean'
+        ? r.showFileName
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showFileName,
+    showExposure:
+      typeof r.showExposure === 'boolean'
+        ? r.showExposure
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showExposure,
+    showFocalLength:
+      typeof r.showFocalLength === 'boolean'
+        ? r.showFocalLength
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showFocalLength,
+    showCamera:
+      typeof r.showCamera === 'boolean'
+        ? r.showCamera
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showCamera,
+    showLens:
+      typeof r.showLens === 'boolean'
+        ? r.showLens
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showLens,
+    showDateTaken:
+      typeof r.showDateTaken === 'boolean'
+        ? r.showDateTaken
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showDateTaken,
+    showFileDetails:
+      typeof r.showFileDetails === 'boolean'
+        ? r.showFileDetails
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showFileDetails,
+    showHistogram:
+      typeof r.showHistogram === 'boolean'
+        ? r.showHistogram
+        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showHistogram,
+    histogramMode: r.histogramMode === 'luma' ? 'luma' : 'rgb',
+  };
+}
+
+export function readPhotoOverlaySettings(): PhotoOverlaySettings {
+  try {
+    const raw = window.localStorage.getItem(PHOTO_OVERLAY_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_PHOTO_OVERLAY_SETTINGS };
+    return sanitizePhotoOverlaySettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_PHOTO_OVERLAY_SETTINGS };
+  }
+}
+
+export function writePhotoOverlaySettings(
+  settings: PhotoOverlaySettings
+): PhotoOverlaySettings {
+  const clean = sanitizePhotoOverlaySettings(settings);
+  try {
+    window.localStorage.setItem(
+      PHOTO_OVERLAY_SETTINGS_KEY,
+      JSON.stringify(clean)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent<PhotoOverlaySettings>(PHOTO_OVERLAY_SETTINGS_EVENT, {
+        detail: clean,
+      })
+    );
+  } catch {
+    // Ignore CustomEvent issues
+  }
+  return clean;
+}
+
+export function subscribePhotoOverlaySettings(
+  listener: (settings: PhotoOverlaySettings) => void
+): () => void {
+  const handleCustom = (e: Event) => {
+    const custom = e as CustomEvent<PhotoOverlaySettings>;
+    listener(sanitizePhotoOverlaySettings(custom.detail));
+  };
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === PHOTO_OVERLAY_SETTINGS_KEY) {
+      listener(readPhotoOverlaySettings());
+    }
+  };
+  window.addEventListener(PHOTO_OVERLAY_SETTINGS_EVENT, handleCustom);
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    window.removeEventListener(PHOTO_OVERLAY_SETTINGS_EVENT, handleCustom);
+    window.removeEventListener('storage', handleStorage);
+  };
+}
+

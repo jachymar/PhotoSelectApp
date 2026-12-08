@@ -105,18 +105,18 @@ export const PhotoEditorPickerModal: React.FC<PhotoEditorPickerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md max-h-[82vh] flex flex-col rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl overflow-hidden"
+        className="w-full max-w-md max-h-[85dvh] sm:max-h-[82vh] flex flex-col rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-zinc-800/80">
+        <div className="flex items-start justify-between gap-3 px-3.5 sm:px-4 py-3 sm:py-3.5 border-b border-zinc-800/80">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Pencil className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="truncate">
+              <span className="break-words sm:truncate">
                 {tr('Výchozí editor fotek', 'Default photo editor')}
               </span>
             </div>
@@ -200,8 +200,8 @@ export const PhotoEditorPickerModal: React.FC<PhotoEditorPickerModalProps> = ({
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium truncate">{app.label}</div>
-                    <div className="text-[11px] text-zinc-500 truncate">
+                    <div className="text-sm font-medium break-words sm:truncate">{app.label}</div>
+                    <div className="text-[11px] text-zinc-500 break-words sm:truncate">
                       {app.isKnownEditor
                         ? tr('Doporučený editor fotek', 'Recommended photo editor')
                         : app.packageName}
@@ -216,12 +216,12 @@ export const PhotoEditorPickerModal: React.FC<PhotoEditorPickerModalProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-zinc-800/80 bg-zinc-950/90">
+        <div className="flex items-center justify-between gap-2 px-3.5 sm:px-4 py-3 border-t border-zinc-800/80 bg-zinc-950/90">
           {currentEditor && onClear ? (
             <button
               type="button"
               onClick={onClear}
-              className="px-3 py-2 rounded-lg text-xs font-medium text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors"
+              className="min-h-[42px] sm:min-h-0 px-3 py-2 rounded-lg text-xs font-medium text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors"
             >
               {tr('Zrušit výchozí', 'Clear default')}
             </button>
@@ -231,7 +231,7 @@ export const PhotoEditorPickerModal: React.FC<PhotoEditorPickerModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-2 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors"
+            className="min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors"
           >
             {tr('Zavřít', 'Close')}
           </button>

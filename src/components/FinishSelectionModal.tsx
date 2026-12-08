@@ -1711,7 +1711,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             <div className="min-w-0">
               <h2
                 id="finish-modal-title"
-                className="font-display text-sm sm:text-lg font-semibold text-zinc-100 truncate"
+                className="font-display text-sm sm:text-lg font-semibold text-zinc-100 break-words sm:truncate"
               >
                 {selectionKind === 'kept'
                   ? isEn
@@ -1850,11 +1850,11 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 >
                   <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                     <FolderPlus className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="truncate">
+                    <span className="break-words sm:truncate">
                       {t('Podsložka', 'Subfolder')}
                     </span>
                   </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                  <p className="mt-0.5 text-[11px] text-zinc-400 break-words sm:truncate">
                     {folder?.name
                       ? `${folder.name} / ${cleanFolderName}`
                       : isEn
@@ -1875,11 +1875,11 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 >
                   <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                     <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="truncate">
+                    <span className="break-words sm:truncate">
                       {t('Jiná složka', 'Another folder')}
                     </span>
                   </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                  <p className="mt-0.5 text-[11px] text-zinc-400 break-words sm:truncate">
                     {t(
                       'Vybrat složku jinde',
                       'Pick a folder elsewhere'
@@ -1899,11 +1899,11 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 >
                   <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                     <CloudUpload className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="truncate">
+                    <span className="break-words sm:truncate">
                       {t('Google Fotky', 'Google Photos')}
                     </span>
                   </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                  <p className="mt-0.5 text-[11px] text-zinc-400 break-words sm:truncate">
                     {t(
                       'Nahrát přímo do alba / knihovny',
                       'Upload to album or library'
@@ -1917,9 +1917,9 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             {destinationMode === 'google-photos' && (
               <div className="mt-2 pt-3 border-t border-zinc-800/90 space-y-3">
                 {/* Account Connection Row */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#141417] p-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-2 rounded-xl border border-zinc-800 bg-[#141417] p-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-zinc-200 truncate">
+                    <p className="text-xs font-semibold text-zinc-200 break-words sm:truncate">
                       {photosSession
                         ? `${t('Připojeno k Google Fotkám:', 'Connected to Google Photos:')} ${photosSession.email || t('Google účet', 'Google account')}`
                         : t(
@@ -1939,13 +1939,13 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                           )}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 w-full sm:w-auto shrink-0">
                     {photosSession ? (
                       <button
                         type="button"
                         disabled={isConnectingPhotos || isProcessing}
                         onClick={() => void handleConnectGooglePhotos(true)}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-40"
+                        className="w-full sm:w-auto min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:bg-zinc-800 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                       >
                         {isConnectingPhotos
                           ? t('Připojuji…', 'Connecting…')
@@ -1956,7 +1956,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                         type="button"
                         disabled={isConnectingPhotos || isProcessing}
                         onClick={() => void handleConnectGooglePhotos(false)}
-                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                        className="w-full sm:w-auto min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
                       >
                         {isConnectingPhotos ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1976,7 +1976,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 {/* Target inside Google Photos: New album / Existing Selectra album / Library only */}
                 <div className="space-y-2">
                   <div
-                    className="grid grid-cols-3 gap-1.5 p-1 rounded-xl border border-zinc-800 bg-[#141417]"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl border border-zinc-800 bg-[#141417]"
                     role="group"
                     aria-label={t(
                       'Cíl v Google Fotkách',
@@ -2335,7 +2335,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 ) : isAndroidSaf ? (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-[#141417] p-3">
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-zinc-200 truncate">
+                      <p className="text-xs font-semibold text-zinc-200 break-words sm:truncate">
                         {externalSafFolder
                           ? `${t('Vybraná složka:', 'Selected folder:')} ${externalSafFolder.name}`
                           : t(
@@ -2343,14 +2343,14 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                               'No destination folder selected yet'
                             )}
                       </p>
-                      <p className="text-[11px] text-zinc-400 truncate">
+                      <p className="text-[11px] text-zinc-400 break-words sm:truncate">
                         {t('Cíl:', 'Target:')} {targetDisplayLabel}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => void handlePickExternalSafFolder()}
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors shrink-0 cursor-pointer"
+                      className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 inline-flex items-center justify-center text-center transition-colors shrink-0 cursor-pointer"
                     >
                       {externalSafFolder
                         ? t('Změnit cílovou složku…', 'Change folder…')
@@ -2364,7 +2364,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                   <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#141417] p-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-zinc-200 truncate">
+                        <p className="text-xs font-semibold text-zinc-200 break-words sm:truncate">
                           {externalWebDirHandle
                             ? `${t('Vybraná složka:', 'Selected folder:')} ${externalWebDirHandle.name}`
                             : t(
@@ -2372,14 +2372,14 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                                 'Choose any folder on your device'
                               )}
                         </p>
-                        <p className="text-[11px] text-zinc-400 truncate">
+                        <p className="text-[11px] text-zinc-400 break-words sm:truncate">
                           {t('Cíl:', 'Target:')} {targetDisplayLabel}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => void handlePickExternalWebDirectory()}
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors shrink-0 cursor-pointer"
+                        className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 inline-flex items-center justify-center text-center transition-colors shrink-0 cursor-pointer"
                       >
                         {externalWebDirHandle
                           ? t('Změnit cílovou složku…', 'Change folder…')
@@ -2430,7 +2430,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 : `Formát pro export do „${targetDisplayLabel}“`}
             </p>
             <div
-              className="grid grid-cols-3 gap-1.5 p-1 rounded-xl border border-zinc-800 bg-[#09090B]"
+              className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl border border-zinc-800 bg-[#09090B]"
               role="group"
               aria-label={t(
                 'Vyberte formát souborů pro export',
@@ -2442,7 +2442,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 disabled={isProcessing || pickedFiles.length === 0}
                 onClick={() => setExportFormat('all')}
                 aria-pressed={exportFormat === 'all'}
-                className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`min-h-[40px] sm:min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap tabular-nums disabled:opacity-40 disabled:cursor-not-allowed ${
                   exportFormat === 'all'
                     ? 'bg-amber-500 text-zinc-950'
                     : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
@@ -2456,7 +2456,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 disabled={isProcessing || standardFiles.length === 0}
                 onClick={() => setExportFormat('jpg')}
                 aria-pressed={exportFormat === 'jpg'}
-                className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`min-h-[40px] sm:min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap tabular-nums disabled:opacity-40 disabled:cursor-not-allowed ${
                   exportFormat === 'jpg'
                     ? 'bg-amber-500 text-zinc-950'
                     : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
@@ -2470,7 +2470,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 disabled={isProcessing || rawFiles.length === 0}
                 onClick={() => setExportFormat('raw')}
                 aria-pressed={exportFormat === 'raw'}
-                className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`min-h-[40px] sm:min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-normal sm:whitespace-nowrap tabular-nums disabled:opacity-40 disabled:cursor-not-allowed ${
                   exportFormat === 'raw'
                     ? 'bg-amber-500 text-zinc-950'
                     : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
@@ -2496,7 +2496,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
               >
                 <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-2">
                   <Copy className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span className="truncate">
+                  <span className="break-words sm:truncate">
                     {isEn
                       ? `Copy to "${cleanFolderName}"`
                       : `Zkopírovat do „${cleanFolderName}“`}
@@ -2527,7 +2527,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
               >
                 <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-2">
                   <FolderInput className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span className="truncate">
+                  <span className="break-words sm:truncate">
                     {isEn
                       ? `Move to "${cleanFolderName}"`
                       : `Přesunout do „${cleanFolderName}“`}
@@ -2618,8 +2618,8 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
 
           {/* File checklist */}
           <div>
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-medium text-zinc-400 tabular-nums">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
+              <p className="text-xs font-medium text-zinc-400 tabular-nums break-words">
                 {isEn
                   ? `Files for "${isGooglePhotosMode ? targetDisplayLabel : cleanFolderName}" (${selectedFiles.length}/${exportableFilteredFiles.length} new)`
                   : `Soubory pro „${isGooglePhotosMode ? targetDisplayLabel : cleanFolderName}“ (${selectedFiles.length}/${exportableFilteredFiles.length} nových)`}
@@ -2629,7 +2629,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                   type="button"
                   disabled={isProcessing || isCheckingExisting}
                   onClick={handleToggleSelectAllInView}
-                  className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer disabled:opacity-40"
+                  className="text-xs text-amber-400 hover:text-amber-300 cursor-pointer disabled:opacity-40 self-start sm:self-auto shrink-0"
                 >
                   {allExportableSelected
                     ? t('Odznačit nové', 'Uncheck new')
@@ -2794,12 +2794,12 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
           ) : (
             <span />
           )}
-          <div className="flex items-center justify-end gap-2 sm:gap-3">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 sm:gap-3 w-full sm:w-auto">
           <button
             type="button"
             onClick={onCancel}
             disabled={isProcessing || isExportingReadOnly}
-            className="min-h-[42px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border border-zinc-700 text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-40"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium rounded-lg border border-zinc-700 text-zinc-300 hover:text-white hover:bg-zinc-800 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
           >
             {t('Zavřít', 'Close')}
           </button>
@@ -2816,13 +2816,13 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 photosTargetMode === 'existing-album' &&
                 !selectedPhotosAlbumId)
             }
-            className="min-h-[42px] inline-flex items-center gap-2 px-3.5 sm:px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 transition-colors cursor-pointer disabled:opacity-40 tabular-nums max-w-[72vw] sm:max-w-none"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 text-center px-3.5 sm:px-5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 transition-colors cursor-pointer disabled:opacity-40 tabular-nums"
           >
             {isGooglePhotosMode ? (
               isProcessing ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span className="truncate">
+                  <span className="break-words sm:truncate">
                     {t('Nahrávám do Google Fotek', 'Uploading to Google Photos')} (
                     {progress.done}/{progress.total})…
                   </span>
@@ -2830,7 +2830,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
               ) : (
                 <>
                   <CloudUpload className="w-4 h-4 shrink-0" />
-                  <span className="truncate">
+                  <span className="break-words sm:truncate">
                     {isEn
                       ? `Upload to Google Photos (${formatNumber(selectedFiles.length)})`
                       : `Nahrát do Google Fotek (${formatNumber(selectedFiles.length)})`}
@@ -2840,7 +2840,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             ) : isReadOnlyLocal ? (
               <>
                 <Share2 className="w-4 h-4 shrink-0" />
-                <span className="truncate">
+                <span className="break-words sm:truncate">
                   {isExportingReadOnly
                     ? t('Exportuji…', 'Exporting…')
                     : `${t('Exportovat / sdílet', 'Export / Share')} (${formatNumber(selectedFiles.length)})`}
@@ -2849,7 +2849,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             ) : isProcessing ? (
               <>
                 <FolderPlus className="w-4 h-4 shrink-0" />
-                <span className="truncate">
+                <span className="break-words sm:truncate">
                   {t('Zpracovávám', 'Processing')} ({progress.done}/
                   {progress.total})…
                 </span>
@@ -2857,7 +2857,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             ) : transferMode === 'move' ? (
               <>
                 <FolderInput className="w-4 h-4 shrink-0" />
-                <span className="truncate">
+                <span className="break-words sm:truncate">
                   {isEn
                     ? `Move to "${cleanFolderName}" (${formatNumber(selectedFiles.length)})`
                     : `Přesunout do „${cleanFolderName}“ (${formatNumber(selectedFiles.length)})`}
@@ -2866,7 +2866,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
             ) : (
               <>
                 <FolderPlus className="w-4 h-4 shrink-0" />
-                <span className="truncate">
+                <span className="break-words sm:truncate">
                   {isEn
                     ? `Copy to "${cleanFolderName}" (${formatNumber(selectedFiles.length)})`
                     : `Zkopírovat do „${cleanFolderName}“ (${formatNumber(selectedFiles.length)})`}
