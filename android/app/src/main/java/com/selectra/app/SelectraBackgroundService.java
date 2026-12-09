@@ -16,7 +16,6 @@ import android.media.MediaScannerConnection;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
@@ -44,6 +43,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -160,7 +160,7 @@ public class SelectraBackgroundService extends Service {
     private static boolean isTrustedGoogleHost(@Nullable String urlStr) {
         if (urlStr == null) return false;
         try {
-            URL u = new URL(urlStr);
+            URL u = URI.create(urlStr).toURL();
             if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
             String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
             return host.endsWith(".googleapis.com")
@@ -495,11 +495,7 @@ public class SelectraBackgroundService extends Service {
 
     private void stopForegroundCompat() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-            } else {
-                stopForeground(true);
-            }
+            stopForeground(STOP_FOREGROUND_REMOVE);
         } catch (Exception ignored) {
         }
     }
@@ -1618,7 +1614,7 @@ public class SelectraBackgroundService extends Service {
         for (int redirectHop = 0; redirectHop < 3; redirectHop++) {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(currentUrl);
+                URL url = URI.create(currentUrl).toURL();
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("POST");
@@ -1754,7 +1750,7 @@ public class SelectraBackgroundService extends Service {
             for (int redirectHop = 0; redirectHop < 4; redirectHop++) {
                 HttpURLConnection conn = null;
                 try {
-                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn = (HttpURLConnection) URI.create(currentUrl).toURL().openConnection();
                     conn.setInstanceFollowRedirects(false);
                     conn.setConnectTimeout(25000);
                     conn.setReadTimeout(120000);
@@ -1977,21 +1973,16 @@ public class SelectraBackgroundService extends Service {
         try {
             ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return true;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Network active = cm.getActiveNetwork();
-                if (active == null) return false;
-                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                if (caps == null) return false;
-                // Explicitly allow Wi-Fi, Cellular (mobile data), Ethernet, VPN
-                boolean hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-                return hasTransport && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-            } else {
-                NetworkInfo info = cm.getActiveNetworkInfo();
-                return info != null && info.isConnected();
-            }
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) return false;
+            // Explicitly allow Wi-Fi, Cellular (mobile data), Ethernet, VPN
+            boolean hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+            return hasTransport && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
         } catch (Exception e) {
             return true;
         }
@@ -2073,7 +2064,7 @@ public class SelectraBackgroundService extends Service {
         for (int redirectHop = 0; redirectHop < 3; redirectHop++) {
             HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn = (HttpURLConnection) URI.create(currentUrl).toURL().openConnection();
                 conn.setInstanceFollowRedirects(false);
                 // Android's HttpURLConnection supports PATCH on API 21+, use X-HTTP-Method-Override if needed
                 if ("PATCH".equalsIgnoreCase(currentMethod)) {

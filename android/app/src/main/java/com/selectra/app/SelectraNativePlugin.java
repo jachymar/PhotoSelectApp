@@ -71,6 +71,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
@@ -3049,47 +3050,79 @@ public class SelectraNativePlugin extends Plugin {
         }
 
         try {
-            Vibrator vibrator;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                VibratorManager vm = (VibratorManager) getContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-                vibrator = vm != null ? vm.getDefaultVibrator() : null;
-            } else {
-                vibrator = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
-            }
+            Vibrator vibrator = getSystemVibratorCompat();
             if (vibrator != null && vibrator.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator.vibrate(VibrationEffect.createOneShot(durationMs, amplitude));
-                } else {
-                    vibrator.vibrate(durationMs);
-                }
+                vibrateOneShotCompat(vibrator, durationMs, amplitude);
             }
         } catch (Exception ignored) {
         }
         call.resolve();
     }
 
+    @SuppressWarnings("deprecation")
+    private Vibrator getSystemVibratorCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager vm = (VibratorManager) getContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            return vm != null ? vm.getDefaultVibrator() : null;
+        }
+        return (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void vibrateOneShotCompat(Vibrator vibrator, long durationMs, int amplitude) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(durationMs, amplitude));
+        } else {
+            vibrator.vibrate(durationMs);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageInfo getPackageInfoCompat(PackageManager pm, String packageName, int flags)
+        throws PackageManager.NameNotFoundException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags));
+        }
+        return pm.getPackageInfo(packageName, flags);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static List<ResolveInfo> queryIntentActivitiesCompat(PackageManager pm, Intent intent, int flags) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags));
+        }
+        return pm.queryIntentActivities(intent, flags);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long getVersionCodeCompat(PackageInfo pInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return pInfo.getLongVersionCode();
+        }
+        return pInfo.versionCode;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Signature[] getApkSignaturesCompat(PackageManager pm, String packageName)
+        throws PackageManager.NameNotFoundException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageInfo pi = getPackageInfoCompat(pm, packageName, PackageManager.GET_SIGNING_CERTIFICATES);
+            if (pi.signingInfo != null) {
+                return pi.signingInfo.hasMultipleSigners()
+                    ? pi.signingInfo.getApkContentsSigners()
+                    : pi.signingInfo.getSigningCertificateHistory();
+            }
+            return null;
+        }
+        PackageInfo pi = pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES);
+        return pi.signatures;
+    }
+
     private String getApkSigningSha1() {
         try {
             Context ctx = getContext();
             PackageManager pm = ctx.getPackageManager();
-            Signature[] sigs = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                PackageInfo pi = pm.getPackageInfo(
-                    ctx.getPackageName(),
-                    PackageManager.GET_SIGNING_CERTIFICATES
-                );
-                if (pi.signingInfo != null) {
-                    sigs = pi.signingInfo.hasMultipleSigners()
-                        ? pi.signingInfo.getApkContentsSigners()
-                        : pi.signingInfo.getSigningCertificateHistory();
-                }
-            } else {
-                PackageInfo pi = pm.getPackageInfo(
-                    ctx.getPackageName(),
-                    PackageManager.GET_SIGNATURES
-                );
-                sigs = pi.signatures;
-            }
+            Signature[] sigs = getApkSignaturesCompat(pm, ctx.getPackageName());
             if (sigs != null && sigs.length > 0 && sigs[0] != null) {
                 MessageDigest md = MessageDigest.getInstance("SHA-1");
                 byte[] digest = md.digest(sigs[0].toByteArray());
@@ -3293,13 +3326,8 @@ public class SelectraNativePlugin extends Plugin {
         try {
             Context ctx = getContext();
             PackageManager pm = ctx.getPackageManager();
-            PackageInfo pInfo = pm.getPackageInfo(ctx.getPackageName(), 0);
-            long vCode;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                vCode = pInfo.getLongVersionCode();
-            } else {
-                vCode = pInfo.versionCode;
-            }
+            PackageInfo pInfo = getPackageInfoCompat(pm, ctx.getPackageName(), 0);
+            long vCode = getVersionCodeCompat(pInfo);
             boolean canInstall = true;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 canInstall = pm.canRequestPackageInstalls();
@@ -3372,7 +3400,7 @@ public class SelectraNativePlugin extends Plugin {
                 String currentUrlStr = apkUrl.trim();
                 int redirects = 0;
                 while (true) {
-                    URL urlObj = new URL(currentUrlStr);
+                    URL urlObj = URI.create(currentUrlStr).toURL();
                     conn = (HttpURLConnection) urlObj.openConnection();
                     conn.setInstanceFollowRedirects(false);
                     conn.setConnectTimeout(20000);
@@ -3398,7 +3426,7 @@ public class SelectraNativePlugin extends Plugin {
                         if (location == null || location.isEmpty() || redirects >= 6) {
                             throw new Exception("Neplatné přesměrování při stahování APK.");
                         }
-                        currentUrlStr = new URL(urlObj, location).toString();
+                        currentUrlStr = urlObj.toURI().resolve(location).toURL().toString();
                         redirects++;
                         continue;
                     }
@@ -3768,7 +3796,7 @@ public class SelectraNativePlugin extends Plugin {
                 String urlStr = "https://www.googleapis.com/drive/v3/files/"
                     + URLEncoder.encode(driveFileId.trim(), "UTF-8")
                     + "?alt=media&supportsAllDrives=true";
-                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                HttpURLConnection conn = (HttpURLConnection) URI.create(urlStr).toURL().openConnection();
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(90000);
                 conn.setRequestProperty("Authorization", "Bearer " + accessToken.trim());
@@ -4141,7 +4169,7 @@ public class SelectraNativePlugin extends Plugin {
 
                 Intent editIntent = new Intent(Intent.ACTION_EDIT);
                 editIntent.setType("image/*");
-                List<ResolveInfo> editInfos = pm.queryIntentActivities(editIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                List<ResolveInfo> editInfos = queryIntentActivitiesCompat(pm, editIntent, PackageManager.MATCH_DEFAULT_ONLY);
                 for (ResolveInfo ri : editInfos) {
                     if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
                     String pkg = ri.activityInfo.packageName;
@@ -4162,7 +4190,7 @@ public class SelectraNativePlugin extends Plugin {
 
                 Intent sendImgIntent = new Intent(Intent.ACTION_SEND);
                 sendImgIntent.setType("image/*");
-                List<ResolveInfo> sendInfos = pm.queryIntentActivities(sendImgIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                List<ResolveInfo> sendInfos = queryIntentActivitiesCompat(pm, sendImgIntent, PackageManager.MATCH_DEFAULT_ONLY);
                 for (ResolveInfo ri : sendInfos) {
                     if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
                     String pkg = ri.activityInfo.packageName;
@@ -4180,7 +4208,7 @@ public class SelectraNativePlugin extends Plugin {
 
                 Intent sendAnyIntent = new Intent(Intent.ACTION_SEND);
                 sendAnyIntent.setType("*/*");
-                List<ResolveInfo> sendAnyInfos = pm.queryIntentActivities(sendAnyIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                List<ResolveInfo> sendAnyInfos = queryIntentActivitiesCompat(pm, sendAnyIntent, PackageManager.MATCH_DEFAULT_ONLY);
                 for (ResolveInfo ri : sendAnyInfos) {
                     if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
                     String pkg = ri.activityInfo.packageName;
@@ -4565,7 +4593,7 @@ public class SelectraNativePlugin extends Plugin {
         ioExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL("https://photoslibrary.googleapis.com" + path);
+                URL url = URI.create("https://photoslibrary.googleapis.com" + path).toURL();
                 conn = (HttpURLConnection) url.openConnection();
                 String cleanMethod = "POST".equalsIgnoreCase(method) ? "POST" : "GET";
                 conn.setRequestMethod(cleanMethod);
@@ -4664,7 +4692,7 @@ public class SelectraNativePlugin extends Plugin {
                     throw new Exception("Soubor je prázdný a nelze ho nahrát.");
                 }
 
-                URL uploadUrl = new URL("https://photoslibrary.googleapis.com/v1/uploads");
+                URL uploadUrl = URI.create("https://photoslibrary.googleapis.com/v1/uploads").toURL();
                 conn = (HttpURLConnection) uploadUrl.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);

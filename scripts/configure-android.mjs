@@ -93,6 +93,7 @@ const cleanMainActivityJava = `package com.selectra.app;
 
 import android.content.Intent;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Window;
 import android.webkit.WebSettings;
@@ -103,6 +104,14 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    @SuppressWarnings("deprecation")
+    private static void applyLegacySystemBarColors(Window window, int color) {
+        if (Build.VERSION.SDK_INT < 35) {
+            window.setStatusBarColor(color);
+            window.setNavigationBarColor(color);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(SelectraNativePlugin.class);
@@ -118,8 +127,7 @@ public class MainActivity extends BridgeActivity {
         Window window = getWindow();
         if (window != null) {
             int bg = Color.parseColor("#09090B");
-            window.setStatusBarColor(bg);
-            window.setNavigationBarColor(bg);
+            applyLegacySystemBarColors(window, bg);
             WindowInsetsControllerCompat controller =
                 new WindowInsetsControllerCompat(window, window.getDecorView());
             controller.setAppearanceLightStatusBars(false);
@@ -223,7 +231,32 @@ if (fs.existsSync(appGradlePath)) {
     );
   }
 
+  gradle = gradle.replace(/\baaptOptions\s*\{/, 'androidResources {');
+  gradle = gradle.replace(
+    /getDefaultProguardFile\('proguard-android\.txt'\)/g,
+    "getDefaultProguardFile('proguard-android-optimize.txt')"
+  );
+  gradle = gradle.replace(
+    /\n*repositories\s*\{\s*flatDir\s*\{[^}]*\}\s*\}\s*\n*/g,
+    '\n\n'
+  );
+
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
+}
+
+const cordovaPluginsGradlePath = path.join(
+  ANDROID_DIR,
+  'capacitor-cordova-android-plugins',
+  'build.gradle'
+);
+if (fs.existsSync(cordovaPluginsGradlePath)) {
+  let cordovaGradle = fs.readFileSync(cordovaPluginsGradlePath, 'utf8');
+  cordovaGradle = cordovaGradle.replace(/\blintOptions\s*\{/, 'lint {');
+  cordovaGradle = cordovaGradle.replace(
+    /\n\s*flatDir\s*\{[^}]*\}/g,
+    ''
+  );
+  fs.writeFileSync(cordovaPluginsGradlePath, cordovaGradle, 'utf8');
 }
 
 // 4. Patch AndroidManifest.xml (All-Files Access, legacy storage, VIBRATE, APK installer, largeHeap)

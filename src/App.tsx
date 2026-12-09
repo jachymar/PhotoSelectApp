@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useEffect,
   useState,
   useCallback,
@@ -81,20 +83,43 @@ import { isCapacitorNativeApp } from './lib/androidNativeBridge';
 import { AppView, Header } from './components/Header';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PhoneStorageHub } from './components/PhoneStorageHub';
-import { FolderBrowser } from './components/FolderBrowser';
-import { InProgressWorkflowHub } from './components/InProgressWorkflowHub';
-import { AppMenuView } from './components/AppMenuView';
-import { SwipeStudio } from './components/SwipeStudio';
-import {
+import type {
   ExportDestinationMode,
   ExportSelectionKind,
-  FinishSelectionModal,
   LikedTransferMode,
 } from './components/FinishSelectionModal';
-import {
-  FinishTrashModal,
-  TrashExecutionMode,
-} from './components/FinishTrashModal';
+import type { TrashExecutionMode } from './components/FinishTrashModal';
+
+const FolderBrowser = lazy(() =>
+  import('./components/FolderBrowser').then((m) => ({
+    default: m.FolderBrowser,
+  }))
+);
+const InProgressWorkflowHub = lazy(() =>
+  import('./components/InProgressWorkflowHub').then((m) => ({
+    default: m.InProgressWorkflowHub,
+  }))
+);
+const AppMenuView = lazy(() =>
+  import('./components/AppMenuView').then((m) => ({
+    default: m.AppMenuView,
+  }))
+);
+const SwipeStudio = lazy(() =>
+  import('./components/SwipeStudio').then((m) => ({
+    default: m.SwipeStudio,
+  }))
+);
+const FinishSelectionModal = lazy(() =>
+  import('./components/FinishSelectionModal').then((m) => ({
+    default: m.FinishSelectionModal,
+  }))
+);
+const FinishTrashModal = lazy(() =>
+  import('./components/FinishTrashModal').then((m) => ({
+    default: m.FinishTrashModal,
+  }))
+);
 import {
   BackgroundGooglePhotosJobParams,
   BackgroundTaskItem,
@@ -2633,10 +2658,11 @@ export default function App() {
           </div>
         )}
 
-        {isStudioFullscreen &&
-        activeFolder &&
-        (view === 'select' || view === 'delete') ? (
-          <SwipeStudio
+        <Suspense fallback={<div className="flex-1 bg-[#09090B]" />}>
+          {isStudioFullscreen &&
+          activeFolder &&
+          (view === 'select' || view === 'delete') ? (
+            <SwipeStudio
             key={`${activeFolder.id}:${view}:${studioLaunchSeq}`}
             workflowMode={view}
             userId={user?.isFirebaseSynced ? user.uid : null}
@@ -2827,12 +2853,13 @@ export default function App() {
             onNavigateDrive={() => navigateToTab('drive')}
           />
         ) : (
-          <PhoneStorageHub
-            localSummaries={localFolderSummaries}
-            onStartLocalStream={handleStartLocalStream}
-            onFolderOpened={() => void refreshLocalSummaries()}
-          />
-        )}
+            <PhoneStorageHub
+              localSummaries={localFolderSummaries}
+              onStartLocalStream={handleStartLocalStream}
+              onFolderOpened={() => void refreshLocalSummaries()}
+            />
+          )}
+        </Suspense>
       </div>
 
       {!isStudioFullscreen && (
@@ -2851,53 +2878,57 @@ export default function App() {
       <OfflineIndicator />
 
       {(accessToken || isLocalFolderActive) && (
-        <>
-          <FinishSelectionModal
-            isOpen={finishState.isOpen}
-            folder={activeFolder}
-            pickedFiles={finishState.files}
-            pickedShotCount={finishState.shotCount}
-            thumbnails={finishState.thumbnails}
-            accessToken={accessToken}
-            isStillLoadingFolder={isLoadingMorePhotos}
-            initialDestinationMode={finishState.initialDestinationMode}
-            selectionKind={finishState.selectionKind}
-            onCancel={() =>
-              setFinishState({
-                isOpen: false,
-                files: [],
-                shotCount: 0,
-                thumbnails: {},
-                initialDestinationMode: 'subfolder',
-                selectionKind: 'picked',
-              })
-            }
-            onAuthExpired={handleAuthExpired}
-            onStartBackgroundTransfer={handleStartBackgroundTransfer}
-            onStartBackgroundGooglePhotos={handleStartBackgroundGooglePhotos}
-            onComplete={handleFinishComplete}
-          />
-          <FinishTrashModal
-            isOpen={finishTrashState.isOpen}
-            folder={activeFolder}
-            trashFiles={finishTrashState.files}
-            trashShotCount={finishTrashState.shotCount}
-            thumbnails={finishTrashState.thumbnails}
-            accessToken={accessToken}
-            isStillLoadingFolder={isLoadingMorePhotos}
-            onCancel={() =>
-              setFinishTrashState({
-                isOpen: false,
-                files: [],
-                shotCount: 0,
-                thumbnails: {},
-              })
-            }
-            onAuthExpired={handleAuthExpired}
-            onStartBackgroundDelete={handleStartBackgroundDelete}
-            onComplete={handleFinishTrashComplete}
-          />
-        </>
+        <Suspense fallback={null}>
+          {finishState.isOpen && (
+            <FinishSelectionModal
+              isOpen={finishState.isOpen}
+              folder={activeFolder}
+              pickedFiles={finishState.files}
+              pickedShotCount={finishState.shotCount}
+              thumbnails={finishState.thumbnails}
+              accessToken={accessToken}
+              isStillLoadingFolder={isLoadingMorePhotos}
+              initialDestinationMode={finishState.initialDestinationMode}
+              selectionKind={finishState.selectionKind}
+              onCancel={() =>
+                setFinishState({
+                  isOpen: false,
+                  files: [],
+                  shotCount: 0,
+                  thumbnails: {},
+                  initialDestinationMode: 'subfolder',
+                  selectionKind: 'picked',
+                })
+              }
+              onAuthExpired={handleAuthExpired}
+              onStartBackgroundTransfer={handleStartBackgroundTransfer}
+              onStartBackgroundGooglePhotos={handleStartBackgroundGooglePhotos}
+              onComplete={handleFinishComplete}
+            />
+          )}
+          {finishTrashState.isOpen && (
+            <FinishTrashModal
+              isOpen={finishTrashState.isOpen}
+              folder={activeFolder}
+              trashFiles={finishTrashState.files}
+              trashShotCount={finishTrashState.shotCount}
+              thumbnails={finishTrashState.thumbnails}
+              accessToken={accessToken}
+              isStillLoadingFolder={isLoadingMorePhotos}
+              onCancel={() =>
+                setFinishTrashState({
+                  isOpen: false,
+                  files: [],
+                  shotCount: 0,
+                  thumbnails: {},
+                })
+              }
+              onAuthExpired={handleAuthExpired}
+              onStartBackgroundDelete={handleStartBackgroundDelete}
+              onComplete={handleFinishTrashComplete}
+            />
+          )}
+        </Suspense>
       )}
 
       {bgStartedNotice && (

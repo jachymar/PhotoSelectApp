@@ -47,6 +47,7 @@ import {
   Vibrate,
   FolderCheck,
   LayoutGrid,
+  ListFilter,
   Maximize2,
   Minimize2,
   Check,
@@ -190,6 +191,13 @@ import { SeriesCalibrationModal } from './SeriesCalibrationModal';
 import { SeriesScrubStrip } from './SeriesScrubStrip';
 
 export type FormatFilter = 'all' | 'raw' | 'standard';
+export type StatusFilter =
+  | 'all'
+  | 'unrated'
+  | 'selected'
+  | 'dimmed'
+  | 'spared'
+  | 'trash';
 
 interface UndoStep {
   files: DrivePhotoFile[];
@@ -414,6 +422,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   } | null>(null);
 
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [isQuickFilterBarOpen, setIsQuickFilterBarOpen] = useState(false);
   const [pairSelectEnabled, setPairSelectEnabled] = useState(true);
   // Gallery defaults to grouped series view ("V sériích")
   const [gallerySeriesEnabled, setGallerySeriesEnabled] = useState(true);
@@ -1341,17 +1351,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     return { selectStateByShotId: selMap, deleteStateByShotId: delMap };
   }, [allOrderedShots, ratingsMap]);
 
-  // Browsable shots for stepping in the active workflow mode
-  const browsableShots = useMemo(
-    () =>
-      isDeleteMode
-        ? allOrderedShots.filter(
-            (s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'
-          )
-        : allOrderedShots,
-    [allOrderedShots, isDeleteMode, deleteStateByShotId]
-  );
-
   // Picked (ONLY selectState === 'selected'), Trash (ONLY deleteState === 'trash'), and Kept (non-deleted) files across the ENTIRE folder
   const {
     pickedShotsList,
@@ -1492,56 +1491,6 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     setResumeImageReady(false);
   }, []);
 
-  // Resolve displayedShot cleanly without unexpected jumps as background batches arrive
-  const displayedShot: PhotoShotItem | null = useMemo(() => {
-    if (allOrderedShots.length === 0) return null;
-    if (pendingResumeTarget) {
-      return matchedResumeShot;
-    }
-    if (activeShotId) {
-      const exact = shotsById.get(activeShotId);
-      if (exact) return exact;
-      const byInnerFile = allOrderedShots.find((s) =>
-        s.files.some((f) => f.id === activeShotId)
-      );
-      if (byInnerFile) return byInnerFile;
-    }
-    return browsableShots[0] || allOrderedShots[0] || null;
-  }, [
-    allOrderedShots,
-    pendingResumeTarget,
-    matchedResumeShot,
-    shotsById,
-    activeShotId,
-    browsableShots,
-  ]);
-
-  // Synchronize initial activeShotId once shots appear — never jump to #1 while waiting on resume target
-  useEffect(() => {
-    if (!ratingsHydrated || allOrderedShots.length === 0) return;
-    if (pendingResumeTarget) {
-      if (matchedResumeShot && activeShotId !== matchedResumeShot.id) {
-        setActiveShotId(matchedResumeShot.id);
-      }
-      return;
-    }
-    if (!activeShotId || !shotsById.has(activeShotId)) {
-      const firstPreferred = browsableShots[0] || allOrderedShots[0];
-      if (firstPreferred) {
-        setActiveShotId(firstPreferred.id);
-      }
-    }
-  }, [
-    ratingsHydrated,
-    allOrderedShots,
-    pendingResumeTarget,
-    matchedResumeShot,
-    shotsById,
-    activeShotId,
-    browsableShots,
-  ]);
-
-  const displayedPhoto = displayedShot?.primary || null;
   const allOrderedShotsRef = useRef(allOrderedShots);
   allOrderedShotsRef.current = allOrderedShots;
 
@@ -1972,6 +1921,154 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     }
     return dimmed;
   }, [isDeleteMode, burstGroups, selectStateByShotId, activeSeriesShotIds]);
+
+  // Selection/Delete status counts over the currently format-filtered folder
+  const statusFilterCounts = useMemo(() => {
+    let unratedSelect = 0;
+    let selected = 0;
+    let dimmed = 0;
+    let unratedDelete = 0;
+    let spared = 0;
+    let trash = 0;
+
+    for (const s of allOrderedShots) {
+      const sel = selectStateByShotId[s.id] || 'unrated';
+      if (sel === 'selected') {
+        selected++;
+      } else if (sel === 'dimmed' || autoDimmedShotIds.has(s.id)) {
+        dimmed++;
+      } else {
+        unratedSelect++;
+      }
+
+      const del = deleteStateByShotId[s.id] || 'unrated';
+      if (del === 'trash') {
+        trash++;
+      } else if (del === 'spared') {
+        spared++;
+      } else {
+        unratedDelete++;
+      }
+    }
+
+    return {
+      all: allOrderedShots.length,
+      unrated: isDeleteMode ? unratedDelete : unratedSelect,
+      selected,
+      dimmed,
+      spared,
+      trash,
+    };
+  }, [
+    allOrderedShots,
+    selectStateByShotId,
+    deleteStateByShotId,
+    autoDimmedShotIds,
+    isDeleteMode,
+  ]);
+
+  // Displayed chronological shots after applying the active statusFilter
+  const filteredOrderedShots = useMemo(() => {
+    if (statusFilter === 'all') return allOrderedShots;
+    return allOrderedShots.filter((s) => {
+      if (isDeleteMode) {
+        const del = deleteStateByShotId[s.id] || 'unrated';
+        if (statusFilter === 'unrated') return del === 'unrated';
+        if (statusFilter === 'spared') return del === 'spared';
+        if (statusFilter === 'trash') return del === 'trash';
+        return true;
+      }
+      const sel = selectStateByShotId[s.id] || 'unrated';
+      const isDimmedOrAuto = sel === 'dimmed' || autoDimmedShotIds.has(s.id);
+      if (statusFilter === 'unrated') {
+        return sel === 'unrated' && !autoDimmedShotIds.has(s.id);
+      }
+      if (statusFilter === 'selected') return sel === 'selected';
+      if (statusFilter === 'dimmed') return isDimmedOrAuto;
+      return true;
+    });
+  }, [
+    allOrderedShots,
+    statusFilter,
+    isDeleteMode,
+    deleteStateByShotId,
+    selectStateByShotId,
+    autoDimmedShotIds,
+  ]);
+
+  const filteredShotsById = useMemo(() => {
+    if (statusFilter === 'all') return shotsById;
+    const map = new Map<string, PhotoShotItem>();
+    for (const s of filteredOrderedShots) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [statusFilter, shotsById, filteredOrderedShots]);
+
+  // Browsable shots for stepping in the active workflow mode & status filter
+  const browsableShots = useMemo(() => {
+    if (statusFilter !== 'all') {
+      return filteredOrderedShots;
+    }
+    return isDeleteMode
+      ? filteredOrderedShots.filter(
+          (s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'
+        )
+      : filteredOrderedShots;
+  }, [filteredOrderedShots, statusFilter, isDeleteMode, deleteStateByShotId]);
+
+  // Resolve displayedShot cleanly without unexpected jumps as background batches arrive
+  const displayedShot: PhotoShotItem | null = useMemo(() => {
+    if (filteredOrderedShots.length === 0) return null;
+    if (pendingResumeTarget && statusFilter === 'all') {
+      return matchedResumeShot;
+    }
+    if (activeShotId) {
+      const exact = filteredShotsById.get(activeShotId);
+      if (exact) return exact;
+      const byInnerFile = filteredOrderedShots.find((s) =>
+        s.files.some((f) => f.id === activeShotId)
+      );
+      if (byInnerFile) return byInnerFile;
+    }
+    return browsableShots[0] || filteredOrderedShots[0] || null;
+  }, [
+    filteredOrderedShots,
+    pendingResumeTarget,
+    statusFilter,
+    matchedResumeShot,
+    filteredShotsById,
+    activeShotId,
+    browsableShots,
+  ]);
+
+  // Synchronize initial activeShotId once shots appear — never jump to #1 while waiting on resume target
+  useEffect(() => {
+    if (!ratingsHydrated || filteredOrderedShots.length === 0) return;
+    if (pendingResumeTarget && statusFilter === 'all') {
+      if (matchedResumeShot && activeShotId !== matchedResumeShot.id) {
+        setActiveShotId(matchedResumeShot.id);
+      }
+      return;
+    }
+    if (!activeShotId || !filteredShotsById.has(activeShotId)) {
+      const firstPreferred = browsableShots[0] || filteredOrderedShots[0];
+      if (firstPreferred) {
+        setActiveShotId(firstPreferred.id);
+      }
+    }
+  }, [
+    ratingsHydrated,
+    filteredOrderedShots,
+    pendingResumeTarget,
+    statusFilter,
+    matchedResumeShot,
+    filteredShotsById,
+    activeShotId,
+    browsableShots,
+  ]);
+
+  const displayedPhoto = displayedShot?.primary || null;
 
   // Track culled file IDs and whether the entire folder is culled for 24h/7d retention & preload suppression
   const { culledFileIds, isFolderFullyCulled } = useMemo(() => {
@@ -2619,18 +2716,22 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         retained.add(s.primary.id);
         vramTargets.add(s.primary.id);
       }
-    } else if (displayedShot && allOrderedShots.length > 0) {
-      const idx = allOrderedShots.findIndex((s) => s.id === displayedShot.id);
+    } else if (displayedShot && filteredOrderedShots.length > 0) {
+      const idx = filteredOrderedShots.findIndex(
+        (s) => s.id === displayedShot.id
+      );
       if (idx !== -1) {
         const from = Math.max(0, idx - 2);
-        const to = Math.min(allOrderedShots.length - 1, idx + 3);
+        const to = Math.min(filteredOrderedShots.length - 1, idx + 3);
         for (let i = from; i <= to; i++) {
-          retained.add(allOrderedShots[i].primary.id);
+          retained.add(filteredOrderedShots[i].primary.id);
         }
         // Only pre-decode immediate ±1 neighbor on main thread; next 3 are decoded off-thread via Worker
-        if (idx - 1 >= 0) vramTargets.add(allOrderedShots[idx - 1].primary.id);
-        if (idx + 1 < allOrderedShots.length) {
-          vramTargets.add(allOrderedShots[idx + 1].primary.id);
+        if (idx - 1 >= 0) {
+          vramTargets.add(filteredOrderedShots[idx - 1].primary.id);
+        }
+        if (idx + 1 < filteredOrderedShots.length) {
+          vramTargets.add(filteredOrderedShots[idx + 1].primary.id);
         }
       }
     }
@@ -2715,7 +2816,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     isComparisonActive,
     activeComparisonShots,
     displayedShot,
-    allOrderedShots,
+    filteredOrderedShots,
   ]);
 
   // Lightweight VRAM lock when a newly resolved URL arrives for an active VRAM target
@@ -4438,36 +4539,48 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         }
       }
 
-      const startIdx = allOrderedShots.findIndex((s) => s.id === actedShotId);
+      const navList =
+        statusFilter !== 'all' ? filteredOrderedShots : allOrderedShots;
+      const startIdx = navList.findIndex((s) => s.id === actedShotId);
       if (startIdx === -1) return null;
+
+      if (statusFilter !== 'all' && statusFilter !== 'unrated') {
+        for (let i = startIdx + 1; i < navList.length; i++) {
+          if (!skipShotIds?.has(navList[i].id)) return navList[i].id;
+        }
+        for (let i = startIdx - 1; i >= 0; i--) {
+          if (!skipShotIds?.has(navList[i].id)) return navList[i].id;
+        }
+        return actedShotId;
+      }
 
       if (skipShotIds && skipShotIds.size > 0) {
         let maxSkipIdx = startIdx;
         let minSkipIdx = startIdx;
-        for (let i = 0; i < allOrderedShots.length; i++) {
-          if (skipShotIds.has(allOrderedShots[i].id)) {
+        for (let i = 0; i < navList.length; i++) {
+          if (skipShotIds.has(navList[i].id)) {
             if (i > maxSkipIdx) maxSkipIdx = i;
             if (i < minSkipIdx) minSkipIdx = i;
           }
         }
         // 1) Immediately following unculled photo or unculled series forward
-        for (let i = maxSkipIdx + 1; i < allOrderedShots.length; i++) {
-          if (isUnculledCandidate(allOrderedShots[i])) {
-            return allOrderedShots[i].id;
+        for (let i = maxSkipIdx + 1; i < navList.length; i++) {
+          if (isUnculledCandidate(navList[i])) {
+            return navList[i].id;
           }
         }
         // 2) Any remaining unculled photo earlier in the folder
         for (let i = minSkipIdx - 1; i >= 0; i--) {
-          if (isUnculledCandidate(allOrderedShots[i])) {
-            return allOrderedShots[i].id;
+          if (isUnculledCandidate(navList[i])) {
+            return navList[i].id;
           }
         }
         // 3) Fallback if entire folder is already culled: immediate next non-skipped shot forward
-        for (let i = maxSkipIdx + 1; i < allOrderedShots.length; i++) {
-          if (canLandFallback(allOrderedShots[i])) return allOrderedShots[i].id;
+        for (let i = maxSkipIdx + 1; i < navList.length; i++) {
+          if (canLandFallback(navList[i])) return navList[i].id;
         }
-        for (let i = maxSkipIdx + 1; i < allOrderedShots.length; i++) {
-          const cand = allOrderedShots[i];
+        for (let i = maxSkipIdx + 1; i < navList.length; i++) {
+          const cand = navList[i];
           if (
             !skipShotIds.has(cand.id) &&
             (!isDeleteMode ||
@@ -4477,7 +4590,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           }
         }
         for (let i = minSkipIdx - 1; i >= 0; i--) {
-          const cand = allOrderedShots[i];
+          const cand = navList[i];
           if (
             !skipShotIds.has(cand.id) &&
             (!isDeleteMode ||
@@ -4490,24 +4603,24 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       }
 
       // Standalone single-shot action: jump to immediately following unculled photo/series forward
-      for (let i = startIdx + 1; i < allOrderedShots.length; i++) {
-        if (isUnculledCandidate(allOrderedShots[i])) {
-          return allOrderedShots[i].id;
+      for (let i = startIdx + 1; i < navList.length; i++) {
+        if (isUnculledCandidate(navList[i])) {
+          return navList[i].id;
         }
       }
       for (let i = startIdx - 1; i >= 0; i--) {
-        if (isUnculledCandidate(allOrderedShots[i])) {
-          return allOrderedShots[i].id;
+        if (isUnculledCandidate(navList[i])) {
+          return navList[i].id;
         }
       }
-      for (let i = startIdx + 1; i < allOrderedShots.length; i++) {
-        if (canLandFallback(allOrderedShots[i])) return allOrderedShots[i].id;
+      for (let i = startIdx + 1; i < navList.length; i++) {
+        if (canLandFallback(navList[i])) return navList[i].id;
       }
-      if (!isDeleteMode && startIdx + 1 < allOrderedShots.length) {
-        return allOrderedShots[startIdx + 1].id;
+      if (!isDeleteMode && startIdx + 1 < navList.length) {
+        return navList[startIdx + 1].id;
       }
       for (let i = startIdx - 1; i >= 0; i--) {
-        if (canLandFallback(allOrderedShots[i])) return allOrderedShots[i].id;
+        if (canLandFallback(navList[i])) return navList[i].id;
       }
       return actedShotId;
     },
@@ -4518,6 +4631,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       autoDimmedShotIds,
       isComparisonActive,
       activeComparisonShots,
+      statusFilter,
+      filteredOrderedShots,
       allOrderedShots,
     ]
   );
@@ -5309,20 +5424,21 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         }
       }
 
-      // Chronological navigation (in Mazání skips already-trashed shots; in Výběr steps across all shots)
-      const currentIdx = allOrderedShots.findIndex(
-        (s) => s.id === displayedShot.id
-      );
+      // Chronological navigation (respects active statusFilter; when unfiltered in Mazání skips already-trashed shots)
+      const navList =
+        statusFilter !== 'all' ? filteredOrderedShots : allOrderedShots;
+      const currentIdx = navList.findIndex((s) => s.id === displayedShot.id);
       if (currentIdx === -1) return;
 
       const step = delta > 0 ? 1 : -1;
       for (
         let i = currentIdx + step;
-        i >= 0 && i < allOrderedShots.length;
+        i >= 0 && i < navList.length;
         i += step
       ) {
-        const candidate = allOrderedShots[i];
+        const candidate = navList[i];
         if (
+          statusFilter !== 'all' ||
           !isDeleteMode ||
           (deleteStateByShotId[candidate.id] || 'unrated') !== 'trash'
         ) {
@@ -5349,6 +5465,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       isEditingSeries,
       activeSeriesShotIds,
       activeComparisonShots,
+      statusFilter,
+      filteredOrderedShots,
       allOrderedShots,
       isDeleteMode,
       deleteStateByShotId,
@@ -5872,7 +5990,48 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     setDismissedEndBanner(false);
     setConfirmResetAllArmed(false);
     setFurthestVisitedIdx(-1);
+    setStatusFilter('all');
   }, [folder.id, workflowMode]);
+
+  const handleChangeFormatFilter = useCallback(
+    (next: FormatFilter) => {
+      triggerHaptic('selection', hapticSettingsRef.current);
+      setExitingSwipeCard(null);
+      dragX.jump(0);
+      setActiveSeriesShotIds(new Set());
+      setIsSeriesOpen(false);
+      setIsEditingSeries(false);
+      setSelectedSeriesMultiIds(new Set());
+      setFormatFilter(next);
+    },
+    [dragX]
+  );
+
+  const handleChangeStatusFilter = useCallback(
+    (next: StatusFilter) => {
+      triggerHaptic('selection', hapticSettingsRef.current);
+      setExitingSwipeCard(null);
+      dragX.jump(0);
+      setActiveSeriesShotIds(new Set());
+      setIsSeriesOpen(false);
+      setIsEditingSeries(false);
+      setSelectedSeriesMultiIds(new Set());
+      setStatusFilter(next);
+    },
+    [dragX]
+  );
+
+  const handleResetAllFilters = useCallback(() => {
+    triggerHaptic('selection', hapticSettingsRef.current);
+    setExitingSwipeCard(null);
+    dragX.jump(0);
+    setActiveSeriesShotIds(new Set());
+    setIsSeriesOpen(false);
+    setIsEditingSeries(false);
+    setSelectedSeriesMultiIds(new Set());
+    setFormatFilter('all');
+    setStatusFilter('all');
+  }, [dragX]);
 
   useEffect(() => {
     if (isDeleteMode ? unratedDeleteCount > 0 : unratedSelectCount > 0) {
@@ -6461,6 +6620,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     ? allOrderedShots.findIndex((s) => s.id === displayedShot.id)
     : -1;
 
+  const visibleShotIndex = displayedShot
+    ? filteredOrderedShots.findIndex((s) => s.id === displayedShot.id)
+    : -1;
+
   useEffect(() => {
     if (pendingResumeTarget || activeShotIndex <= 0) return;
     setFurthestVisitedIdx((prev) =>
@@ -6559,23 +6722,28 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
   const canStepPrev = isComparisonActive
     ? comparisonIndex > 0
-    : activeShotIndex > 0 &&
-      (!isDeleteMode ||
-        allOrderedShots
-          .slice(0, activeShotIndex)
-          .some((s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'));
+    : statusFilter !== 'all'
+      ? visibleShotIndex > 0
+      : activeShotIndex > 0 &&
+        (!isDeleteMode ||
+          allOrderedShots
+            .slice(0, activeShotIndex)
+            .some((s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'));
 
   const canStepNext = isComparisonActive
     ? comparisonIndex >= 0 &&
       comparisonIndex < activeComparisonShots.length - 1
-    : activeShotIndex >= 0 &&
-      (!isDeleteMode
-        ? activeShotIndex < allOrderedShots.length - 1
-        : allOrderedShots
-            .slice(activeShotIndex + 1)
-            .some(
-              (s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'
-            ));
+    : statusFilter !== 'all'
+      ? visibleShotIndex >= 0 &&
+        visibleShotIndex < filteredOrderedShots.length - 1
+      : activeShotIndex >= 0 &&
+        (!isDeleteMode
+          ? activeShotIndex < allOrderedShots.length - 1
+          : allOrderedShots
+              .slice(activeShotIndex + 1)
+              .some(
+                (s) => (deleteStateByShotId[s.id] || 'unrated') !== 'trash'
+              ));
 
   const visiblePickedFiles = pickedFiles.slice(0, pickedVisibleLimit);
   const hiddenPickedCount = Math.max(
@@ -6986,8 +7154,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                                         ? t(' · čas i vzhled', ' · time & look')
                                         : ''
                                   } · `
-                                : activeShotIndex >= 0
-                                  ? `#${activeShotIndex + 1}/${allOrderedShots.length} · `
+                                : visibleShotIndex >= 0
+                                  ? `#${visibleShotIndex + 1}/${filteredOrderedShots.length} · `
                                   : ''}
                               {displayedShot.primary.name}
                             </span>
@@ -8321,6 +8489,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               )}
               className={`min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                 formatFilter !== 'all' ||
+                statusFilter !== 'all' ||
                 (isDeleteMode
                   ? trashShotsList.length > 0
                   : pickedShotsList.length > 0)
@@ -8329,7 +8498,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">{t('Filtry', 'Filters')}</span>
+              <span className="hidden sm:inline">{t('Nastavení', 'Settings')}</span>
             </button>
 
             {isDeleteMode ? (
@@ -8438,6 +8607,38 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             </div>
           )}
 
+          {/* Quick Inline Filter Bar Toggle (RAW vs JPG + Selection/Delete Status) */}
+          {activePhotos.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection', hapticSettingsRef.current);
+                setIsQuickFilterBarOpen((v) => !v);
+              }}
+              aria-expanded={isQuickFilterBarOpen}
+              aria-label={t(
+                'Filtrovat podle typu souboru (RAW/JPG) nebo stavu výběru',
+                'Filter by file type (RAW/JPG) or selection state'
+              )}
+              className={`min-h-[32px] lg:min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                formatFilter !== 'all' || statusFilter !== 'all'
+                  ? 'border-amber-500/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  : isQuickFilterBarOpen
+                    ? 'border-zinc-600 bg-zinc-800 text-zinc-100'
+                    : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700'
+              }`}
+            >
+              <ListFilter className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('Filtr', 'Filter')}</span>
+              {(formatFilter !== 'all' || statusFilter !== 'all') && (
+                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500 text-zinc-950 leading-none">
+                  {(formatFilter !== 'all' ? 1 : 0) +
+                    (statusFilter !== 'all' ? 1 : 0)}
+                </span>
+              )}
+            </button>
+          )}
+
           <div className="flex items-center gap-1 shrink-0">
             {activeComparisonShots.length > 0 &&
             (!isSeriesOpen || studioMode === 'gallery') ? (
@@ -8512,6 +8713,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               )}
               className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
                 formatFilter !== 'all' ||
+                statusFilter !== 'all' ||
                 (isDeleteMode
                   ? trashShotsList.length > 0
                   : pickedShotsList.length > 0)
@@ -8520,7 +8722,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{t('Filtry', 'Filters')}</span>
+              <span>{t('Nastavení', 'Settings')}</span>
             </button>
 
             {isDeleteMode ? (
@@ -8560,6 +8762,228 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         </div>
       </div>
       )}
+
+      {/* Quick Inline Filter Bar (open) OR Slim Active Filter Strip (when closed with active filter) */}
+      {!isPhotoFullscreen &&
+        activePhotos.length > 0 &&
+        (isQuickFilterBarOpen ? (
+          <div className="shrink-0 rounded-xl border border-zinc-800 bg-[#121216] px-2.5 sm:px-3.5 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+            {/* Group 1: File Type (RAW vs JPG) */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 min-w-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 shrink-0">
+                {t('Typ souboru', 'File type')}
+              </span>
+              <div
+                className="flex flex-wrap items-center gap-1"
+                role="group"
+                aria-label={t('Filtr typu souboru', 'File type filter')}
+              >
+                {(
+                  [
+                    {
+                      id: 'all' as FormatFilter,
+                      label: t('Vše', 'All'),
+                      count: filterCounts.all,
+                    },
+                    {
+                      id: 'raw' as FormatFilter,
+                      label: 'RAW',
+                      count: filterCounts.raw,
+                    },
+                    {
+                      id: 'standard' as FormatFilter,
+                      label: 'JPG',
+                      count: filterCounts.standard,
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = formatFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleChangeFormatFilter(opt.id)}
+                      aria-pressed={active}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                        active
+                          ? 'border-amber-500/70 bg-amber-500/18 text-amber-200 font-semibold'
+                          : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                      }`}
+                    >
+                      {opt.label}{' '}
+                      <span className="font-mono text-[11px] opacity-80">
+                        ({formatNumber(opt.count)})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Group 2: Selection / Delete State */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 min-w-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 shrink-0">
+                {isDeleteMode
+                  ? t('Stav mazání', 'Delete state')
+                  : t('Stav výběru', 'Selection state')}
+              </span>
+              <div
+                className="flex flex-wrap items-center gap-1"
+                role="group"
+                aria-label={
+                  isDeleteMode
+                    ? t('Filtr stavu mazání', 'Delete state filter')
+                    : t('Filtr stavu výběru', 'Selection state filter')
+                }
+              >
+                {(isDeleteMode
+                  ? ([
+                      {
+                        id: 'all' as StatusFilter,
+                        label: t('Vše', 'All'),
+                        count: statusFilterCounts.all,
+                        tone: 'neutral',
+                      },
+                      {
+                        id: 'unrated' as StatusFilter,
+                        label: t('Nehodnocené', 'Unrated'),
+                        count: statusFilterCounts.unrated,
+                        tone: 'neutral',
+                      },
+                      {
+                        id: 'spared' as StatusFilter,
+                        label: t('Nemazat', 'Kept'),
+                        count: statusFilterCounts.spared,
+                        tone: 'emerald',
+                      },
+                      {
+                        id: 'trash' as StatusFilter,
+                        label: t('Ke smazání', 'To delete'),
+                        count: statusFilterCounts.trash,
+                        tone: 'rose',
+                      },
+                    ] as const)
+                  : ([
+                      {
+                        id: 'all' as StatusFilter,
+                        label: t('Vše', 'All'),
+                        count: statusFilterCounts.all,
+                        tone: 'neutral',
+                      },
+                      {
+                        id: 'unrated' as StatusFilter,
+                        label: t('Nehodnocené', 'Unrated'),
+                        count: statusFilterCounts.unrated,
+                        tone: 'neutral',
+                      },
+                      {
+                        id: 'selected' as StatusFilter,
+                        label: t('Vybrané ★', 'Picked ★'),
+                        count: statusFilterCounts.selected,
+                        tone: 'amber',
+                      },
+                      {
+                        id: 'dimmed' as StatusFilter,
+                        label: t('Přeskočené', 'Skipped'),
+                        count: statusFilterCounts.dimmed,
+                        tone: 'neutral',
+                      },
+                    ] as const)
+                ).map((opt) => {
+                  const active = statusFilter === opt.id;
+                  const activeClass =
+                    opt.tone === 'amber'
+                      ? 'border-amber-500/70 bg-amber-500/18 text-amber-200 font-semibold'
+                      : opt.tone === 'rose'
+                        ? 'border-rose-500/70 bg-rose-500/18 text-rose-200 font-semibold'
+                        : opt.tone === 'emerald'
+                          ? 'border-emerald-500/70 bg-emerald-500/18 text-emerald-200 font-semibold'
+                          : 'border-zinc-500 bg-zinc-800 text-zinc-100 font-semibold';
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleChangeStatusFilter(opt.id)}
+                      aria-pressed={active}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                        active
+                          ? activeClass
+                          : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                      }`}
+                    >
+                      {opt.label}{' '}
+                      <span className="font-mono text-[11px] opacity-80">
+                        ({formatNumber(opt.count)})
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {(formatFilter !== 'all' || statusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={handleResetAllFilters}
+                    className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-700/80 bg-zinc-900 text-xs font-medium text-zinc-300 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('Zrušit', 'Clear')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : formatFilter !== 'all' || statusFilter !== 'all' ? (
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/[0.08] px-3 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0 text-amber-100 tabular-nums">
+              <ListFilter
+                className="w-3.5 h-3.5 text-amber-400 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="font-medium">
+                {t('Aktivní filtr:', 'Active filter:')}
+              </span>
+              {formatFilter !== 'all' && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-mono text-[11px] text-amber-200">
+                  {formatFilter === 'raw' ? 'RAW' : 'JPG'}
+                </span>
+              )}
+              {statusFilter !== 'all' && (
+                <span className="px-1.5 py-0.5 rounded bg-zinc-900/90 border border-zinc-700 text-[11px] text-zinc-100">
+                  {statusFilter === 'unrated'
+                    ? t('Nehodnocené', 'Unrated')
+                    : statusFilter === 'selected'
+                      ? t('Vybrané ★', 'Picked ★')
+                      : statusFilter === 'dimmed'
+                        ? t('Přeskočené', 'Skipped')
+                        : statusFilter === 'spared'
+                          ? t('Nemazat', 'Kept')
+                          : t('Ke smazání', 'To delete')}
+                </span>
+              )}
+              <span className="font-mono text-[11px] text-zinc-300">
+                ({formatNumber(filteredOrderedShots.length)} /{' '}
+                {formatNumber(allOrderedShots.length)})
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsQuickFilterBarOpen(true)}
+                className="min-h-[28px] px-2 py-0.5 rounded-md border border-amber-500/40 bg-black/30 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 transition-colors cursor-pointer"
+              >
+                {t('Upravit', 'Edit')}
+              </button>
+              <button
+                type="button"
+                onClick={handleResetAllFilters}
+                className="min-h-[28px] inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-zinc-700 bg-zinc-900/80 text-[11px] font-medium text-zinc-200 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+                <span>{t('Zrušit', 'Clear')}</span>
+              </button>
+            </div>
+          </div>
+        ) : null)}
 
       {/* Feedback Banner after successful Liked export */}
       {!isPhotoFullscreen && lastActionSummary && (
@@ -8787,21 +9211,49 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               </div>
             </div>
           </div>
-        ) : allOrderedShots.length === 0 || !displayedShot || !displayedPhoto ? (
+        ) : filteredOrderedShots.length === 0 || !displayedShot || !displayedPhoto ? (
           <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-y-auto p-2">
-            <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#141417] p-8 text-center space-y-4">
-              <p className="text-sm text-zinc-300">
-                {t(
-                  `Pro aktivní filtr (${formatFilter === 'raw' ? 'Jen RAW' : 'Jen JPG/PNG'}) nebyly nalezeny žádné soubory.`,
-                  `No files match the active filter (${formatFilter === 'raw' ? 'RAW only' : 'JPG/PNG only'}).`
-                )}
-              </p>
+            <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#141417] p-6 sm:p-8 text-center space-y-4">
+              <ListFilter
+                className="w-8 h-8 text-zinc-500 mx-auto"
+                aria-hidden="true"
+              />
+              <div className="space-y-1.5">
+                <p className="text-sm font-medium text-zinc-200">
+                  {t(
+                    'Žádné fotografie neodpovídají aktivnímu filtru.',
+                    'No photos match the active filter.'
+                  )}
+                </p>
+                <p className="text-xs text-zinc-400">
+                  {[
+                    formatFilter === 'raw'
+                      ? t('Typ: jen RAW', 'Type: RAW only')
+                      : formatFilter === 'standard'
+                        ? t('Typ: jen JPG/PNG', 'Type: JPG/PNG only')
+                        : null,
+                    statusFilter === 'unrated'
+                      ? t('Stav: Nehodnocené', 'State: Unrated')
+                      : statusFilter === 'selected'
+                        ? t('Stav: Vybrané ★', 'State: Picked ★')
+                        : statusFilter === 'dimmed'
+                          ? t('Stav: Přeskočené', 'State: Skipped')
+                          : statusFilter === 'spared'
+                            ? t('Stav: Nemazat', 'State: Kept')
+                            : statusFilter === 'trash'
+                              ? t('Stav: Ke smazání', 'State: To delete')
+                              : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setFormatFilter('all')}
+                onClick={handleResetAllFilters}
                 className="min-h-[42px] px-4 py-2 rounded-lg bg-amber-500 text-zinc-950 text-xs font-semibold hover:bg-amber-400 cursor-pointer"
               >
-                {t('Zobrazit všechny formáty', 'Show all formats')}
+                {t('Zrušit filtry a zobrazit vše', 'Clear filters and show all')}
               </button>
             </div>
           </div>
@@ -8827,7 +9279,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 <GalleryGridView
                   workflowMode={workflowMode}
                   folderId={folder.id}
-                  shots={allOrderedShots}
+                  shots={filteredOrderedShots}
                   activeShotId={displayedShot.id}
                   selectStateByShotId={selectStateByShotId}
                   deleteStateByShotId={deleteStateByShotId}
@@ -8932,7 +9384,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     <Filmstrip
                       workflowMode={workflowMode}
                       folderId={folder.id}
-                      shots={allOrderedShots}
+                      shots={filteredOrderedShots}
                       activeShotId={displayedShot.id}
                       selectStateByShotId={selectStateByShotId}
                       deleteStateByShotId={deleteStateByShotId}
@@ -9043,12 +9495,29 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               : t('Vibrace vyp.', 'Haptics off')
           }`;
 
-          const formatSummary =
+          const statusFilterLabel =
+            statusFilter === 'all'
+              ? null
+              : statusFilter === 'unrated'
+                ? t('Nehodnocené', 'Unrated')
+                : statusFilter === 'selected'
+                  ? t('Vybrané ★', 'Picked ★')
+                  : statusFilter === 'dimmed'
+                    ? t('Přeskočené', 'Skipped')
+                    : statusFilter === 'spared'
+                      ? t('Nemazat', 'Kept')
+                      : t('Ke smazání', 'To delete');
+
+          const formatLabel =
             formatFilter === 'all'
               ? `${t('Vše', 'All')} (${formatNumber(filterCounts.all)})`
               : formatFilter === 'raw'
                 ? `RAW (${formatNumber(filterCounts.raw)})`
                 : `JPG (${formatNumber(filterCounts.standard)})`;
+
+          const formatSummary = statusFilterLabel
+            ? `${formatFilter === 'all' ? t('Vše', 'All') : formatFilter === 'raw' ? 'RAW' : 'JPG'} · ${statusFilterLabel}`
+            : formatLabel;
 
           const queueSummary = isDeleteMode
             ? `${plural(
@@ -9222,71 +9691,155 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 </div>
 
                 <div className="flex-1 overflow-y-auto overscroll-contain px-3.5 sm:px-5 pt-3.5 sm:pt-4 drawer-body-safe space-y-4">
-                  {/* Compact Glanceable Session Progress */}
+                  {/* Compact Glanceable Session Progress (tap any card to filter by that state) */}
                   <div>
-                    <h3 className="px-1 mb-1.5 text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
-                      {isDeleteMode
-                        ? t('Stav mazání', 'Delete progress')
-                        : t('Stav výběru', 'Selection progress')}
-                    </h3>
+                    <div className="px-1 mb-1.5 flex items-center justify-between gap-2">
+                      <h3 className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
+                        {isDeleteMode
+                          ? t('Stav mazání (klepnutím filtrujete)', 'Delete progress (tap to filter)')
+                          : t('Stav výběru (klepnutím filtrujete)', 'Selection progress (tap to filter)')}
+                      </h3>
+                      {statusFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => handleChangeStatusFilter('all')}
+                          className="text-[10px] font-medium text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                        >
+                          {t('Zobrazit vše', 'Show all')}
+                        </button>
+                      )}
+                    </div>
                     {isDeleteMode ? (
                       <div className="grid grid-cols-3 gap-2 text-center">
-                        <div className="rounded-xl bg-[#09090B] border border-zinc-800/80 p-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleChangeStatusFilter(
+                              statusFilter === 'unrated' ? 'all' : 'unrated'
+                            )
+                          }
+                          aria-pressed={statusFilter === 'unrated'}
+                          className={`rounded-xl bg-[#09090B] border p-2 transition-colors cursor-pointer ${
+                            statusFilter === 'unrated'
+                              ? 'border-zinc-300 ring-1 ring-zinc-300/60 bg-zinc-800/60'
+                              : 'border-zinc-800/80 hover:border-zinc-600'
+                          }`}
+                        >
                           <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
-                            {formatNumber(unratedDeleteCount)}
+                            {formatNumber(statusFilterCounts.unrated)}
                           </p>
                           <p className="text-[11px] text-zinc-500">
                             {t('Nehodnoceno', 'Unrated')}
                           </p>
-                        </div>
-                        <div className="rounded-xl bg-[#09090B] border border-zinc-700/80 p-2">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleChangeStatusFilter(
+                              statusFilter === 'spared' ? 'all' : 'spared'
+                            )
+                          }
+                          aria-pressed={statusFilter === 'spared'}
+                          className={`rounded-xl bg-[#09090B] border p-2 transition-colors cursor-pointer ${
+                            statusFilter === 'spared'
+                              ? 'border-emerald-400 ring-1 ring-emerald-400/60 bg-emerald-500/12'
+                              : 'border-zinc-700/80 hover:border-zinc-500'
+                          }`}
+                        >
                           <p className="font-mono text-base font-semibold text-zinc-200 tabular-nums">
-                            {formatNumber(sparedCount)}
+                            {formatNumber(statusFilterCounts.spared)}
                           </p>
                           <p className="text-[11px] text-zinc-400">
                             {t('Nemazat', 'Keep')}
                           </p>
-                        </div>
-                        <div className="rounded-xl bg-[#09090B] border border-rose-500/40 p-2">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleChangeStatusFilter(
+                              statusFilter === 'trash' ? 'all' : 'trash'
+                            )
+                          }
+                          aria-pressed={statusFilter === 'trash'}
+                          className={`rounded-xl bg-[#09090B] border p-2 transition-colors cursor-pointer ${
+                            statusFilter === 'trash'
+                              ? 'border-rose-400 ring-1 ring-rose-400/60 bg-rose-500/15'
+                              : 'border-rose-500/40 hover:border-rose-400/70'
+                          }`}
+                        >
                           <p className="font-mono text-base font-semibold text-rose-400 tabular-nums">
-                            {formatNumber(trashShotsList.length)}
+                            {formatNumber(statusFilterCounts.trash)}
                           </p>
                           <p className="text-[11px] text-rose-200/80">
                             {t('Ke smazání', 'To delete')}
                           </p>
-                        </div>
+                        </button>
                       </div>
                     ) : (
                       <div className="grid grid-cols-3 gap-2 text-center">
-                        <div className="rounded-xl bg-[#09090B] border border-zinc-800/80 p-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleChangeStatusFilter(
+                              statusFilter === 'unrated' ? 'all' : 'unrated'
+                            )
+                          }
+                          aria-pressed={statusFilter === 'unrated'}
+                          className={`rounded-xl bg-[#09090B] border p-2 transition-colors cursor-pointer ${
+                            statusFilter === 'unrated'
+                              ? 'border-zinc-300 ring-1 ring-zinc-300/60 bg-zinc-800/60'
+                              : 'border-zinc-800/80 hover:border-zinc-600'
+                          }`}
+                        >
                           <p className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
-                            {formatNumber(
-                              Math.max(
-                                0,
-                                unratedSelectCount - autoDimmedShotIds.size
-                              )
-                            )}
+                            {formatNumber(statusFilterCounts.unrated)}
                           </p>
                           <p className="text-[11px] text-zinc-500">
                             {t('Nehodnoceno', 'Unrated')}
                           </p>
-                        </div>
-                        <div className="rounded-xl bg-[#09090B] border border-amber-500/30 p-2">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleChangeStatusFilter(
+                              statusFilter === 'selected' ? 'all' : 'selected'
+                            )
+                          }
+                          aria-pressed={statusFilter === 'selected'}
+                          className={`rounded-xl bg-[#09090B] border p-2 transition-colors cursor-pointer ${
+                            statusFilter === 'selected'
+                              ? 'border-amber-400 ring-1 ring-amber-400/60 bg-amber-500/15'
+                              : 'border-amber-500/30 hover:border-amber-400/70'
+                          }`}
+                        >
                           <p className="font-mono text-base font-semibold text-amber-400 tabular-nums">
-                            {formatNumber(pickedShotsList.length)}
+                            {formatNumber(statusFilterCounts.selected)}
                           </p>
                           <p className="text-[11px] text-zinc-400">
                             {t('Vybráno ★', 'Picked ★')}
                           </p>
-                        </div>
-                        <div className="rounded-xl bg-[#09090B] border border-zinc-800/80 p-2">
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleChangeStatusFilter(
+                              statusFilter === 'dimmed' ? 'all' : 'dimmed'
+                            )
+                          }
+                          aria-pressed={statusFilter === 'dimmed'}
+                          className={`rounded-xl bg-[#09090B] border p-2 transition-colors cursor-pointer ${
+                            statusFilter === 'dimmed'
+                              ? 'border-zinc-400 ring-1 ring-zinc-400/60 bg-zinc-800/70'
+                              : 'border-zinc-800/80 hover:border-zinc-600'
+                          }`}
+                        >
                           <p className="font-mono text-base font-semibold text-zinc-400 tabular-nums">
-                            {formatNumber(dimmedCount + autoDimmedShotIds.size)}
+                            {formatNumber(statusFilterCounts.dimmed)}
                           </p>
                           <p className="text-[11px] text-zinc-500">
-                            {t('Zešedlé', 'Dimmed')}
+                            {t('Přeskočené', 'Skipped')}
                           </p>
-                        </div>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -9794,59 +10347,167 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       </div>
                     </CollapsibleSettingsRow>
 
-                    {/* 4. Format Filter */}
+                    {/* 4. Format & Selection State Filters */}
                     <CollapsibleSettingsRow
                       compact
                       icon={
-                        <SlidersHorizontal
+                        <ListFilter
                           className="w-4 h-4"
                           aria-hidden="true"
                         />
                       }
-                      iconTone={formatFilter !== 'all' ? 'amber' : 'zinc'}
-                      title={t('Filtr formátů', 'Format filter')}
+                      iconTone={
+                        formatFilter !== 'all' || statusFilter !== 'all'
+                          ? 'amber'
+                          : 'zinc'
+                      }
+                      title={t(
+                        'Filtry zobrazení (formát a stav)',
+                        'Display filters (format & state)'
+                      )}
                       summary={formatSummary}
                       isOpen={openDrawerSection === 'format'}
                       onToggle={() => toggleDrawerSection('format')}
                     >
-                      <div
-                        className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
-                        role="group"
-                        aria-label={t('Filtr formátů', 'Format filter')}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setFormatFilter('all')}
-                          className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                            formatFilter === 'all'
-                              ? 'bg-zinc-800 text-zinc-100'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          {t('Vše', 'All')} ({formatNumber(filterCounts.all)})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFormatFilter('raw')}
-                          className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                            formatFilter === 'raw'
-                              ? 'bg-zinc-800 text-zinc-100'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          RAW ({formatNumber(filterCounts.raw)})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFormatFilter('standard')}
-                          className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
-                            formatFilter === 'standard'
-                              ? 'bg-zinc-800 text-zinc-100'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          JPG ({formatNumber(filterCounts.standard)})
-                        </button>
+                      <div className="space-y-3">
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-medium text-zinc-400">
+                            {t('Typ souboru', 'File type')}
+                          </p>
+                          <div
+                            className="grid grid-cols-3 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
+                            role="group"
+                            aria-label={t('Filtr formátů', 'Format filter')}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleChangeFormatFilter('all')}
+                              className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                                formatFilter === 'all'
+                                  ? 'bg-zinc-800 text-zinc-100'
+                                  : 'text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              {t('Vše', 'All')} ({formatNumber(filterCounts.all)})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeFormatFilter('raw')}
+                              className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                                formatFilter === 'raw'
+                                  ? 'bg-amber-500/20 text-amber-200 font-semibold'
+                                  : 'text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              RAW ({formatNumber(filterCounts.raw)})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleChangeFormatFilter('standard')
+                              }
+                              className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                                formatFilter === 'standard'
+                                  ? 'bg-amber-500/20 text-amber-200 font-semibold'
+                                  : 'text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              JPG ({formatNumber(filterCounts.standard)})
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-medium text-zinc-400">
+                            {isDeleteMode
+                              ? t('Stav mazání', 'Delete state')
+                              : t('Stav výběru', 'Selection state')}
+                          </p>
+                          <div
+                            className="grid grid-cols-2 gap-1 p-1 bg-[#09090B] border border-zinc-800 rounded-lg"
+                            role="group"
+                            aria-label={
+                              isDeleteMode
+                                ? t('Filtr stavu mazání', 'Delete state filter')
+                                : t(
+                                    'Filtr stavu výběru',
+                                    'Selection state filter'
+                                  )
+                            }
+                          >
+                            {(isDeleteMode
+                              ? ([
+                                  {
+                                    id: 'all' as StatusFilter,
+                                    label: t('Vše', 'All'),
+                                    count: statusFilterCounts.all,
+                                  },
+                                  {
+                                    id: 'unrated' as StatusFilter,
+                                    label: t('Nehodnocené', 'Unrated'),
+                                    count: statusFilterCounts.unrated,
+                                  },
+                                  {
+                                    id: 'spared' as StatusFilter,
+                                    label: t('Nemazat', 'Kept'),
+                                    count: statusFilterCounts.spared,
+                                  },
+                                  {
+                                    id: 'trash' as StatusFilter,
+                                    label: t('Ke smazání', 'To delete'),
+                                    count: statusFilterCounts.trash,
+                                  },
+                                ] as const)
+                              : ([
+                                  {
+                                    id: 'all' as StatusFilter,
+                                    label: t('Vše', 'All'),
+                                    count: statusFilterCounts.all,
+                                  },
+                                  {
+                                    id: 'unrated' as StatusFilter,
+                                    label: t('Nehodnocené', 'Unrated'),
+                                    count: statusFilterCounts.unrated,
+                                  },
+                                  {
+                                    id: 'selected' as StatusFilter,
+                                    label: t('Vybrané ★', 'Picked ★'),
+                                    count: statusFilterCounts.selected,
+                                  },
+                                  {
+                                    id: 'dimmed' as StatusFilter,
+                                    label: t('Přeskočené', 'Skipped'),
+                                    count: statusFilterCounts.dimmed,
+                                  },
+                                ] as const)
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => handleChangeStatusFilter(opt.id)}
+                                aria-pressed={statusFilter === opt.id}
+                                className={`min-h-[38px] px-2 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums ${
+                                  statusFilter === opt.id
+                                    ? 'bg-zinc-800 text-zinc-100 font-semibold'
+                                    : 'text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {opt.label} ({formatNumber(opt.count)})
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {(formatFilter !== 'all' || statusFilter !== 'all') && (
+                          <button
+                            type="button"
+                            onClick={handleResetAllFilters}
+                            className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{t('Zrušit všechny filtry', 'Clear all filters')}</span>
+                          </button>
+                        )}
                       </div>
                     </CollapsibleSettingsRow>
                   </SettingsGroup>
@@ -9914,6 +10575,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                                                 )
                                               );
                                             if (matchedShot) {
+                                              if (
+                                                statusFilter !== 'all' &&
+                                                !filteredShotsById.has(
+                                                  matchedShot.id
+                                                )
+                                              ) {
+                                                setStatusFilter('all');
+                                              }
                                               setActiveShotId(matchedShot.id);
                                               setIsDrawerOpen(false);
                                             }
@@ -10117,6 +10786,12 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                                           s.files.some((f) => f.id === file.id)
                                       );
                                       if (matchedShot) {
+                                        if (
+                                          statusFilter !== 'all' &&
+                                          !filteredShotsById.has(matchedShot.id)
+                                        ) {
+                                          setStatusFilter('all');
+                                        }
                                         setActiveShotId(matchedShot.id);
                                         setIsDrawerOpen(false);
                                       }

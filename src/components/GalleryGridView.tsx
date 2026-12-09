@@ -250,6 +250,23 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
     }
 
     const segments: Segment[] = [];
+    const appendStandaloneItems = (newItems: PhotoShotItem[]) => {
+      if (seriesEnabled && onlySeriesFilter) return;
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg && lastSeg.type === 'standalone') {
+        lastSeg.items.push(...newItems);
+      } else {
+        segments.push({
+          type: 'standalone',
+          seriesId: null,
+          timeLabel: '',
+          isActiveSeries: false,
+          isManual: false,
+          items: [...newItems],
+        });
+      }
+    };
+
     let i = 0;
     while (i < shots.length) {
       const burst = seriesEnabled ? burstGroupByShotId.get(shots[i].id) : undefined;
@@ -268,14 +285,18 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
           items.push(shots[i]);
           i++;
         }
-        segments.push({
-          type: 'series',
-          seriesId: key,
-          timeLabel: burst.timeLabel,
-          isActiveSeries: hasActive,
-          isManual: Boolean(burst.isManual),
-          items,
-        });
+        if (items.length >= 2) {
+          segments.push({
+            type: 'series',
+            seriesId: key,
+            timeLabel: burst.timeLabel,
+            isActiveSeries: hasActive,
+            isManual: Boolean(burst.isManual),
+            items,
+          });
+        } else if (items.length > 0) {
+          appendStandaloneItems(items);
+        }
       } else {
         const items: PhotoShotItem[] = [];
         while (
@@ -285,15 +306,8 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
           items.push(shots[i]);
           i++;
         }
-        if (!(seriesEnabled && onlySeriesFilter)) {
-          segments.push({
-            type: 'standalone',
-            seriesId: null,
-            timeLabel: '',
-            isActiveSeries: false,
-            isManual: false,
-            items,
-          });
+        if (items.length > 0) {
+          appendStandaloneItems(items);
         }
       }
     }
