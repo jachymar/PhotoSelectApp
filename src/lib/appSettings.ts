@@ -333,30 +333,96 @@ const PHOTO_OVERLAY_SETTINGS_KEY = 'selectra_photo_overlay_settings_v1';
 const PHOTO_OVERLAY_SETTINGS_EVENT = 'selectra:photo-overlay-settings-changed';
 
 export type HistogramDisplayMode = 'rgb' | 'luma';
+export type HistogramSize = 'compact' | 'normal';
+export type ExposureFormatStyle = 'full' | 'compact';
+export type FocalLengthFormat = 'full' | 'compact';
+export type CameraNameFormat = 'full' | 'short';
+export type LensNameFormat = 'full' | 'short';
+export type ResolutionFormat = 'pixels' | 'megapixels';
 
 export interface PhotoOverlaySettings {
   showFileName: boolean;
+  fileShowIndex: boolean;
+  fileShowName: boolean;
+  fileShowExtension: boolean;
+  fileShowPairBadge: boolean;
+
   showExposure: boolean;
+  exposureShowAperture: boolean;
+  exposureShowShutter: boolean;
+  exposureShowIso: boolean;
+  exposureStyle: ExposureFormatStyle;
+
   showFocalLength: boolean;
+  focalLengthFormat: FocalLengthFormat;
+
   showCamera: boolean;
+  cameraFormat: CameraNameFormat;
+
   showLens: boolean;
+  lensFormat: LensNameFormat;
+
   showDateTaken: boolean;
+  dateShowDate: boolean;
+  dateShowYear: boolean;
+  dateShowTime: boolean;
+  dateShowSeconds: boolean;
+
   showFileDetails: boolean;
+  detailsShowFormat: boolean;
+  detailsShowSize: boolean;
+  detailsShowResolution: boolean;
+  detailsResolutionFormat: ResolutionFormat;
+
   showHistogram: boolean;
   histogramMode: HistogramDisplayMode;
+  histogramSize: HistogramSize;
+  histogramShowClipping: boolean;
 }
 
 export const DEFAULT_PHOTO_OVERLAY_SETTINGS: PhotoOverlaySettings = {
   showFileName: true,
+  fileShowIndex: true,
+  fileShowName: true,
+  fileShowExtension: true,
+  fileShowPairBadge: true,
+
   showExposure: true,
+  exposureShowAperture: true,
+  exposureShowShutter: true,
+  exposureShowIso: true,
+  exposureStyle: 'full',
+
   showFocalLength: true,
+  focalLengthFormat: 'full',
+
   showCamera: false,
+  cameraFormat: 'full',
+
   showLens: false,
+  lensFormat: 'full',
+
   showDateTaken: false,
+  dateShowDate: true,
+  dateShowYear: true,
+  dateShowTime: true,
+  dateShowSeconds: false,
+
   showFileDetails: false,
+  detailsShowFormat: true,
+  detailsShowSize: true,
+  detailsShowResolution: true,
+  detailsResolutionFormat: 'pixels',
+
   showHistogram: false,
   histogramMode: 'rgb',
+  histogramSize: 'normal',
+  histogramShowClipping: true,
 };
+
+function sanitizeBool(raw: unknown, fallback: boolean): boolean {
+  return typeof raw === 'boolean' ? raw : fallback;
+}
 
 function sanitizePhotoOverlaySettings(
   raw: unknown
@@ -365,40 +431,63 @@ function sanitizePhotoOverlaySettings(
     return { ...DEFAULT_PHOTO_OVERLAY_SETTINGS };
   }
   const r = raw as Partial<PhotoOverlaySettings>;
+  const d = DEFAULT_PHOTO_OVERLAY_SETTINGS;
+
   return {
-    showFileName:
-      typeof r.showFileName === 'boolean'
-        ? r.showFileName
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showFileName,
-    showExposure:
-      typeof r.showExposure === 'boolean'
-        ? r.showExposure
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showExposure,
-    showFocalLength:
-      typeof r.showFocalLength === 'boolean'
-        ? r.showFocalLength
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showFocalLength,
-    showCamera:
-      typeof r.showCamera === 'boolean'
-        ? r.showCamera
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showCamera,
-    showLens:
-      typeof r.showLens === 'boolean'
-        ? r.showLens
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showLens,
-    showDateTaken:
-      typeof r.showDateTaken === 'boolean'
-        ? r.showDateTaken
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showDateTaken,
-    showFileDetails:
-      typeof r.showFileDetails === 'boolean'
-        ? r.showFileDetails
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showFileDetails,
-    showHistogram:
-      typeof r.showHistogram === 'boolean'
-        ? r.showHistogram
-        : DEFAULT_PHOTO_OVERLAY_SETTINGS.showHistogram,
+    showFileName: sanitizeBool(r.showFileName, d.showFileName),
+    fileShowIndex: sanitizeBool(r.fileShowIndex, d.fileShowIndex),
+    fileShowName: sanitizeBool(r.fileShowName, d.fileShowName),
+    fileShowExtension: sanitizeBool(r.fileShowExtension, d.fileShowExtension),
+    fileShowPairBadge: sanitizeBool(r.fileShowPairBadge, d.fileShowPairBadge),
+
+    showExposure: sanitizeBool(r.showExposure, d.showExposure),
+    exposureShowAperture: sanitizeBool(
+      r.exposureShowAperture,
+      d.exposureShowAperture
+    ),
+    exposureShowShutter: sanitizeBool(
+      r.exposureShowShutter,
+      d.exposureShowShutter
+    ),
+    exposureShowIso: sanitizeBool(r.exposureShowIso, d.exposureShowIso),
+    exposureStyle: r.exposureStyle === 'compact' ? 'compact' : 'full',
+
+    showFocalLength: sanitizeBool(r.showFocalLength, d.showFocalLength),
+    focalLengthFormat:
+      r.focalLengthFormat === 'compact' ? 'compact' : 'full',
+
+    showCamera: sanitizeBool(r.showCamera, d.showCamera),
+    cameraFormat: r.cameraFormat === 'short' ? 'short' : 'full',
+
+    showLens: sanitizeBool(r.showLens, d.showLens),
+    lensFormat: r.lensFormat === 'short' ? 'short' : 'full',
+
+    showDateTaken: sanitizeBool(r.showDateTaken, d.showDateTaken),
+    dateShowDate: sanitizeBool(r.dateShowDate, d.dateShowDate),
+    dateShowYear: sanitizeBool(r.dateShowYear, d.dateShowYear),
+    dateShowTime: sanitizeBool(r.dateShowTime, d.dateShowTime),
+    dateShowSeconds: sanitizeBool(r.dateShowSeconds, d.dateShowSeconds),
+
+    showFileDetails: sanitizeBool(r.showFileDetails, d.showFileDetails),
+    detailsShowFormat: sanitizeBool(
+      r.detailsShowFormat,
+      d.detailsShowFormat
+    ),
+    detailsShowSize: sanitizeBool(r.detailsShowSize, d.detailsShowSize),
+    detailsShowResolution: sanitizeBool(
+      r.detailsShowResolution,
+      d.detailsShowResolution
+    ),
+    detailsResolutionFormat:
+      r.detailsResolutionFormat === 'megapixels' ? 'megapixels' : 'pixels',
+
+    showHistogram: sanitizeBool(r.showHistogram, d.showHistogram),
     histogramMode: r.histogramMode === 'luma' ? 'luma' : 'rgb',
+    histogramSize: r.histogramSize === 'compact' ? 'compact' : 'normal',
+    histogramShowClipping: sanitizeBool(
+      r.histogramShowClipping,
+      d.histogramShowClipping
+    ),
   };
 }
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
-import type { HistogramDisplayMode } from '../lib/appSettings';
+import type { HistogramDisplayMode, HistogramSize } from '../lib/appSettings';
 import { useI18n } from '../lib/i18n';
 
 interface HistogramData {
@@ -172,6 +172,8 @@ interface PhotoHistogramProps {
   imageEl?: HTMLImageElement | null;
   imageVersion?: number;
   mode: HistogramDisplayMode;
+  size?: HistogramSize;
+  showClipping?: boolean;
   variant?: 'overlay' | 'panel' | 'expanded';
   onClick?: (e: React.MouseEvent<HTMLElement>) => void;
   ariaLabel?: string;
@@ -183,6 +185,8 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
   imageEl,
   imageVersion = 0,
   mode,
+  size = 'normal',
+  showClipping = true,
   variant = 'overlay',
   onClick,
   ariaLabel,
@@ -291,7 +295,9 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
           ? 'w-full h-[144px] sm:h-[176px] rounded-xl border border-zinc-800/90 bg-[#09090B]'
           : isPanel
             ? 'w-full h-[58px] rounded-lg border border-zinc-800 bg-[#09090B]/90'
-            : 'w-[114px] h-[44px] sm:w-[144px] sm:h-[52px] rounded-lg border border-white/20 bg-black/70 backdrop-blur-sm shadow-lg'
+            : size === 'compact'
+              ? 'w-[84px] h-[32px] sm:w-[104px] sm:h-[38px] rounded-md border border-white/20 bg-black/70 backdrop-blur-sm shadow-lg'
+              : 'w-[114px] h-[44px] sm:w-[144px] sm:h-[52px] rounded-lg border border-white/20 bg-black/70 backdrop-blur-sm shadow-lg'
       }`}
     >
       <svg
@@ -399,7 +405,7 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
       </svg>
 
       {/* Subtle shadow/highlight clipping ticks */}
-      {data.shadowClipped && (
+      {(showClipping || isExpanded) && data.shadowClipped && (
         <span
           aria-hidden="true"
           className={`absolute rounded-full bg-sky-400/95 ${
@@ -407,7 +413,7 @@ export const PhotoHistogram: React.FC<PhotoHistogramProps> = ({
           }`}
         />
       )}
-      {data.highlightClipped && (
+      {(showClipping || isExpanded) && data.highlightClipped && (
         <span
           aria-hidden="true"
           className={`absolute rounded-full bg-rose-400/95 ${

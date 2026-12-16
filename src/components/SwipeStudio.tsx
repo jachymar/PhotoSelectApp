@@ -185,6 +185,15 @@ import {
 import { Filmstrip } from './Filmstrip';
 import { GalleryGridView } from './GalleryGridView';
 import { PhotoEditorPickerModal } from './PhotoEditorPickerModal';
+import {
+  formatOverlayCamera,
+  formatOverlayDateTaken,
+  formatOverlayExposure,
+  formatOverlayFileDetails,
+  formatOverlayFocalLength,
+  formatOverlayLens,
+  formatOverlayPrimaryTitle,
+} from '../lib/photoOverlayFormat';
 import { PhotoHistogram } from './PhotoHistogram';
 import { PhotoOverlaySettingsPanel } from './PhotoOverlaySettingsPanel';
 import { SeriesCalibrationModal } from './SeriesCalibrationModal';
@@ -6454,18 +6463,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     onUpdatePhotoTimestamps,
   ]);
 
-  const displayedTakenAtText = useMemo(() => {
-    const locale = lang === 'en' ? 'en-US' : 'cs-CZ';
-    const formatDateTimeMs = (ms: number) =>
-      new Date(ms).toLocaleString(locale, {
-        day: 'numeric',
-        month: 'numeric',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-
+  const displayedTakenAtMeta = useMemo(() => {
     const exactMs =
       typeof currentSharp?.exif?.dateTakenMs === 'number' &&
       Number.isFinite(currentSharp.exif.dateTakenMs)
@@ -6481,36 +6479,34 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               : null;
 
     if (exactMs !== null) {
-      return formatDateTimeMs(exactMs);
+      return { ms: exactMs, rawLabel: null as string | null };
     }
 
     const exifDate = currentSharp?.exif?.dateTaken?.trim();
     if (exifDate && /\d{1,2}:\d{2}/.test(exifDate)) {
-      return exifDate;
+      return { ms: null as number | null, rawLabel: exifDate };
     }
 
     if (displayedShot?.takenAtLabel) {
-      return displayedShot.takenAtLabel;
+      return { ms: null as number | null, rawLabel: displayedShot.takenAtLabel };
     }
     if (displayedPhoto?.takenAtLabel) {
-      return displayedPhoto.takenAtLabel;
+      return { ms: null as number | null, rawLabel: displayedPhoto.takenAtLabel };
     }
 
     if (displayedPhoto?.modifiedTime) {
       const modMs = Date.parse(displayedPhoto.modifiedTime);
       if (Number.isFinite(modMs) && modMs > 0) {
-        return formatDateTimeMs(modMs);
+        return { ms: modMs, rawLabel: null as string | null };
       }
     }
 
     if (exifDate) {
-      return exifDate;
+      return { ms: null as number | null, rawLabel: exifDate };
     }
 
-    return t('Neuvedeno', 'Not available');
+    return { ms: null as number | null, rawLabel: null as string | null };
   }, [
-    lang,
-    t,
     currentSharp?.exif?.dateTakenMs,
     currentSharp?.exif?.dateTaken,
     displayedShot?.takenAtMs,
@@ -6519,65 +6515,86 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     onDemandTakenMap,
   ]);
 
+  const displayedTakenAtText = useMemo(() => {
+    const locale = lang === 'en' ? 'en-US' : 'cs-CZ';
+    if (displayedTakenAtMeta.ms !== null) {
+      return new Date(displayedTakenAtMeta.ms).toLocaleString(locale, {
+        day: 'numeric',
+        month: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+    }
+    if (displayedTakenAtMeta.rawLabel) {
+      return displayedTakenAtMeta.rawLabel;
+    }
+    return t('Neuvedeno', 'Not available');
+  }, [lang, t, displayedTakenAtMeta]);
+
   const overlayGrayInfoParts = useMemo(() => {
     if (!displayedPhoto) return [] as string[];
     const parts: string[] = [];
     const exif = currentSharp?.exif;
 
     if (photoOverlaySettings.showExposure) {
-      const apertureVal = exif?.aperture ?? displayedPhoto.aperture;
-      const shutterVal = exif?.exposureTime ?? displayedPhoto.exposureTime;
-      const isoVal = exif?.iso ?? displayedPhoto.isoSpeed;
-      const expPieces = [
-        typeof apertureVal === 'number' && apertureVal > 0
-          ? `f/${Number(apertureVal.toFixed(1))}`
-          : null,
-        formatShutterSpeed(shutterVal),
-        typeof isoVal === 'number' && isoVal > 0 ? `ISO ${isoVal}` : null,
-      ].filter(Boolean) as string[];
-      if (expPieces.length > 0) {
-        parts.push(expPieces.join(' · '));
-      }
+      const formattedExp = formatOverlayExposure(
+        {
+          aperture: exif?.aperture ?? displayedPhoto.aperture,
+          exposureTime: exif?.exposureTime ?? displayedPhoto.exposureTime,
+          iso: exif?.iso ?? displayedPhoto.isoSpeed,
+        },
+        photoOverlaySettings
+      );
+      if (formattedExp) parts.push(formattedExp);
     }
 
     if (photoOverlaySettings.showFocalLength) {
-      const focalVal = exif?.focalLength ?? displayedPhoto.focalLength;
-      if (typeof focalVal === 'number' && focalVal > 0) {
-        parts.push(`${Math.round(focalVal)} mm`);
-      }
+      const formattedFocal = formatOverlayFocalLength(
+        exif?.focalLength ?? displayedPhoto.focalLength,
+        photoOverlaySettings
+      );
+      if (formattedFocal) parts.push(formattedFocal);
     }
 
     if (photoOverlaySettings.showCamera) {
-      const cam = exif?.model || displayedPhoto.cameraModel;
-      if (cam) parts.push(cam);
+      const formattedCam = formatOverlayCamera(
+        exif?.model || displayedPhoto.cameraModel,
+        photoOverlaySettings
+      );
+      if (formattedCam) parts.push(formattedCam);
     }
 
     if (photoOverlaySettings.showLens) {
-      if (exif?.lens) parts.push(exif.lens);
+      const formattedLens = formatOverlayLens(
+        exif?.lens,
+        photoOverlaySettings
+      );
+      if (formattedLens) parts.push(formattedLens);
     }
 
     if (photoOverlaySettings.showDateTaken) {
-      const naLabel = t('Neuvedeno', 'Not available');
-      if (displayedTakenAtText && displayedTakenAtText !== naLabel) {
-        parts.push(displayedTakenAtText);
-      }
+      const formattedDate = formatOverlayDateTaken(
+        displayedTakenAtMeta,
+        photoOverlaySettings,
+        lang
+      );
+      if (formattedDate) parts.push(formattedDate);
     }
 
     if (photoOverlaySettings.showFileDetails) {
-      const detailPieces = [
-        displayedPhoto.fileExtension
-          ? displayedPhoto.fileExtension.toUpperCase()
-          : null,
-        displayedPhoto.sizeBytes > 0
-          ? formatBytes(displayedPhoto.sizeBytes)
-          : null,
-        displayedPhoto.width && displayedPhoto.height
-          ? `${displayedPhoto.width}×${displayedPhoto.height}`
-          : null,
-      ].filter(Boolean) as string[];
-      if (detailPieces.length > 0) {
-        parts.push(detailPieces.join(' · '));
-      }
+      const formattedDetails = formatOverlayFileDetails(
+        {
+          fileExtension: displayedPhoto.fileExtension,
+          sizeBytes: displayedPhoto.sizeBytes,
+          width: displayedPhoto.width,
+          height: displayedPhoto.height,
+        },
+        photoOverlaySettings,
+        lang
+      );
+      if (formattedDetails) parts.push(formattedDetails);
     }
 
     return parts;
@@ -6585,8 +6602,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     displayedPhoto,
     currentSharp?.exif,
     photoOverlaySettings,
-    displayedTakenAtText,
-    t,
+    displayedTakenAtMeta,
+    lang,
   ]);
 
   // Keep zoomed focal crop synchronized ONLY when switching frames inside comparison or upgrading sharpness
@@ -6719,6 +6736,34 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     isComparisonActive && displayedShot
       ? activeComparisonShots.findIndex((s) => s.id === displayedShot.id)
       : -1;
+
+  const overlayPrimaryTitle = (() => {
+    if (!photoOverlaySettings.showFileName || !displayedShot) return null;
+    const indexLabel =
+      isComparisonActive && comparisonIndex >= 0
+        ? `${comparisonIndex + 1}/${activeComparisonShots.length}${
+            activeBurstGroup?.matchReason === 'visual'
+              ? t(' · podobný vzhled', ' · similar look')
+              : activeBurstGroup?.matchReason === 'mixed'
+                ? t(' · čas i vzhled', ' · time & look')
+                : ''
+          }`
+        : visibleShotIndex >= 0
+          ? `#${visibleShotIndex + 1}/${filteredOrderedShots.length}`
+          : null;
+    return formatOverlayPrimaryTitle(
+      { indexLabel, fileName: displayedShot.primary.name },
+      photoOverlaySettings
+    );
+  })();
+
+  const overlayShowPairBadge = Boolean(
+    photoOverlaySettings.showFileName &&
+      photoOverlaySettings.fileShowPairBadge &&
+      displayedShot?.isPaired
+  );
+
+  const overlayHasHeader = Boolean(overlayPrimaryTitle || overlayShowPairBadge);
 
   const canStepPrev = isComparisonActive
     ? comparisonIndex > 0
@@ -7127,7 +7172,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             {!isZoomed &&
               !showExifPanel &&
               !isHistogramExpanded &&
-              (photoOverlaySettings.showFileName ||
+              (overlayHasHeader ||
                 overlayGrayInfoParts.length > 0 ||
                 photoOverlaySettings.showHistogram ||
                 (currentSharp?.source === 'drive-thumbnail' &&
@@ -7140,26 +7185,16 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   }`}
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    {(photoOverlaySettings.showFileName ||
-                      overlayGrayInfoParts.length > 0) && (
+                    {(overlayHasHeader || overlayGrayInfoParts.length > 0) && (
                       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                        {photoOverlaySettings.showFileName && (
+                        {overlayHasHeader && (
                           <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                            <span className="break-all sm:truncate">
-                              {isComparisonActive && comparisonIndex >= 0
-                                ? `${comparisonIndex + 1}/${activeComparisonShots.length}${
-                                    activeBurstGroup?.matchReason === 'visual'
-                                      ? t(' · podobný vzhled', ' · similar look')
-                                      : activeBurstGroup?.matchReason === 'mixed'
-                                        ? t(' · čas i vzhled', ' · time & look')
-                                        : ''
-                                  } · `
-                                : visibleShotIndex >= 0
-                                  ? `#${visibleShotIndex + 1}/${filteredOrderedShots.length} · `
-                                  : ''}
-                              {displayedShot.primary.name}
-                            </span>
-                            {displayedShot.isPaired && (
+                            {overlayPrimaryTitle && (
+                              <span className="break-all sm:truncate">
+                                {overlayPrimaryTitle}
+                              </span>
+                            )}
+                            {overlayShowPairBadge && (
                               <span className="shrink-0 inline-flex items-center gap-1 text-[11px] sm:text-xs font-medium text-amber-300">
                                 <Link2
                                   className="w-3.5 h-3.5"
@@ -7187,6 +7222,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                         imageEl={zoomImgRef.current}
                         imageVersion={stageImgLoadSeq}
                         mode={photoOverlaySettings.histogramMode}
+                        size={photoOverlaySettings.histogramSize}
+                        showClipping={photoOverlaySettings.histogramShowClipping}
                         variant="overlay"
                         onClick={(e) => {
                           e.stopPropagation();
