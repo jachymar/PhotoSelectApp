@@ -98,6 +98,7 @@ public class SelectraBackgroundService extends Service {
 
     private static final int MAX_CONCURRENT_JOBS = 1;
     private static final Object STORE_LOCK = new Object();
+    private static JSONArray cachedJobs = null;
     private static final Set<String> CANCELLED_JOB_IDS = ConcurrentHashMap.newKeySet();
     private static final Set<String> RUNNING_JOB_IDS = ConcurrentHashMap.newKeySet();
     private static final ConcurrentHashMap<String, String> RUNTIME_TOKENS = new ConcurrentHashMap<>();
@@ -112,6 +113,7 @@ public class SelectraBackgroundService extends Service {
 
     private final ExecutorService workerExecutor = Executors.newFixedThreadPool(MAX_CONCURRENT_JOBS);
     private final AtomicInteger activeWorkerCount = new AtomicInteger(0);
+    private final Object queueDrainLock = new Object();
     private final Object wakeLockSync = new Object();
     private final AtomicLong lastNotificationUpdateMs = new AtomicLong(0L);
     private volatile boolean serviceDestroyed = false;
@@ -120,6 +122,20 @@ public class SelectraBackgroundService extends Service {
 
     public static void setStateListener(@Nullable StateListener listener) {
         stateListener = listener;
+    }
+
+    public static void clearRuntimeTokens() {
+        RUNTIME_TOKENS.clear();
+    }
+
+    private static String tokenRuntimeKey(@Nullable String accountEmail, String cacheKey) {
+        if (accountEmail != null) {
+            String trimmed = accountEmail.trim().toLowerCase(Locale.ROOT);
+            if (!trimmed.isEmpty() && !"null".equals(trimmed) && !"undefined".equals(trimmed)) {
+                return trimmed + ":" + cacheKey;
+            }
+        }
+        return cacheKey;
     }
 
     private static String optCleanString(@Nullable JSONObject obj, String key, String fallback) {
@@ -172,15 +188,21 @@ public class SelectraBackgroundService extends Service {
     }
 
     public static void cacheRuntimeTokens(@Nullable String driveToken, @Nullable String photosToken) {
+        cacheRuntimeTokens(null, driveToken, photosToken);
+    }
+
+    public static void cacheRuntimeTokens(@Nullable String accountEmail, @Nullable String driveToken, @Nullable String photosToken) {
         if (driveToken != null) {
             String t = driveToken.trim();
             if (!t.isEmpty() && !"null".equalsIgnoreCase(t) && !"undefined".equalsIgnoreCase(t)) {
+                RUNTIME_TOKENS.put(tokenRuntimeKey(accountEmail, "drive"), t);
                 RUNTIME_TOKENS.put("drive", t);
             }
         }
         if (photosToken != null) {
             String t = photosToken.trim();
             if (!t.isEmpty() && !"null".equalsIgnoreCase(t) && !"undefined".equalsIgnoreCase(t)) {
+                RUNTIME_TOKENS.put(tokenRuntimeKey(accountEmail, "photos"), t);
                 RUNTIME_TOKENS.put("photos", t);
             }
         }
@@ -439,6 +461,10 @@ public class SelectraBackgroundService extends Service {
         latestStartId = startId;
         ensureNotificationChannels();
 
+        // Always enter foreground immediately on Android 8+ before any early stopSelf return
+        Notification activeNotif = buildAggregateOngoingNotification(null, 0);
+        startForegroundCompat(activeNotif);
+
         String action = intent != null ? intent.getAction() : ACTION_START_QUEUE;
         if (ACTION_CANCEL_JOB.equals(action)) {
             String jobId = intent != null ? intent.getStringExtra(EXTRA_JOB_ID) : null;
@@ -457,12 +483,19 @@ public class SelectraBackgroundService extends Service {
             }
         }
 
-        // Immediately enter/refresh foreground on Android 8+ with real active job progress
-        Notification activeNotif = buildAggregateOngoingNotification(null, 0);
-        startForegroundCompat(activeNotif);
-
+        // Refresh notification after potential cancel/retry state change
+        refreshAggregateNotification(null, 0, true);
         scheduleQueueDrain();
         return START_STICKY;
+    }
+
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w(TAG, "Foreground service timeout reached (fgsType=" + fgsType + "), stopping gracefully.");
+        serviceDestroyed = true;
+        releaseWakeLock();
+        stopForegroundCompat();
+        stopSelf(startId);
     }
 
     @Override
@@ -502,6 +535,7 @@ public class SelectraBackgroundService extends Service {
 
     private void acquireWakeLock() {
         synchronized (wakeLockSync) {
+            if (serviceDestroyed) return;
             try {
                 if (wakeLock == null) {
                     PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -511,7 +545,7 @@ public class SelectraBackgroundService extends Service {
                     }
                 }
                 if (wakeLock != null) {
-                    // Acquire/refresh for up to 45 minutes per job
+                    // Acquire/refresh for up to 45 minutes per job / heartbeat
                     wakeLock.acquire(45L * 60L * 1000L);
                 }
             } catch (Exception ignored) {
@@ -551,62 +585,64 @@ public class SelectraBackgroundService extends Service {
     }
 
     private void scheduleQueueDrain() {
-        if (serviceDestroyed) return;
+        synchronized (queueDrainLock) {
+            if (serviceDestroyed) return;
 
-        while (!serviceDestroyed && activeWorkerCount.get() < MAX_CONCURRENT_JOBS) {
-            final JSONObject claimedJob = pickAndClaimNextPendingJob();
-            if (claimedJob == null) {
-                break;
-            }
-            final String claimedId = optCleanString(claimedJob, "id", "");
-            activeWorkerCount.incrementAndGet();
-            try {
-                workerExecutor.execute(() -> {
-                    acquireWakeLock();
-                    try {
-                        processJob(claimedJob);
-                    } catch (Throwable t) {
-                        Log.e(TAG, "Unexpected error processing job " + claimedId + ": " + t.getMessage(), t);
-                        failJobUnexpectedly(claimedId, t.getMessage());
-                    } finally {
-                        if (!claimedId.isEmpty()) {
-                            RUNNING_JOB_IDS.remove(claimedId);
-                        }
-                        int remaining = activeWorkerCount.decrementAndGet();
-                        if (!serviceDestroyed) {
-                            scheduleQueueDrain();
-                            boolean shouldStop = false;
-                            int stopId = latestStartId;
-                            synchronized (STORE_LOCK) {
-                                if (activeWorkerCount.get() == 0
-                                    && RUNNING_JOB_IDS.isEmpty()
-                                    && !hasPendingJobsLocked(false)) {
-                                    shouldStop = true;
-                                }
-                            }
-                            if (shouldStop) {
-                                releaseWakeLock();
-                                stopForegroundCompat();
-                                if (stopId >= 0) {
-                                    stopSelf(stopId);
-                                } else {
-                                    stopSelf();
-                                }
-                            } else if (remaining > 0 || activeWorkerCount.get() > 0) {
-                                refreshAggregateNotification(null, 0, true);
-                            }
-                        } else if (remaining <= 0) {
-                            releaseWakeLock();
-                        }
-                    }
-                });
-            } catch (Exception submitErr) {
-                if (!claimedId.isEmpty()) {
-                    RUNNING_JOB_IDS.remove(claimedId);
+            while (!serviceDestroyed && activeWorkerCount.get() < MAX_CONCURRENT_JOBS) {
+                final JSONObject claimedJob = pickAndClaimNextPendingJob();
+                if (claimedJob == null) {
+                    break;
                 }
-                activeWorkerCount.decrementAndGet();
-                Log.e(TAG, "Failed to submit job " + claimedId + " to executor: " + submitErr.getMessage(), submitErr);
-                break;
+                final String claimedId = optCleanString(claimedJob, "id", "");
+                activeWorkerCount.incrementAndGet();
+                try {
+                    workerExecutor.execute(() -> {
+                        acquireWakeLock();
+                        try {
+                            processJob(claimedJob);
+                        } catch (Throwable t) {
+                            Log.e(TAG, "Unexpected error processing job " + claimedId + ": " + t.getMessage(), t);
+                            failJobUnexpectedly(claimedId, t.getMessage());
+                        } finally {
+                            if (!claimedId.isEmpty()) {
+                                RUNNING_JOB_IDS.remove(claimedId);
+                            }
+                            int remaining = activeWorkerCount.decrementAndGet();
+                            if (!serviceDestroyed) {
+                                scheduleQueueDrain();
+                                boolean shouldStop = false;
+                                int stopId = latestStartId;
+                                synchronized (STORE_LOCK) {
+                                    if (activeWorkerCount.get() == 0
+                                        && RUNNING_JOB_IDS.isEmpty()
+                                        && !hasPendingJobsLocked(false)) {
+                                        shouldStop = true;
+                                    }
+                                }
+                                if (shouldStop) {
+                                    releaseWakeLock();
+                                    stopForegroundCompat();
+                                    if (stopId >= 0) {
+                                        stopSelf(stopId);
+                                    } else {
+                                        stopSelf();
+                                    }
+                                } else if (remaining > 0 || activeWorkerCount.get() > 0) {
+                                    refreshAggregateNotification(null, 0, true);
+                                }
+                            } else if (remaining <= 0) {
+                                releaseWakeLock();
+                            }
+                        }
+                    });
+                } catch (Exception submitErr) {
+                    if (!claimedId.isEmpty()) {
+                        RUNNING_JOB_IDS.remove(claimedId);
+                    }
+                    activeWorkerCount.decrementAndGet();
+                    Log.e(TAG, "Failed to submit job " + claimedId + " to executor: " + submitErr.getMessage(), submitErr);
+                    break;
+                }
             }
         }
 
@@ -821,9 +857,17 @@ public class SelectraBackgroundService extends Service {
                 return;
             }
 
-            File targetSubDir = (".".equals(subfolderName) || subfolderName.trim().isEmpty())
-                ? baseDir
-                : new File(baseDir, subfolderName.trim());
+            File targetSubDir;
+            if (".".equals(subfolderName) || subfolderName.trim().isEmpty()) {
+                targetSubDir = baseDir;
+            } else {
+                targetSubDir = SelectraHelpers.resolveSafeChild(baseDir, subfolderName.trim());
+                if (targetSubDir == null) {
+                    markAllPendingFailed(job, isEn ? "Invalid subfolder name." : "Neplatný název podsložky.");
+                    finalizeJob(job, isEn);
+                    return;
+                }
+            }
             if (!targetSubDir.exists() && !targetSubDir.mkdirs()) {
                 markAllPendingFailed(job, isEn ? "Could not create subfolder " + subfolderName : "Nelze vytvořit podsložku " + subfolderName);
                 finalizeJob(job, isEn);
@@ -851,6 +895,9 @@ public class SelectraBackgroundService extends Service {
                     finalizeCancelledJob(job);
                     return;
                 }
+                if (i % 10 == 0) {
+                    acquireWakeLock();
+                }
                 JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
                 String itemSt = item.optString("status", "pending");
@@ -868,60 +915,59 @@ public class SelectraBackgroundService extends Service {
                     if (skipDuplicates && existingLower.contains(lowerKey)) {
                         item.put("status", "skipped");
                         item.put("error", "");
-                        continue;
-                    }
-
-                    File destFile = new File(targetSubDir, fileName);
-                    if (destFile.exists() && !skipDuplicates) {
-                        String stem = fileName;
-                        String ext = "";
-                        int dot = fileName.lastIndexOf('.');
-                        if (dot > 0) {
-                            stem = fileName.substring(0, dot);
-                            ext = fileName.substring(dot);
-                        }
-                        int suffix = 1;
-                        while (destFile.exists() && suffix < 1000) {
-                            destFile = new File(targetSubDir, stem + "_" + suffix + ext);
-                            suffix++;
-                        }
-                    }
-
-                    boolean movedAtomically = deleteSourceAfter && srcFile.renameTo(destFile);
-                    if (!movedAtomically) {
-                        File tempDest = new File(targetSubDir, destFile.getName() + ".selectra_tmp");
-                        boolean copyOk = false;
-                        try (FileInputStream in = new FileInputStream(srcFile);
-                             FileOutputStream out = new FileOutputStream(tempDest)) {
-                            int read;
-                            while ((read = in.read(copyBuf)) != -1) {
-                                out.write(copyBuf, 0, read);
+                    } else {
+                        File destFile = new File(targetSubDir, fileName);
+                        if (destFile.exists() && !skipDuplicates) {
+                            String stem = fileName;
+                            String ext = "";
+                            int dot = fileName.lastIndexOf('.');
+                            if (dot > 0) {
+                                stem = fileName.substring(0, dot);
+                                ext = fileName.substring(dot);
                             }
-                            out.flush();
-                            copyOk = true;
-                        } finally {
-                            if (!copyOk && tempDest.exists()) {
-                                tempDest.delete();
+                            int suffix = 1;
+                            while (destFile.exists() && suffix < 1000) {
+                                destFile = new File(targetSubDir, stem + "_" + suffix + ext);
+                                suffix++;
                             }
                         }
-                        if (!tempDest.renameTo(destFile)) {
-                            if (tempDest.exists()) tempDest.delete();
-                            throw new Exception(isEn ? "Failed to save target file." : "Nepodařilo se uložit cílový soubor.");
+
+                        boolean movedAtomically = deleteSourceAfter && srcFile.renameTo(destFile);
+                        if (!movedAtomically) {
+                            File tempDest = new File(targetSubDir, destFile.getName() + "." + TEMP_FILE_SEQ.incrementAndGet() + ".selectra_tmp");
+                            boolean copyOk = false;
+                            try (FileInputStream in = new FileInputStream(srcFile);
+                                 FileOutputStream out = new FileOutputStream(tempDest)) {
+                                int read;
+                                while ((read = in.read(copyBuf)) != -1) {
+                                    out.write(copyBuf, 0, read);
+                                }
+                                out.flush();
+                                copyOk = true;
+                            } finally {
+                                if (!copyOk && tempDest.exists()) {
+                                    tempDest.delete();
+                                }
+                            }
+                            if (!tempDest.renameTo(destFile)) {
+                                if (tempDest.exists()) tempDest.delete();
+                                throw new Exception(isEn ? "Failed to save target file." : "Nepodařilo se uložit cílový soubor.");
+                            }
+                            if (deleteSourceAfter) {
+                                srcFile.delete();
+                            }
                         }
+
+                        existingLower.add(lowerKey);
+                        changedPaths.add(destFile.getAbsolutePath());
                         if (deleteSourceAfter) {
-                            srcFile.delete();
+                            changedPaths.add(srcFile.getAbsolutePath());
                         }
-                    }
-
-                    existingLower.add(lowerKey);
-                    changedPaths.add(destFile.getAbsolutePath());
-                    if (deleteSourceAfter) {
-                        changedPaths.add(srcFile.getAbsolutePath());
-                    }
-                    item.put("status", "done");
-                    item.put("error", "");
-                    if (deleteSourceAfter || isTrashMove) {
-                        chunkProcessedIds.add(photoId);
+                        item.put("status", "done");
+                        item.put("error", "");
+                        if (deleteSourceAfter || isTrashMove) {
+                            chunkProcessedIds.add(photoId);
+                        }
                     }
                 } catch (Exception e) {
                     try {
@@ -1019,69 +1065,68 @@ public class SelectraBackgroundService extends Service {
                 if (skipDuplicates && existingLower.contains(lowerKey)) {
                     item.put("status", "skipped");
                     item.put("error", "");
-                    continue;
-                }
+                } else {
+                    boolean movedAtomically = false;
+                    if (!srcIsFile && deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        try {
+                            Uri parentUri = baseDocUri;
+                            String srcDocId = DocumentsContract.getDocumentId(srcUri);
+                            if (srcDocId != null) {
+                                int slash = srcDocId.lastIndexOf('/');
+                                if (slash > 0) {
+                                    String parentDocId = srcDocId.substring(0, slash);
+                                    parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId);
+                                }
+                            }
+                            Uri movedUri = DocumentsContract.moveDocument(resolver, srcUri, parentUri, targetSubUri);
+                            if (movedUri != null) movedAtomically = true;
+                        } catch (Exception ignored) {
+                            movedAtomically = false;
+                        }
+                    }
 
-                boolean movedAtomically = false;
-                if (!srcIsFile && deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    try {
-                        Uri parentUri = baseDocUri;
-                        String srcDocId = DocumentsContract.getDocumentId(srcUri);
-                        if (srcDocId != null) {
-                            int slash = srcDocId.lastIndexOf('/');
-                            if (slash > 0) {
-                                String parentDocId = srcDocId.substring(0, slash);
-                                parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId);
+                    if (!movedAtomically) {
+                        Uri destUri = DocumentsContract.createDocument(resolver, targetSubUri, mimeType, fileName);
+                        if (destUri == null) {
+                            throw new Exception(isEn ? "Failed to create target file." : "Nepodařilo se vytvořit cílový soubor.");
+                        }
+                        boolean copyOk = false;
+                        try (InputStream in = srcIsFile ? new FileInputStream(srcFile) : resolver.openInputStream(srcUri);
+                             OutputStream out = resolver.openOutputStream(destUri, "w")) {
+                            if (in == null || out == null) {
+                                throw new Exception(isEn ? "Cannot open file stream." : "Nelze otevřít datový proud souboru.");
+                            }
+                            int read;
+                            while ((read = in.read(copyBuf)) != -1) {
+                                out.write(copyBuf, 0, read);
+                            }
+                            out.flush();
+                            copyOk = true;
+                        } finally {
+                            if (!copyOk) {
+                                try {
+                                    DocumentsContract.deleteDocument(resolver, destUri);
+                                } catch (Exception ignored) {
+                                }
                             }
                         }
-                        Uri movedUri = DocumentsContract.moveDocument(resolver, srcUri, parentUri, targetSubUri);
-                        if (movedUri != null) movedAtomically = true;
-                    } catch (Exception ignored) {
-                        movedAtomically = false;
-                    }
-                }
-
-                if (!movedAtomically) {
-                    Uri destUri = DocumentsContract.createDocument(resolver, targetSubUri, mimeType, fileName);
-                    if (destUri == null) {
-                        throw new Exception(isEn ? "Failed to create target file." : "Nepodařilo se vytvořit cílový soubor.");
-                    }
-                    boolean copyOk = false;
-                    try (InputStream in = srcIsFile ? new FileInputStream(srcFile) : resolver.openInputStream(srcUri);
-                         OutputStream out = resolver.openOutputStream(destUri, "w")) {
-                        if (in == null || out == null) {
-                            throw new Exception(isEn ? "Cannot open file stream." : "Nelze otevřít datový proud souboru.");
-                        }
-                        int read;
-                        while ((read = in.read(copyBuf)) != -1) {
-                            out.write(copyBuf, 0, read);
-                        }
-                        out.flush();
-                        copyOk = true;
-                    } finally {
-                        if (!copyOk) {
-                            try {
-                                DocumentsContract.deleteDocument(resolver, destUri);
-                            } catch (Exception ignored) {
+                        if (deleteSourceAfter) {
+                            if (srcIsFile) {
+                                if (srcFile.delete()) {
+                                    deletedLocalPaths.add(srcFile.getAbsolutePath());
+                                }
+                            } else {
+                                DocumentsContract.deleteDocument(resolver, srcUri);
                             }
                         }
                     }
-                    if (deleteSourceAfter) {
-                        if (srcIsFile) {
-                            if (srcFile.delete()) {
-                                deletedLocalPaths.add(srcFile.getAbsolutePath());
-                            }
-                        } else {
-                            DocumentsContract.deleteDocument(resolver, srcUri);
-                        }
-                    }
-                }
 
-                existingLower.add(lowerKey);
-                item.put("status", "done");
-                item.put("error", "");
-                if (deleteSourceAfter || isTrashMove) {
-                    chunkProcessedIds.add(photoId);
+                    existingLower.add(lowerKey);
+                    item.put("status", "done");
+                    item.put("error", "");
+                    if (deleteSourceAfter || isTrashMove) {
+                        chunkProcessedIds.add(photoId);
+                    }
                 }
             } catch (Exception e) {
                 try {
@@ -1512,7 +1557,7 @@ public class SelectraBackgroundService extends Service {
                 // Commit anything already uploaded before exiting
                 if (!pendingCommits.isEmpty()) {
                     try {
-                        flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn);
+                        flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn, true);
                     } catch (Exception ignored) {
                     }
                 }
@@ -1546,7 +1591,7 @@ public class SelectraBackgroundService extends Service {
 
         if (!pendingCommits.isEmpty()) {
             try {
-                flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn);
+                flushGooglePhotosCommits(job, pendingCommits, targetAlbumId, photosToken, accountEmail, isEn, false);
             } catch (Exception ignored) {
             }
             persistAndBroadcastJob(job, null, true);
@@ -1562,6 +1607,18 @@ public class SelectraBackgroundService extends Service {
         String photosToken,
         String accountEmail,
         boolean isEn
+    ) {
+        return flushGooglePhotosCommits(job, batch, targetAlbumId, photosToken, accountEmail, isEn, false);
+    }
+
+    private String flushGooglePhotosCommits(
+        JSONObject job,
+        List<PendingPhotoCommit> batch,
+        String targetAlbumId,
+        String photosToken,
+        String accountEmail,
+        boolean isEn,
+        boolean allowWhenCancelled
     ) {
         if (batch.isEmpty()) return photosToken;
         List<PendingPhotoCommit> toCommit = new ArrayList<>(batch);
@@ -1585,19 +1642,28 @@ public class SelectraBackgroundService extends Service {
             final String payloadStr = payload.toString();
             final String[] responseBody = new String[1];
 
-            String updatedToken = executeWithNetworkAndRetry(job, isEn, PHOTOS_OAUTH_SCOPE, "photos", accountEmail, photosToken, (tok) -> {
-                HttpResult res = httpJsonRequest(
-                    "POST",
-                    "https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate",
-                    tok,
-                    payloadStr,
-                    25000,
-                    60000
-                );
-                if (!res.ok) throw new HttpStatusException(res.status, res.body);
-                responseBody[0] = res.body;
-                return null;
-            });
+            String updatedToken = executeWithNetworkAndRetry(
+                job,
+                isEn,
+                PHOTOS_OAUTH_SCOPE,
+                "photos",
+                accountEmail,
+                photosToken,
+                (tok) -> {
+                    HttpResult res = httpJsonRequest(
+                        "POST",
+                        "https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate",
+                        tok,
+                        payloadStr,
+                        25000,
+                        60000
+                    );
+                    if (!res.ok) throw new HttpStatusException(res.status, res.body);
+                    responseBody[0] = res.body;
+                    return null;
+                },
+                allowWhenCancelled
+            );
             if (updatedToken != null) photosToken = updatedToken;
 
             JSONObject resp = new JSONObject(responseBody[0] != null ? responseBody[0] : "{}");
@@ -1606,10 +1672,28 @@ public class SelectraBackgroundService extends Service {
 
             for (int idx = 0; idx < toCommit.size(); idx++) {
                 PendingPhotoCommit pc = toCommit.get(idx);
-                JSONObject r = (results != null && idx < results.length()) ? results.optJSONObject(idx) : null;
-                JSONObject st = r != null ? r.optJSONObject("status") : null;
-                int code = st != null ? st.optInt("code", 0) : 0;
-                if (code == 0) {
+                JSONObject r = null;
+                if (results != null) {
+                    for (int ri = 0; ri < results.length(); ri++) {
+                        JSONObject cand = results.optJSONObject(ri);
+                        if (cand != null && pc.uploadToken.equals(cand.optString("uploadToken", ""))) {
+                            r = cand;
+                            break;
+                        }
+                    }
+                    if (r == null && idx < results.length()) {
+                        r = results.optJSONObject(idx);
+                    }
+                }
+                if (r == null) {
+                    pc.item.put("status", "failed");
+                    pc.item.put("error", isEn ? "Google Photos did not confirm item." : "Google Fotky nepotvrdily uložení položky.");
+                    continue;
+                }
+                JSONObject st = r.optJSONObject("status");
+                boolean hasMediaItem = r.optJSONObject("mediaItem") != null;
+                boolean hasOkStatus = st != null && st.optInt("code", 0) == 0;
+                if (hasMediaItem || hasOkStatus) {
                     pc.item.put("status", "done");
                     pc.item.put("error", "");
                     doneIds.add(pc.item.optString("id", ""));
@@ -1693,8 +1777,9 @@ public class SelectraBackgroundService extends Service {
 
     private String findOrCreateDriveSubfolder(String token, String parentId, String subfolderName) throws Exception {
         String cleanName = subfolderName.trim().isEmpty() ? "Liked" : subfolderName.trim();
-        String escapedName = cleanName.replace("'", "\\'");
-        String q = "'" + parentId + "' in parents and name = '" + escapedName + "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
+        String escapedName = SelectraHelpers.escapeDriveQueryLiteral(cleanName);
+        String escapedParent = SelectraHelpers.escapeDriveQueryLiteral(parentId);
+        String q = "'" + escapedParent + "' in parents and name = '" + escapedName + "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
         String listUrl = "https://www.googleapis.com/drive/v3/files?q=" + URLEncoder.encode(q, "UTF-8")
             + "&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1";
         HttpResult listRes = httpJsonRequest("GET", listUrl, token, null, 20000, 30000);
@@ -1841,16 +1926,32 @@ public class SelectraBackgroundService extends Service {
         String initialToken,
         TokenAction action
     ) throws Exception {
+        return executeWithNetworkAndRetry(job, isEn, oauthScope, tokenCacheKey, accountEmail, initialToken, action, false);
+    }
+
+    private String executeWithNetworkAndRetry(
+        JSONObject job,
+        boolean isEn,
+        String oauthScope,
+        String tokenCacheKey,
+        String accountEmail,
+        String initialToken,
+        TokenAction action,
+        boolean ignoreCancellation
+    ) throws Exception {
         final String jobId = optCleanString(job, "id", "");
         String currentToken = initialToken;
         boolean tokenRefreshedForThisCall = false;
 
         for (int attempt = 0; attempt < MAX_RETRY_ATTEMPTS; attempt++) {
-            if (isJobCancelled(jobId)) {
+            if (!ignoreCancellation && isJobCancelled(jobId)) {
                 throw new CancelledException();
             }
 
             if (!isNetworkAvailable(this)) {
+                if (ignoreCancellation) {
+                    throw new IOException(isEn ? "No network connection to finalize batch." : "Chybí připojení k dokončení dávky.");
+                }
                 waitForNetwork(job, isEn);
                 if (isJobCancelled(jobId)) throw new CancelledException();
                 // Restore running state after network comes back
@@ -2040,15 +2141,21 @@ public class SelectraBackgroundService extends Service {
         @Nullable String accountEmail,
         @Nullable String invalidateToken
     ) {
+        String scopedKey = tokenRuntimeKey(accountEmail, cacheKey);
+        boolean hasEmail = !scopedKey.equals(cacheKey);
         try {
             if (invalidateToken != null && !invalidateToken.trim().isEmpty() && !"null".equalsIgnoreCase(invalidateToken.trim())) {
                 try {
                     GoogleAuthUtil.clearToken(this, invalidateToken.trim());
                 } catch (Exception ignored) {
                 }
+                RUNTIME_TOKENS.remove(scopedKey);
                 RUNTIME_TOKENS.remove(cacheKey);
             } else {
-                String cached = RUNTIME_TOKENS.get(cacheKey);
+                String cached = RUNTIME_TOKENS.get(scopedKey);
+                if ((cached == null || cached.trim().isEmpty()) && !hasEmail) {
+                    cached = RUNTIME_TOKENS.get(cacheKey);
+                }
                 if (cached != null && !cached.trim().isEmpty() && !"null".equalsIgnoreCase(cached.trim())) {
                     return cached.trim();
                 }
@@ -2057,7 +2164,9 @@ public class SelectraBackgroundService extends Service {
             Account targetAccount = null;
             GoogleSignInAccount last = GoogleSignIn.getLastSignedInAccount(this);
             if (last != null && last.getAccount() != null) {
-                targetAccount = last.getAccount();
+                if (!hasEmail || last.getEmail() == null || last.getEmail().trim().equalsIgnoreCase(accountEmail.trim())) {
+                    targetAccount = last.getAccount();
+                }
             }
             if (targetAccount == null && accountEmail != null && !accountEmail.trim().isEmpty() && !"null".equalsIgnoreCase(accountEmail.trim())) {
                 targetAccount = new Account(accountEmail.trim(), "com.google");
@@ -2068,8 +2177,12 @@ public class SelectraBackgroundService extends Service {
 
             String fresh = GoogleAuthUtil.getToken(this, targetAccount, oauthScope);
             if (fresh != null && !fresh.trim().isEmpty() && !"null".equalsIgnoreCase(fresh.trim())) {
-                RUNTIME_TOKENS.put(cacheKey, fresh.trim());
-                return fresh.trim();
+                String clean = fresh.trim();
+                RUNTIME_TOKENS.put(scopedKey, clean);
+                if (!hasEmail) {
+                    RUNTIME_TOKENS.put(cacheKey, clean);
+                }
+                return clean;
             }
         } catch (Exception e) {
             Log.w(TAG, "Silent token refresh failed for " + cacheKey + ": " + e.getMessage());
@@ -2727,12 +2840,19 @@ public class SelectraBackgroundService extends Service {
                 Intent retryIntent = new Intent(this, SelectraBackgroundService.class);
                 retryIntent.setAction(ACTION_RETRY_JOB);
                 retryIntent.putExtra(EXTRA_JOB_ID, jobId);
-                PendingIntent retryPi = PendingIntent.getService(
-                    this,
-                    resultNotificationId(jobId) + 5000,
-                    retryIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag
-                );
+                PendingIntent retryPi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? PendingIntent.getForegroundService(
+                        this,
+                        resultNotificationId(jobId) + 5000,
+                        retryIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag
+                    )
+                    : PendingIntent.getService(
+                        this,
+                        resultNotificationId(jobId) + 5000,
+                        retryIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag
+                    );
                 builder.addAction(0, isEn ? "Retry failed" : "Zkusit znovu", retryPi);
             }
 
@@ -2777,32 +2897,53 @@ public class SelectraBackgroundService extends Service {
     }
 
     private static JSONArray readJobsLocked(Context context) {
+        if (cachedJobs != null) {
+            try {
+                return new JSONArray(cachedJobs.toString());
+            } catch (Exception ignored) {
+                return new JSONArray();
+            }
+        }
         File file = new File(context.getFilesDir(), JOBS_FILE_NAME);
-        if (!file.exists()) return new JSONArray();
+        if (!file.exists()) {
+            cachedJobs = new JSONArray();
+            return new JSONArray();
+        }
         try (FileInputStream in = new FileInputStream(file)) {
             String raw = readStreamAsUtf8(in);
-            if (raw.trim().isEmpty()) return new JSONArray();
-            return new JSONArray(raw);
+            JSONArray loaded = raw.trim().isEmpty() ? new JSONArray() : new JSONArray(raw);
+            cachedJobs = new JSONArray(loaded.toString());
+            return loaded;
         } catch (Exception e) {
+            cachedJobs = new JSONArray();
             return new JSONArray();
         }
     }
 
     private static void writeJobsLocked(Context context, JSONArray jobs) {
+        String serialized = jobs.toString();
+        byte[] bytes = serialized.getBytes(StandardCharsets.UTF_8);
         File file = new File(context.getFilesDir(), JOBS_FILE_NAME);
         File tmp = new File(context.getFilesDir(), JOBS_FILE_NAME + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(jobs.toString().getBytes(StandardCharsets.UTF_8));
-            out.flush();
-            if (file.exists()) file.delete();
-            if (!tmp.renameTo(file)) {
-                // Fallback direct write
-                try (FileOutputStream direct = new FileOutputStream(file)) {
-                    direct.write(jobs.toString().getBytes(StandardCharsets.UTF_8));
-                    direct.flush();
-                }
-                tmp.delete();
+        boolean tmpWritten = false;
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(bytes);
+                out.flush();
+                out.getFD().sync();
+                tmpWritten = true;
             }
+            if (tmpWritten && !tmp.renameTo(file)) {
+                try (FileOutputStream direct = new FileOutputStream(file)) {
+                    direct.write(bytes);
+                    direct.flush();
+                    direct.getFD().sync();
+                }
+                if (tmp.exists()) {
+                    tmp.delete();
+                }
+            }
+            cachedJobs = new JSONArray(serialized);
         } catch (Exception e) {
             Log.e(TAG, "Failed to persist background jobs: " + e.getMessage());
             if (tmp.exists()) tmp.delete();
@@ -2816,6 +2957,25 @@ public class SelectraBackgroundService extends Service {
             JSONObject job = jobs.optJSONObject(i);
             if (job == null) continue;
             if (isTerminalStatus(job.optString("status", ""))) {
+                // Compact terminal jobs: strip heavy items (keeping only failed items for retry)
+                try {
+                    if (job.optInt("failedCount", 0) <= 0) {
+                        job.put("items", new JSONArray());
+                    } else {
+                        JSONArray items = job.optJSONArray("items");
+                        if (items != null) {
+                            JSONArray keptFailed = new JSONArray();
+                            for (int j = 0; j < items.length(); j++) {
+                                JSONObject it = items.optJSONObject(j);
+                                if (it != null && "failed".equals(it.optString("status", ""))) {
+                                    keptFailed.put(it);
+                                }
+                            }
+                            job.put("items", keptFailed);
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
                 finished.add(job);
             } else {
                 active.add(job);

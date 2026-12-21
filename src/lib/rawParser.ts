@@ -469,12 +469,8 @@ function trimWorkerBitmapPool(): void {
   }
 }
 
-export function getWorkerDecodedBitmap(fileId: string): ImageBitmap | null {
-  const existing = workerDecodedBitmapPool.get(fileId);
-  if (!existing) return null;
-  workerDecodedBitmapPool.delete(fileId);
-  workerDecodedBitmapPool.set(fileId, existing);
-  return existing;
+export function getWorkerDecodedBitmap(_fileId: string): ImageBitmap | null {
+  return null;
 }
 
 export function getCachedPhotoMedia(
@@ -533,7 +529,11 @@ export function registerWorkerDecodedMedia(params: {
     };
     setCacheEntry(cacheKey, resolved, pinInMemory);
     if (bitmap) {
-      retainWorkerDecodedBitmap(file.id, bitmap);
+      try {
+        bitmap.close();
+      } catch {
+        // Ignore already-closed bitmap
+      }
     }
     if (!skipIdbPersist) {
       schedulePersistDetailPreview({
@@ -554,7 +554,11 @@ export function registerWorkerDecodedMedia(params: {
 
   if (fallbackUrl) {
     if (bitmap) {
-      retainWorkerDecodedBitmap(file.id, bitmap);
+      try {
+        bitmap.close();
+      } catch {
+        // Ignore already-closed bitmap
+      }
     }
     const resolved: ResolvedPhotoMedia = {
       url: fallbackUrl,
@@ -2044,25 +2048,6 @@ export async function resolvePhotoMedia(
           isObjectUrl: nativeExtracted.url.startsWith('blob:'),
         };
         setCacheEntry(cacheKey, resolved, pinInMemory);
-        if (folderId) {
-          void fetch(nativeExtracted.url)
-            .then((r) => (r.ok ? r.blob() : null))
-            .then((b) => {
-              if (b) {
-                schedulePersistDetailPreview({
-                  cacheKey,
-                  file,
-                  folderId,
-                  variant,
-                  sourceBlob: b,
-                  source: 'raw-embedded',
-                  exif: resolved.exif,
-                  isCulled: options.isCulled,
-                });
-              }
-            })
-            .catch(() => {});
-        }
         return resolved;
       }
     }

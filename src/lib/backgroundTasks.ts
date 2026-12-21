@@ -900,7 +900,6 @@ export async function runBackgroundTransferJob(
             callbacks.onProgress(done, total);
             return;
           }
-          liveExistingNames.add(nameKey);
 
           try {
             await runWithTransientRetry(async () => {
@@ -921,6 +920,7 @@ export async function runBackgroundTransferJob(
                 );
               }
             });
+            liveExistingNames.add(nameKey);
             processedIds.push(file.id);
             chunkProcessedIds.push(file.id);
             newlyExportedNames.push(file.name);
@@ -1016,21 +1016,31 @@ export async function runBackgroundGooglePhotosJob(
 
   callbacks.onProgress(0, total);
 
+  let inflightPhotosRefresh: Promise<string | null> | null = null;
   const refreshPhotosTokenOnce = async (): Promise<string | null> => {
-    try {
-      const refreshed = await connectGooglePhotos({
-        interactive: false,
-        invalidateToken: currentPhotosToken,
-      });
-      if (refreshed?.accessToken) {
-        currentPhotosToken = refreshed.accessToken;
-        return refreshed.accessToken;
-      }
-    } catch {
-      // Ignore silent refresh error
+    if (inflightPhotosRefresh) {
+      return inflightPhotosRefresh;
     }
-    clearGooglePhotosSession();
-    return null;
+    const staleToken = currentPhotosToken;
+    inflightPhotosRefresh = (async () => {
+      try {
+        const refreshed = await connectGooglePhotos({
+          interactive: false,
+          invalidateToken: staleToken,
+        });
+        if (refreshed?.accessToken) {
+          currentPhotosToken = refreshed.accessToken;
+          return refreshed.accessToken;
+        }
+      } catch {
+        // Ignore silent refresh error
+      }
+      clearGooglePhotosSession();
+      return null;
+    })().finally(() => {
+      inflightPhotosRefresh = null;
+    });
+    return inflightPhotosRefresh;
   };
 
   let targetAlbumId: string | null = null;
@@ -1097,21 +1107,38 @@ export async function runBackgroundGooglePhotosJob(
       if (commitErr instanceof GooglePhotosApiError && commitErr.isAuthError) {
         const refreshed = await refreshPhotosTokenOnce();
         if (refreshed) {
-          const res = await commitUploadedPhotosToGooglePhotos({
-            photosAccessToken: refreshed,
-            items: batchToCommit,
-            albumId: targetAlbumId,
-          });
-          processedIds.push(...res.succeededIds);
-          newlyExportedNames.push(...res.succeededNames);
-          for (const fl of res.failed) {
-            failedItems.push({
-              id: fl.file.id,
-              name: fl.file.name,
-              error: fl.error,
+          try {
+            const res = await commitUploadedPhotosToGooglePhotos({
+              photosAccessToken: refreshed,
+              items: batchToCommit,
+              albumId: targetAlbumId,
             });
+            processedIds.push(...res.succeededIds);
+            newlyExportedNames.push(...res.succeededNames);
+            for (const fl of res.failed) {
+              failedItems.push({
+                id: fl.file.id,
+                name: fl.file.name,
+                error: fl.error,
+              });
+            }
+            return;
+          } catch (retryErr: unknown) {
+            const retryMsg =
+              retryErr instanceof Error
+                ? retryErr.message
+                : isEn
+                  ? 'Failed to save uploaded photos to Google Photos.'
+                  : 'Nepodařilo se uložit nahrané fotky do Google Fotek.';
+            for (const item of batchToCommit) {
+              failedItems.push({
+                id: item.file.id,
+                name: item.file.name,
+                error: retryMsg,
+              });
+            }
+            return;
           }
-          return;
         }
       }
       const msg =

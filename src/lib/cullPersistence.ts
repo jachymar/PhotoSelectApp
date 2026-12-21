@@ -61,8 +61,9 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const errMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: errMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -78,8 +79,12 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('Firestore Error:', operationType, path, errMessage, {
+    hasUser: Boolean(errInfo.authInfo.userId),
+  });
+  throw new Error(
+    `Firestore ${operationType} failed${path ? ` (${path})` : ''}: ${errMessage}`
+  );
 }
 
 let connectionTested = false;
@@ -121,15 +126,6 @@ export async function testFirestoreConnection(): Promise<void> {
     );
     return;
   }
-
-  // Brief settle delay avoids colliding with immediate Service Worker controllerchange reloads
-  await new Promise<void>((resolve) => {
-    if (typeof window !== 'undefined') {
-      window.setTimeout(resolve, 800);
-    } else {
-      resolve();
-    }
-  });
 
   if (
     connectionTested ||
@@ -766,15 +762,29 @@ export async function resetFolderDecisions(
   shardMap: ShardEntriesMap
 ): Promise<void> {
   const folderPath = `users/${userId}/folders/${folderId}`;
-  const batch = writeBatch(db);
-
-  for (const shardId of Object.keys(shardMap)) {
-    batch.delete(doc(db, `${folderPath}/chunks/${shardId}`));
-  }
-  batch.delete(doc(db, folderPath));
-
   try {
-    await batch.commit();
+    const manualSeriesSnap = await getDocs(
+      query(
+        collection(db, `${folderPath}/manualSeries`),
+        where('ownerId', '==', userId)
+      )
+    ).catch(() => null);
+
+    const refsToDelete = [
+      ...Object.keys(shardMap).map((shardId) =>
+        doc(db, `${folderPath}/chunks/${shardId}`)
+      ),
+      ...(manualSeriesSnap ? manualSeriesSnap.docs.map((d) => d.ref) : []),
+      doc(db, folderPath),
+    ];
+
+    for (let i = 0; i < refsToDelete.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const ref of refsToDelete.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
   } catch (error) {
     // Fallback delete if batch fails on missing summary doc
     try {
@@ -1040,19 +1050,21 @@ export async function saveFolderManualSeries(params: {
       query(collection(db, colPath), where('ownerId', '==', userId))
     );
 
-    const batch = writeBatch(db);
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
     if (!existingSnap.exists()) {
       const cleanFolderPath =
         typeof rawFolderPath === 'string' ? rawFolderPath.trim().slice(0, 1024) : '';
-      batch.set(folderRef, {
-        ownerId: userId,
-        folderId,
-        folderName: (folderName || 'Složka').slice(0, 256),
-        ...(cleanFolderPath ? { folderPath: cleanFolderPath } : {}),
-        keepCount: 0,
-        trashCount: 0,
-        updatedAt: serverTimestamp(),
-      });
+      ops.push((batch) =>
+        batch.set(folderRef, {
+          ownerId: userId,
+          folderId,
+          folderName: (folderName || 'Složka').slice(0, 256),
+          ...(cleanFolderPath ? { folderPath: cleanFolderPath } : {}),
+          keepCount: 0,
+          trashCount: 0,
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
 
     const desiredIds = new Set<string>();
@@ -1066,24 +1078,32 @@ export async function saveFolderManualSeries(params: {
         0,
         200
       );
-      batch.set(doc(db, `${colPath}/${safeId}`), {
-        ownerId: userId,
-        folderId,
-        seriesId: safeId,
-        shotIds: cleanShotIds,
-        stems: cleanStems,
-        updatedAtMs: Math.max(0, Math.round(ms.updatedAtMs || Date.now())),
-        updatedAt: serverTimestamp(),
-      });
+      ops.push((batch) =>
+        batch.set(doc(db, `${colPath}/${safeId}`), {
+          ownerId: userId,
+          folderId,
+          seriesId: safeId,
+          shotIds: cleanShotIds,
+          stems: cleanStems,
+          updatedAtMs: Math.max(0, Math.round(ms.updatedAtMs || Date.now())),
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
 
     existingSnapList.forEach((d) => {
       if (!desiredIds.has(d.id)) {
-        batch.delete(d.ref);
+        ops.push((batch) => batch.delete(d.ref));
       }
     });
 
-    await batch.commit();
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const applyOp of ops.slice(i, i + 400)) {
+        applyOp(batch);
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, colPath);
   }

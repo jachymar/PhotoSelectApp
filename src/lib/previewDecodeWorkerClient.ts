@@ -94,6 +94,8 @@ function isResolvedMediaSufficient(
 class PreviewDecodeWorkerManager {
   private worker: Worker | null = null;
   private workerDisabled = false;
+  private consecutiveCrashes = 0;
+  private static readonly MAX_CONSECUTIVE_CRASHES = 3;
   private nextJobSeq = 1;
   private pendingQueue: PendingQueueItem[] = [];
   private activeJobsByFileId = new Map<string, ActiveJobHandle>();
@@ -113,6 +115,7 @@ class PreviewDecodeWorkerManager {
         { type: 'module' }
       );
       w.onmessage = (event: MessageEvent<WorkerOutboundMessage>) => {
+        this.consecutiveCrashes = 0;
         this.handleWorkerMessage(event.data);
       };
       w.onerror = () => {
@@ -146,6 +149,10 @@ class PreviewDecodeWorkerManager {
   }
 
   private handleWorkerFailure(): void {
+    this.consecutiveCrashes++;
+    if (this.consecutiveCrashes >= PreviewDecodeWorkerManager.MAX_CONSECUTIVE_CRASHES) {
+      this.workerDisabled = true;
+    }
     const failedHandles = Array.from(this.activeJobsByJobId.values());
     if (this.worker) {
       try {
@@ -162,7 +169,9 @@ class PreviewDecodeWorkerManager {
         type: 'error',
         jobId: handle.jobId,
         fileId: handle.fileId,
-        error: 'Worker thread restarted after unexpected error.',
+        error: this.workerDisabled
+          ? 'Worker disabled after repeated crashes.'
+          : 'Worker thread restarted after unexpected error.',
       });
     }
   }

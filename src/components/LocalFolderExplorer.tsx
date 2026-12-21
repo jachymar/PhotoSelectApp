@@ -70,6 +70,7 @@ interface LocalFolderExplorerProps {
     explicitTarget?: FolderResumeTarget
   ) => void;
   onFolderOpened?: () => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 const PREVIEW_PAGE_SIZE = 24;
@@ -179,6 +180,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
   fixedMode,
   onStartLocalStream,
   onFolderOpened,
+  onRegisterBackHandler,
 }) => {
   const { t, formatNumber, plural } = useI18n();
   const isNative = hasAndroidNativeBridge();
@@ -187,6 +189,8 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
   const [roots, setRoots] = useState<LocalStorageRoot[]>([]);
   const [shortcuts, setShortcuts] = useState<LocalStorageRoot[]>([]);
   const [activeRoot, setActiveRoot] = useState<LocalStorageRoot | null>(null);
+  const activeRootRef = useRef<LocalStorageRoot | null>(null);
+  activeRootRef.current = activeRoot;
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbNode[]>([]);
   const [listing, setListing] = useState<LocalDirectoryListing | null>(null);
 
@@ -347,26 +351,25 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
             const preferred = preferRootId
               ? res.roots.find((r) => r.id === preferRootId)
               : null;
-            setActiveRoot((prev) => {
-              const keepExisting =
-                !preferred && prev
-                  ? res.roots.find((r) => r.id === prev.id)
-                  : null;
-              const target = preferred || keepExisting || res.roots[0];
-              if (!keepExisting || preferred) {
-                const startNode: BreadcrumbNode = {
-                  label: target.name,
-                  kind: target.kind,
-                  path: target.path,
-                  treeId: target.treeId,
-                  docId: target.docId,
-                  relPathParts: [],
-                };
-                setBreadcrumbs([startNode]);
-                void loadDirectoryNode(target, startNode);
-              }
-              return target;
-            });
+            const prevRoot = activeRootRef.current;
+            const keepExisting =
+              !preferred && prevRoot
+                ? res.roots.find((r) => r.id === prevRoot.id)
+                : null;
+            const target = preferred || keepExisting || res.roots[0];
+            setActiveRoot(target);
+            if (!keepExisting || preferred) {
+              const startNode: BreadcrumbNode = {
+                label: target.name,
+                kind: target.kind,
+                path: target.path,
+                treeId: target.treeId,
+                docId: target.docId,
+                relPathParts: [],
+              };
+              setBreadcrumbs([startNode]);
+              void loadDirectoryNode(target, startNode);
+            }
           } else {
             setActiveRoot(null);
             setBreadcrumbs([]);
@@ -381,24 +384,23 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
             const preferred = preferRootId
               ? webRoots.find((r) => r.id === preferRootId)
               : null;
-            setActiveRoot((prev) => {
-              const keepExisting =
-                !preferred && prev
-                  ? webRoots.find((r) => r.id === prev.id)
-                  : null;
-              const target = preferred || keepExisting || webRoots[0];
-              if (!keepExisting || preferred) {
-                const startNode: BreadcrumbNode = {
-                  label: target.name,
-                  kind: target.kind,
-                  path: target.path,
-                  relPathParts: [],
-                };
-                setBreadcrumbs([startNode]);
-                void loadDirectoryNode(target, startNode);
-              }
-              return target;
-            });
+            const prevRoot = activeRootRef.current;
+            const keepExisting =
+              !preferred && prevRoot
+                ? webRoots.find((r) => r.id === prevRoot.id)
+                : null;
+            const target = preferred || keepExisting || webRoots[0];
+            setActiveRoot(target);
+            if (!keepExisting || preferred) {
+              const startNode: BreadcrumbNode = {
+                label: target.name,
+                kind: target.kind,
+                path: target.path,
+                relPathParts: [],
+              };
+              setBreadcrumbs([startNode]);
+              void loadDirectoryNode(target, startNode);
+            }
           } else {
             setActiveRoot(null);
             setBreadcrumbs([]);
@@ -775,12 +777,24 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
     root: LocalStorageRoot
   ) => {
     e.stopPropagation();
-    if (root.kind === 'saf' && window.FrameCullNative?.removeSafRoot) {
-      await window.FrameCullNative.removeSafRoot(root.treeId || root.id);
-    } else if (root.kind === 'web-handle' || root.kind === 'web-virtual') {
-      await removeWebStorageRoot(root.id);
+    setExplorerError(null);
+    try {
+      if (root.kind === 'saf' && window.FrameCullNative?.removeSafRoot) {
+        await window.FrameCullNative.removeSafRoot(root.treeId || root.id);
+      } else if (root.kind === 'web-handle' || root.kind === 'web-virtual') {
+        await removeWebStorageRoot(root.id);
+      }
+      await refreshRoots();
+    } catch (err: unknown) {
+      setExplorerError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Nepodařilo se odebrat uložené úložiště.',
+              'Failed to remove the saved storage root.'
+            )
+      );
     }
-    await refreshRoots();
   };
 
   const handleShortcutClick = (shortcut: LocalStorageRoot) => {
@@ -854,6 +868,24 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
       void loadDirectoryNode(activeRoot, upNode);
     }
   };
+
+  const handleGoUpRef = useRef(handleGoUp);
+  handleGoUpRef.current = handleGoUp;
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    const handler = (): boolean => {
+      if (breadcrumbs.length > 1 || listing?.canGoUp) {
+        handleGoUpRef.current();
+        return true;
+      }
+      return false;
+    };
+    onRegisterBackHandler(handler);
+    return () => {
+      onRegisterBackHandler(null);
+    };
+  }, [onRegisterBackHandler, breadcrumbs.length, listing?.canGoUp]);
 
   const handleRefreshCurrent = () => {
     if (!activeRoot || breadcrumbs.length === 0) {
@@ -1048,8 +1080,8 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
         ref={fallbackWebDirInputRef}
         type="file"
         multiple
-        // @ts-expect-error webkitdirectory is supported in Chromium/WebKit/Firefox
         webkitdirectory=""
+        // @ts-expect-error non-standard directory attribute
         directory=""
         onChange={handleWebFallbackDirChange}
         className="sr-only"

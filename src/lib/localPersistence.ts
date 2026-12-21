@@ -96,9 +96,28 @@ export function pickNewerResumeTarget(
     : validB;
 }
 
+let localDbPromise: Promise<IDBDatabase> | null = null;
+const folderWriteQueues = new Map<string, Promise<unknown>>();
+
+function enqueueFolderWrite<T>(folderId: string, task: () => Promise<T>): Promise<T> {
+  const prev = folderWriteQueues.get(folderId) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  folderWriteQueues.set(
+    folderId,
+    next.finally(() => {
+      if (folderWriteQueues.get(folderId) === next) {
+        folderWriteQueues.delete(folderId);
+      }
+    })
+  );
+  return next;
+}
+
 function openLocalDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (localDbPromise) return localDbPromise;
+  localDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      localDbPromise = null;
       reject(new Error('IndexedDB unavailable'));
       return;
     }
@@ -109,9 +128,23 @@ function openLocalDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: 'folderId' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Failed to open DB'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        localDbPromise = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        localDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      localDbPromise = null;
+      reject(req.error || new Error('Failed to open DB'));
+    };
   });
+  return localDbPromise;
 }
 
 function normalizeEntriesMap(
@@ -261,53 +294,59 @@ export async function saveLocalManualSeries(params: {
 }): Promise<void> {
   const { folderId, folderName, folderPath, manualSeries } = params;
   const clean = normalizeManualSeriesList(manualSeries);
-  try {
-    if (clean.length === 0) {
-      window.localStorage.removeItem(`${LS_MANUAL_SERIES_PREFIX}${folderId}`);
-    } else {
-      window.localStorage.setItem(
-        `${LS_MANUAL_SERIES_PREFIX}${folderId}`,
-        JSON.stringify(clean)
-      );
-    }
-  } catch {
-    // Ignore storage quota error
-  }
-
-  try {
-    const existing = await loadLocalFolderSession(folderId);
-    const resolvedFolderPath =
-      (folderPath && folderPath.trim()) || existing.folderPath;
-    const db = await openLocalDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const record: LocalFolderSessionRecord = {
-        folderId,
-        folderName: folderName || 'Složka',
-        ...(resolvedFolderPath ? { folderPath: resolvedFolderPath } : {}),
-        keepCount: 0,
-        trashCount: 0,
-        ...(existing.lastShotId ? { lastShotId: existing.lastShotId } : {}),
-        ...(existing.lastShotName
-          ? { lastShotName: existing.lastShotName }
-          : {}),
-        updatedAtMs: existing.updatedAtMs || Date.now(),
-        entries: existing.entries,
-        ...(clean.length > 0 ? { manualSeries: clean } : {}),
-      };
-      for (const e of Object.values(existing.entries)) {
-        const st = resolveEntryStates(e);
-        if (st.selectState === 'selected') record.keepCount++;
-        if (st.deleteState === 'trash') record.trashCount++;
+  return enqueueFolderWrite(folderId, async () => {
+    try {
+      if (clean.length === 0) {
+        window.localStorage.removeItem(`${LS_MANUAL_SERIES_PREFIX}${folderId}`);
+      } else {
+        window.localStorage.setItem(
+          `${LS_MANUAL_SERIES_PREFIX}${folderId}`,
+          JSON.stringify(clean)
+        );
       }
-      store.put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // LocalStorage already synced above
-  }
+    } catch {
+      // Ignore storage quota error
+    }
+
+    try {
+      const db = await openLocalDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const getReq = store.get(folderId);
+        getReq.onsuccess = () => {
+          const rawExisting = getReq.result as LocalFolderSessionRecord | undefined;
+          const existingEntries = normalizeEntriesMap(rawExisting?.entries);
+          const resolvedFolderPath =
+            (folderPath && folderPath.trim()) || rawExisting?.folderPath;
+          const record: LocalFolderSessionRecord = {
+            folderId,
+            folderName: folderName || rawExisting?.folderName || 'Složka',
+            ...(resolvedFolderPath ? { folderPath: resolvedFolderPath } : {}),
+            keepCount: 0,
+            trashCount: 0,
+            ...(rawExisting?.lastShotId ? { lastShotId: rawExisting.lastShotId } : {}),
+            ...(rawExisting?.lastShotName
+              ? { lastShotName: rawExisting.lastShotName }
+              : {}),
+            updatedAtMs: rawExisting?.updatedAtMs || Date.now(),
+            entries: existingEntries,
+            ...(clean.length > 0 ? { manualSeries: clean } : {}),
+          };
+          for (const e of Object.values(existingEntries)) {
+            const st = resolveEntryStates(e);
+            if (st.selectState === 'selected') record.keepCount++;
+            if (st.deleteState === 'trash') record.trashCount++;
+          }
+          store.put(record);
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      // LocalStorage already synced above
+    }
+  });
 }
 
 export async function loadLocalFolderSession(folderId: string): Promise<{
@@ -400,95 +439,139 @@ export async function saveLocalFolderDecisions(params: {
   lastShotName?: string;
 }): Promise<PersistedFolderSummary | null> {
   const { folderId, folderName, folderPath, entries, lastShotId, lastShotName } = params;
-  let keepCount = 0;
-  let trashCount = 0;
-  for (const e of Object.values(entries)) {
-    const states = resolveEntryStates(e);
-    if (states.selectState === 'selected') keepCount++;
-    if (states.deleteState === 'trash') trashCount++;
-  }
-
-  const cleanLastShotId =
-    typeof lastShotId === 'string' && lastShotId.trim()
-      ? lastShotId.trim().slice(0, 256)
-      : undefined;
-  const cleanLastShotName =
-    typeof lastShotName === 'string' && lastShotName.trim()
-      ? lastShotName.trim().slice(0, 256)
-      : undefined;
-
-  const existingSession = await loadLocalFolderSession(folderId).catch(() => ({
-    entries: {},
-    manualSeries: [],
-    updatedAtMs: 0,
-    folderPath: undefined,
-  }));
-  const existingManualSeries =
-    existingSession.manualSeries && existingSession.manualSeries.length > 0
-      ? existingSession.manualSeries
-      : await loadLocalManualSeries(folderId).catch(() => []);
-  const cleanFolderPath =
-    typeof folderPath === 'string' && folderPath.trim()
-      ? folderPath.trim().slice(0, 1024)
-      : existingSession.folderPath;
-
-  if (
-    Object.keys(entries).length === 0 &&
-    !cleanLastShotId &&
-    existingManualSeries.length === 0
-  ) {
-    await resetLocalFolderDecisions(folderId);
-    return null;
-  }
-
-  const record: LocalFolderSessionRecord = {
-    folderId,
-    folderName,
-    ...(cleanFolderPath ? { folderPath: cleanFolderPath } : {}),
-    keepCount,
-    trashCount,
-    ...(cleanLastShotId ? { lastShotId: cleanLastShotId } : {}),
-    ...(cleanLastShotName ? { lastShotName: cleanLastShotName } : {}),
-    updatedAtMs: Date.now(),
-    entries,
-    ...(existingManualSeries.length > 0
-      ? { manualSeries: existingManualSeries }
-      : {}),
-  };
-
-  try {
-    const db = await openLocalDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      store.put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    try {
-      window.localStorage.setItem(
-        `${LS_FALLBACK_PREFIX}${folderId}`,
-        JSON.stringify(record)
-      );
-    } catch {
-      // Ignore quota exceeded
+  return enqueueFolderWrite(folderId, async () => {
+    let keepCount = 0;
+    let trashCount = 0;
+    for (const e of Object.values(entries)) {
+      const states = resolveEntryStates(e);
+      if (states.selectState === 'selected') keepCount++;
+      if (states.deleteState === 'trash') trashCount++;
     }
-  }
 
-  return {
-    folderId,
-    folderName,
-    ...(cleanFolderPath ? { folderPath: cleanFolderPath } : {}),
-    keepCount,
-    trashCount,
-    ...(cleanLastShotId ? { lastShotId: cleanLastShotId } : {}),
-    ...(cleanLastShotName ? { lastShotName: cleanLastShotName } : {}),
-    updatedAtMs: record.updatedAtMs,
-  };
+    const cleanLastShotId =
+      typeof lastShotId === 'string' && lastShotId.trim()
+        ? lastShotId.trim().slice(0, 256)
+        : undefined;
+    const cleanLastShotName =
+      typeof lastShotName === 'string' && lastShotName.trim()
+        ? lastShotName.trim().slice(0, 256)
+        : undefined;
+
+    let lsManual: ManualLockedSeries[] = [];
+    try {
+      const rawMs = window.localStorage.getItem(
+        `${LS_MANUAL_SERIES_PREFIX}${folderId}`
+      );
+      if (rawMs) lsManual = normalizeManualSeriesList(JSON.parse(rawMs));
+    } catch {
+      // Ignore
+    }
+
+    const updatedAtMs = Date.now();
+    let resolvedFolderPath =
+      typeof folderPath === 'string' && folderPath.trim()
+        ? folderPath.trim().slice(0, 1024)
+        : undefined;
+    let deletedEntirely = false;
+
+    try {
+      const db = await openLocalDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const getReq = store.get(folderId);
+        getReq.onsuccess = () => {
+          const rawExisting = getReq.result as LocalFolderSessionRecord | undefined;
+          const dbManual = normalizeManualSeriesList(rawExisting?.manualSeries);
+          const existingManualSeries = dbManual.length > 0 ? dbManual : lsManual;
+          if (!resolvedFolderPath && rawExisting?.folderPath) {
+            resolvedFolderPath = rawExisting.folderPath;
+          }
+
+          if (
+            Object.keys(entries).length === 0 &&
+            !cleanLastShotId &&
+            existingManualSeries.length === 0
+          ) {
+            deletedEntirely = true;
+            store.delete(folderId);
+            return;
+          }
+
+          const record: LocalFolderSessionRecord = {
+            folderId,
+            folderName,
+            ...(resolvedFolderPath ? { folderPath: resolvedFolderPath } : {}),
+            keepCount,
+            trashCount,
+            ...(cleanLastShotId ? { lastShotId: cleanLastShotId } : {}),
+            ...(cleanLastShotName ? { lastShotName: cleanLastShotName } : {}),
+            updatedAtMs,
+            entries,
+            ...(existingManualSeries.length > 0
+              ? { manualSeries: existingManualSeries }
+              : {}),
+          };
+          store.put(record);
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      if (deletedEntirely) {
+        clearLocalResumePosition(folderId);
+        try {
+          window.localStorage.removeItem(`${LS_MANUAL_SERIES_PREFIX}${folderId}`);
+          window.localStorage.removeItem(`${LS_FALLBACK_PREFIX}${folderId}`);
+        } catch {
+          // Ignore storage errors
+        }
+        return null;
+      }
+    } catch {
+      if (
+        Object.keys(entries).length === 0 &&
+        !cleanLastShotId &&
+        lsManual.length === 0
+      ) {
+        await resetLocalFolderDecisionsInner(folderId);
+        return null;
+      }
+      const record: LocalFolderSessionRecord = {
+        folderId,
+        folderName,
+        ...(resolvedFolderPath ? { folderPath: resolvedFolderPath } : {}),
+        keepCount,
+        trashCount,
+        ...(cleanLastShotId ? { lastShotId: cleanLastShotId } : {}),
+        ...(cleanLastShotName ? { lastShotName: cleanLastShotName } : {}),
+        updatedAtMs,
+        entries,
+        ...(lsManual.length > 0 ? { manualSeries: lsManual } : {}),
+      };
+      try {
+        window.localStorage.setItem(
+          `${LS_FALLBACK_PREFIX}${folderId}`,
+          JSON.stringify(record)
+        );
+      } catch {
+        // Ignore quota exceeded
+      }
+    }
+
+    return {
+      folderId,
+      folderName,
+      ...(resolvedFolderPath ? { folderPath: resolvedFolderPath } : {}),
+      keepCount,
+      trashCount,
+      ...(cleanLastShotId ? { lastShotId: cleanLastShotId } : {}),
+      ...(cleanLastShotName ? { lastShotName: cleanLastShotName } : {}),
+      updatedAtMs,
+    };
+  });
 }
 
-export async function resetLocalFolderDecisions(folderId: string): Promise<void> {
+async function resetLocalFolderDecisionsInner(folderId: string): Promise<void> {
   clearLocalResumePosition(folderId);
   try {
     window.localStorage.removeItem(`${LS_MANUAL_SERIES_PREFIX}${folderId}`);
@@ -513,6 +596,10 @@ export async function resetLocalFolderDecisions(folderId: string): Promise<void>
   } catch {
     // Ignore storage errors
   }
+}
+
+export async function resetLocalFolderDecisions(folderId: string): Promise<void> {
+  return enqueueFolderWrite(folderId, () => resetLocalFolderDecisionsInner(folderId));
 }
 
 export async function resetLocalFolderByScope(params: {

@@ -126,17 +126,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ -z "$SECRET_KEYSTORE_B64" ]; then
-            KS_B64=$(base64 -w 0 "$KS_PATH")
             {
-              echo "<details>"
-              echo "<summary><strong>Doporučeno: Jak jednorázově uzamknout podpisový klíč natrvalo (aby aktualizacím nikdy nevypršela cache)</strong></summary>"
-              echo ""
-              echo "GitHub maže dočasnou cache po 7 dnech nečinnosti. Aby šla aplikace v telefonu vždy přeinstalovat jedním klepnutím a nikdy se nezměnil otisk \`SHA-1\`, uložte níže uvedený text v repozitáři do **Settings → Secrets and variables → Actions → New repository secret** pod názvem \`ANDROID_KEYSTORE_BASE64\`:"
-              echo ""
-              echo "\`\`\`text"
-              echo "$KS_B64"
-              echo "\`\`\`"
-              echo "</details>"
+              echo "> **Doporučení:** GitHub maže dočasnou cache po 7 dnech nečinnosti. Aby šla aplikace v telefonu vždy přeinstalovat jedním klepnutím a nikdy se nezměnil otisk \`SHA-1\`, uložte váš podpisový klíč (base64) jako repository secret \`ANDROID_KEYSTORE_BASE64\` v **Settings → Secrets and variables → Actions** (a volitelně \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`)."
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -144,6 +135,8 @@ jobs:
       - name: Instalace závislostí a příprava Capacitor Android projektu
         run: |
           npm install --no-audit --no-fund --legacy-peer-deps
+          npm run lint
+          npm test
           npm run android:prepare
 
       - name: Volitelné vložení google-services.json ze Secrets
@@ -159,6 +152,7 @@ jobs:
         run: |
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
           ./gradlew assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk ../Selectra.apk
 

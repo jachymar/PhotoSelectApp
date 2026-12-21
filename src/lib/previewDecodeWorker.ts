@@ -574,8 +574,9 @@ async function createMicroThumbFromBitmap(
   const ratio = Math.min(1, targetMaxDim / maxSide);
   const w = Math.max(1, Math.round(bitmap.width * ratio));
   const h = Math.max(1, Math.round(bitmap.height * ratio));
+  let canvas: OffscreenCanvas | null = null;
   try {
-    const canvas = new OffscreenCanvas(w, h);
+    canvas = new OffscreenCanvas(w, h);
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
     ctx.drawImage(bitmap, 0, 0, w, h);
@@ -583,6 +584,11 @@ async function createMicroThumbFromBitmap(
     return blob && blob.size > 0 ? blob : undefined;
   } catch {
     return undefined;
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 }
 
@@ -646,56 +652,77 @@ async function decodeAndOptimizeBlobInWorker(
       const targetH = Math.max(1, Math.round(origH * ratio));
 
       const canvas = new OffscreenCanvas(targetW, targetH);
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-        const resizedBlob = await canvas
-          .convertToBlob({
-            type: 'image/jpeg',
-            quality: options.jpegQuality,
-          })
-          .catch(() => null);
-
-        if (options.signal.aborted) {
-          bitmap.close();
-          bitmap = null;
-          throw new DOMException('Aborted', 'AbortError');
-        }
-
-        if (resizedBlob && resizedBlob.size > 0 && resizedBlob.size < sourceBlob.size) {
-          bitmap.close();
-          bitmap = null;
-          if (options.cacheOnly) {
-            return {
-              blob: resizedBlob,
-              microThumbBlob,
-              width: targetW,
-              height: targetH,
-            };
-          }
-          let compactBitmap: ImageBitmap | undefined;
-          try {
-            if (typeof canvas.transferToImageBitmap === 'function') {
+      let resizedBlob: Blob | null = null;
+      let compactBitmap: ImageBitmap | undefined;
+      try {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+          resizedBlob = await canvas
+            .convertToBlob({
+              type: 'image/jpeg',
+              quality: options.jpegQuality,
+            })
+            .catch(() => null);
+          if (
+            !options.cacheOnly &&
+            !options.signal.aborted &&
+            resizedBlob &&
+            resizedBlob.size > 0 &&
+            resizedBlob.size < sourceBlob.size &&
+            typeof canvas.transferToImageBitmap === 'function'
+          ) {
+            try {
               compactBitmap = canvas.transferToImageBitmap();
-            } else {
-              compactBitmap = await createImageBitmap(resizedBlob);
+            } catch {
+              compactBitmap = undefined;
             }
-          } catch {
-            compactBitmap = undefined;
           }
-          if (options.signal.aborted) {
-            compactBitmap?.close();
-            throw new DOMException('Aborted', 'AbortError');
-          }
+        }
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+
+      if (options.signal.aborted) {
+        compactBitmap?.close();
+        bitmap.close();
+        bitmap = null;
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      if (resizedBlob && resizedBlob.size > 0 && resizedBlob.size < sourceBlob.size) {
+        bitmap.close();
+        bitmap = null;
+        if (options.cacheOnly) {
+          compactBitmap?.close();
           return {
             blob: resizedBlob,
             microThumbBlob,
-            bitmap: compactBitmap,
             width: targetW,
             height: targetH,
           };
         }
+        if (!compactBitmap) {
+          try {
+            compactBitmap = await createImageBitmap(resizedBlob);
+          } catch {
+            compactBitmap = undefined;
+          }
+        }
+        if (options.signal.aborted) {
+          compactBitmap?.close();
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        return {
+          blob: resizedBlob,
+          microThumbBlob,
+          bitmap: compactBitmap,
+          width: targetW,
+          height: targetH,
+        };
       }
+      compactBitmap?.close();
     }
 
     if (options.cacheOnly) {

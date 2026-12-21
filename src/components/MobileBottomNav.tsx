@@ -35,7 +35,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav
       aria-label={t('Spodní navigace aplikace', 'Bottom app navigation')}
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-zinc-800/90 bg-[#09090B]/95 backdrop-blur-md pb-safe"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-zinc-800/90 bg-[#09090B]/95 backdrop-blur-md pb-safe px-safe"
     >
       <div className="grid grid-cols-5 items-center h-14">
         <button

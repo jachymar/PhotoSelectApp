@@ -203,6 +203,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [isClearingAllCache, setIsClearingAllCache] = useState(false);
   const [confirmClearAllCache, setConfirmClearAllCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+  const [cacheError, setCacheError] = useState<string | null>(null);
 
   const [localSummaries, setLocalSummaries] = useState<
     PersistedFolderSummary[]
@@ -217,9 +218,14 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [selectedResetFolderKey, setSelectedResetFolderKey] =
     useState<string>('');
   const [isResettingFolderScope, setIsResettingFolderScope] = useState(false);
+  const [armedResetScope, setArmedResetScope] =
+    useState<PartialResetScope | null>(null);
   const [resetFolderNotice, setResetFolderNotice] = useState<string | null>(
     null
   );
+  const [resetFolderNoticeTone, setResetFolderNoticeTone] = useState<
+    'success' | 'error'
+  >('success');
 
   useEffect(() => {
     let active = true;
@@ -418,10 +424,13 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         scope
       );
       const opt = partialResetOptions.find((o) => o.scope === scope);
+      setArmedResetScope(null);
+      setResetFolderNoticeTone('success');
       setResetFolderNotice(
         `${t('Hotovo', 'Done')} (${target.folderName}): ${opt?.label || scope}`
       );
     } catch (err: unknown) {
+      setResetFolderNoticeTone('error');
       setResetFolderNotice(
         err instanceof Error
           ? err.message
@@ -437,9 +446,19 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
   const refreshCacheStats = async () => {
     setIsLoadingCacheStats(true);
+    setCacheError(null);
     try {
       const stats = await getCacheStorageStats();
       setCacheStats(stats);
+    } catch (err: unknown) {
+      setCacheError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Nepodařilo se načíst statistiky mezipaměti.',
+              'Failed to load cache statistics.'
+            )
+      );
     } finally {
       setIsLoadingCacheStats(false);
     }
@@ -512,6 +531,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       const res = await checkForAppUpdate();
       setUpdateCheck(res);
       onUpdateCheckChange?.(res);
+    } catch (err: unknown) {
+      setInstallError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Kontrola aktualizací se nezdařila. Zkuste to znovu.',
+              'Update check failed. Please try again.'
+            )
+      );
     } finally {
       setIsCheckingUpdate(false);
     }
@@ -632,6 +660,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const handlePurgeCulledDetails = async () => {
     setIsPurgingCulled(true);
     setCacheNotice(null);
+    setCacheError(null);
     try {
       const deletedCount = await purgeCulledDetailPreviewsNow();
       await refreshCacheStats();
@@ -645,6 +674,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               'No culled detail previews are currently using storage.'
             )
       );
+    } catch (err: unknown) {
+      setCacheError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Nepodařilo se uvolnit protříděné detailní náhledy.',
+              'Failed to purge culled detail previews.'
+            )
+      );
     } finally {
       setIsPurgingCulled(false);
     }
@@ -653,6 +691,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const handleConfirmClearAllCache = async () => {
     setIsClearingAllCache(true);
     setCacheNotice(null);
+    setCacheError(null);
     try {
       await clearAllMediaAndSeriesCache();
       clearMediaCache();
@@ -663,6 +702,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           'Celá mezipaměť náhledů a zapamatovaných sérií byla vymazána. Vaše označené výběry a koše zůstaly nedotčené.',
           'All cached previews and remembered series were cleared. Your picks and trash selections remain untouched.'
         )
+      );
+    } catch (err: unknown) {
+      setCacheError(
+        err instanceof Error
+          ? err.message
+          : t(
+              'Nepodařilo se vymazat mezipaměť náhledů.',
+              'Failed to clear preview cache.'
+            )
       );
     } finally {
       setIsClearingAllCache(false);
@@ -1433,6 +1481,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     setSelectedResetFolderKey(e.target.value);
                     setResetFolderNotice(null);
                     setConfirmMenuResetAll(false);
+                    setArmedResetScope(null);
                   }}
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#09090B] text-sm text-zinc-100 focus:outline-none focus:border-amber-500"
                 >
@@ -1458,7 +1507,14 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               </div>
 
               {resetFolderNotice && (
-                <p className="text-xs font-medium text-emerald-400">
+                <p
+                  role={resetFolderNoticeTone === 'error' ? 'alert' : undefined}
+                  className={`text-xs font-medium ${
+                    resetFolderNoticeTone === 'error'
+                      ? 'text-rose-400'
+                      : 'text-emerald-400'
+                  }`}
+                >
                   {resetFolderNotice}
                 </p>
               )}
@@ -1512,6 +1568,50 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                         if (!opt) return null;
                         const isModeWide =
                           scope === 'all-select' || scope === 'all-delete';
+                        const requiresConfirm =
+                          scope === 'selected' ||
+                          scope === 'all-select' ||
+                          scope === 'trashed' ||
+                          scope === 'all-delete' ||
+                          scope === 'manual-series';
+                        const isArmed =
+                          requiresConfirm && armedResetScope === opt.scope;
+                        if (isArmed) {
+                          return (
+                            <div
+                              key={opt.scope}
+                              className="min-h-[44px] px-3.5 py-2.5 rounded-xl border border-rose-500/60 bg-rose-500/12 space-y-2"
+                            >
+                              <p className="text-xs font-semibold text-rose-100">
+                                {t('Potvrdit reset?', 'Confirm reset?')}{' '}
+                                <span className="font-normal text-rose-200/90">
+                                  ({opt.label})
+                                </span>
+                              </p>
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isResettingFolderScope}
+                                  onClick={() => setArmedResetScope(null)}
+                                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  {t('Zrušit', 'Cancel')}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isResettingFolderScope}
+                                  onClick={() => {
+                                    setArmedResetScope(null);
+                                    void handleMenuFolderResetScope(opt.scope);
+                                  }}
+                                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  {t('Resetovat', 'Reset')}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        }
                         return (
                           <button
                             key={opt.scope}
@@ -1519,6 +1619,11 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                             disabled={isResettingFolderScope}
                             onClick={() => {
                               setConfirmMenuResetAll(false);
+                              if (requiresConfirm) {
+                                setArmedResetScope(opt.scope);
+                                return;
+                              }
+                              setArmedResetScope(null);
                               void handleMenuFolderResetScope(opt.scope);
                             }}
                             className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start justify-between gap-2.5 disabled:opacity-50 ${
@@ -1858,6 +1963,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 })}
               </div>
             </div>
+          )}
+
+          {cacheError && (
+            <p role="alert" className="text-xs font-medium text-rose-400 leading-relaxed">
+              {cacheError}
+            </p>
           )}
 
           {cacheNotice && (

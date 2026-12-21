@@ -179,6 +179,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
   >(new Map());
   const [thumbRetryTick, setThumbRetryTick] = useState(0);
   const retryTimerRef = useRef<number | null>(null);
+  const imgRetryTimersRef = useRef<Set<number>>(new Set());
 
   const activeShotIdRef = useRef(activeShotId);
   activeShotIdRef.current = activeShotId;
@@ -255,6 +256,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
   }, []);
 
   useEffect(() => {
+    const timers = imgRetryTimersRef.current;
     return () => {
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
@@ -262,6 +264,10 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
       if (programmaticVerifyTimerRef.current !== null) {
         window.clearTimeout(programmaticVerifyTimerRef.current);
       }
+      for (const timerId of timers) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
     };
   }, []);
 
@@ -1383,6 +1389,7 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
                         <img
                           src={thumbUrl}
                           alt={shot.primary.name}
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           draggable={false}
                           onError={() => {
@@ -1400,9 +1407,11 @@ const FilmstripInner: React.FC<FilmstripProps> = ({
                                 attempts: prevAttempts + 1,
                                 retryAt: Date.now() + 900 * (prevAttempts + 1),
                               });
-                              window.setTimeout(() => {
+                              const timerId = window.setTimeout(() => {
+                                imgRetryTimersRef.current.delete(timerId);
                                 setThumbRetryTick((t) => t + 1);
                               }, 950 * (prevAttempts + 1));
+                              imgRetryTimersRef.current.add(timerId);
                             }
                           }}
                           className={`h-full w-full object-cover transition-opacity pointer-events-none ${

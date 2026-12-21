@@ -13,6 +13,7 @@ import {
   Check,
   Layers,
   Lock,
+  Minus,
   Plus,
   SlidersHorizontal,
   Trash2,
@@ -162,9 +163,18 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [viewportSize, setViewportSize] = useState({ width: 960, height: 600 });
   const [scrollTop, setScrollTop] = useState(0);
+  const scrollTopRef = useRef(0);
+  scrollTopRef.current = scrollTop;
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const thumbsRef = useRef(thumbs);
   thumbsRef.current = thumbs;
+  const sharpMediaMapRef = useRef(sharpMediaMap);
+  sharpMediaMapRef.current = sharpMediaMap;
+  const tempPreviewMapRef = useRef(tempPreviewMap);
+  tempPreviewMapRef.current = tempPreviewMap;
+  const microThumbsMapRef = useRef(microThumbsMap);
+  microThumbsMapRef.current = microThumbsMap;
+  const imgRetryTimersRef = useRef<Set<number>>(new Set());
   const failedRetryRef = useRef<
     Map<string, { attempts: number; retryAt: number }>
   >(new Map());
@@ -211,10 +221,15 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
   }, []);
 
   useEffect(() => {
+    const timers = imgRetryTimersRef.current;
     return () => {
       if (rafScrollRef.current !== null) {
         window.cancelAnimationFrame(rafScrollRef.current);
       }
+      for (const timerId of timers) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
     };
   }, []);
 
@@ -475,7 +490,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
     const maxScroll = Math.max(0, totalHeight - el.clientHeight);
     if (rows.length === 0) {
       if (el.scrollTop !== 0) el.scrollTop = 0;
-      if (scrollTop !== 0) setScrollTop(0);
+      if (scrollTopRef.current !== 0) setScrollTop(0);
       lastZoomLevelRef.current = zoomLevel;
       lastSeriesEnabledRef.current = seriesEnabled;
       lastOnlySeriesFilterRef.current = onlySeriesFilter;
@@ -522,12 +537,12 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
       return;
     }
 
-    if (el.scrollTop > maxScroll + 1 || Math.abs(el.scrollTop - scrollTop) > 2) {
+    if (el.scrollTop > maxScroll + 1) {
       const clamped = Math.max(0, Math.min(maxScroll, el.scrollTop));
       if (el.scrollTop !== clamped) {
         el.scrollTop = clamped;
       }
-      if (Math.abs(scrollTop - clamped) > 1) {
+      if (Math.abs(scrollTopRef.current - clamped) > 1) {
         setScrollTop(clamped);
       }
     }
@@ -538,7 +553,6 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
     rows.length,
     totalHeight,
     viewportSize.height,
-    scrollTop,
     activeShotId,
     shotRowYMap,
   ]);
@@ -588,31 +602,43 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
     }
   };
 
-  // Lazy-load thumbnails ONLY for visible rows
-  useEffect(() => {
-    if (visibleRows.length === 0) return;
-
-    const controller = new AbortController();
-    const visibleShots: PhotoShotItem[] = [];
+  const visibleShots = useMemo(() => {
+    const out: PhotoShotItem[] = [];
     for (const r of visibleRows) {
       if (r.type === 'tile-row') {
-        for (const item of r.items) visibleShots.push(item);
+        for (const item of r.items) out.push(item);
       }
     }
-    if (visibleShots.length === 0) return;
+    return out;
+  }, [visibleRows]);
+  const visibleShotsRef = useRef(visibleShots);
+  visibleShotsRef.current = visibleShots;
+  const visibleShotIdsKey = useMemo(
+    () => visibleShots.map((s) => s.primary.id).join('|'),
+    [visibleShots]
+  );
 
+  // Lazy-load thumbnails ONLY for visible rows
+  useEffect(() => {
+    const currentVisibleShots = visibleShotsRef.current;
+    if (currentVisibleShots.length === 0) return;
+
+    const controller = new AbortController();
     const highDetail = zoomLevel >= 2;
     const pending: PhotoShotItem[] = [];
     const syncHits: Record<string, string> = {};
     const now = Date.now();
+    const latestSharpMap = sharpMediaMapRef.current;
+    const latestTempMap = tempPreviewMapRef.current;
+    const latestMicroMap = microThumbsMapRef.current;
 
-    for (const shot of visibleShots) {
+    for (const shot of currentVisibleShots) {
       const file = shot.primary;
       const failInfo = failedRetryRef.current.get(file.id);
       if (
         thumbsRef.current[file.id] ||
-        sharpMediaMap[file.id]?.url ||
-        tempPreviewMap[file.id] ||
+        latestSharpMap[file.id]?.url ||
+        latestTempMap[file.id] ||
         (failInfo && (failInfo.attempts >= 3 || now < failInfo.retryAt))
       ) {
         continue;
@@ -622,7 +648,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
         syncHits[file.id] = cached;
         continue;
       }
-      const cachedMicro = microThumbsMap?.[file.id];
+      const cachedMicro = latestMicroMap?.[file.id];
       if (cachedMicro && (isFolderFullyCulled || zoomLevel <= 1)) {
         syncHits[file.id] = cachedMicro;
         continue;
@@ -652,7 +678,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
       if (keys.length === 0) return;
       const copy = { ...batch };
       for (const k of keys) delete batch[k];
-      const keepIds = new Set(visibleShots.map((s) => s.primary.id));
+      const keepIds = new Set(visibleShotsRef.current.map((s) => s.primary.id));
       setThumbs((prev) => {
         const next = { ...prev, ...copy };
         if (Object.keys(next).length > 360) {
@@ -732,12 +758,9 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
       }
     };
   }, [
-    visibleRows,
+    visibleShotIdsKey,
     zoomLevel,
     accessToken,
-    sharpMediaMap,
-    tempPreviewMap,
-    microThumbsMap,
     folderId,
     isFolderFullyCulled,
     thumbRetryTick,
@@ -928,7 +951,35 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
             </>
           )}
 
-          {/* Desktop Active Jump (zoom is controlled via two-finger pinch) */}
+          {/* Compact zoom step buttons (mobile + desktop) */}
+          <div
+            className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-zinc-800 bg-[#141417] shrink-0"
+            role="group"
+            aria-label={t('Velikost mřížky', 'Grid size')}
+          >
+            <button
+              type="button"
+              onClick={() => handleStepZoom(zoomLevel - 1)}
+              disabled={zoomLevel <= 0}
+              title={t('Menší náhledy', 'Smaller thumbnails')}
+              aria-label={t('Menší náhledy', 'Smaller thumbnails')}
+              className="min-h-[32px] min-w-[32px] lg:min-h-[34px] lg:min-w-[34px] inline-flex items-center justify-center rounded-md text-zinc-300 hover:bg-zinc-800 hover:text-white transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            >
+              <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStepZoom(zoomLevel + 1)}
+              disabled={zoomLevel >= GALLERY_ZOOM_PRESETS.length - 1}
+              title={t('Větší náhledy', 'Larger thumbnails')}
+              aria-label={t('Větší náhledy', 'Larger thumbnails')}
+              className="min-h-[32px] min-w-[32px] lg:min-h-[34px] lg:min-w-[34px] inline-flex items-center justify-center rounded-md text-zinc-300 hover:bg-zinc-800 hover:text-white transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          {/* Desktop Active Jump */}
           {activeShotId && (
             <button
               type="button"
@@ -1185,6 +1236,7 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
                           <img
                             src={thumbUrl}
                             alt={shot.primary.name}
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             draggable={false}
                             onError={() => {
@@ -1202,9 +1254,11 @@ export const GalleryGridView: React.FC<GalleryGridViewProps> = ({
                                   attempts: prevAttempts + 1,
                                   retryAt: Date.now() + 900 * (prevAttempts + 1),
                                 });
-                                window.setTimeout(() => {
+                                const timerId = window.setTimeout(() => {
+                                  imgRetryTimersRef.current.delete(timerId);
                                   setThumbRetryTick((t) => t + 1);
                                 }, 950 * (prevAttempts + 1));
+                                imgRetryTimersRef.current.add(timerId);
                               }
                             }}
                             className={`h-full w-full object-cover transition-opacity ${

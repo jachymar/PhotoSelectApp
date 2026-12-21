@@ -208,7 +208,7 @@ export function deserializeVisualFingerprint(
   };
 }
 
-const MAX_MEMORY_MICRO_URLS = 800;
+const MAX_MEMORY_MICRO_URLS = 1600;
 
 export function getCachedMicroThumbMemoryUrl(fileId: string): string | null {
   const existing = memoryMicroUrls.get(fileId);
@@ -406,10 +406,11 @@ export async function getCachedMicroThumbBlob(
 
 export async function loadMicroThumbUrlsForFolder(
   folderId: string,
-  maxItems = 2500
+  maxItems = 1500
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  if (!folderId || maxItems <= 0) return out;
+  const effectiveMax = Math.min(Math.max(0, maxItems), MAX_MEMORY_MICRO_URLS);
+  if (!folderId || effectiveMax <= 0) return out;
   try {
     const db = await openCacheDb();
     const now = Date.now();
@@ -420,7 +421,7 @@ export async function loadMicroThumbUrlsForFolder(
       let loaded = 0;
       cursorReq.onsuccess = () => {
         const cursor = cursorReq.result;
-        if (!cursor || loaded >= maxItems) {
+        if (!cursor || loaded >= effectiveMax) {
           resolve();
           return;
         }
@@ -452,6 +453,11 @@ export async function loadMicroThumbUrlsForFolder(
     });
   } catch {
     // Ignore IDB errors
+  }
+  for (const [fileId, url] of Object.entries(out)) {
+    if (memoryMicroUrls.get(fileId) !== url) {
+      delete out[fileId];
+    }
   }
   return out;
 }
@@ -935,6 +941,43 @@ export async function runCacheExpirySweep(force = false): Promise<{
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
+
+    // Enforce bounded total LRU budget on detail previews (max 600 items / 250 MB)
+    const MAX_DETAIL_ENTRIES = 600;
+    const MAX_DETAIL_BYTES = 250 * 1024 * 1024;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(DETAIL_STORE, 'readwrite');
+      const store = tx.objectStore(DETAIL_STORE);
+      const meta: Array<{ key: IDBValidKey; sizeBytes: number; lastAccessedAtMs: number }> = [];
+      let totalBytes = 0;
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) {
+          if (meta.length <= MAX_DETAIL_ENTRIES && totalBytes <= MAX_DETAIL_BYTES) {
+            return;
+          }
+          meta.sort((a, b) => a.lastAccessedAtMs - b.lastAccessedAtMs);
+          let count = meta.length;
+          for (const entry of meta) {
+            if (count <= MAX_DETAIL_ENTRIES && totalBytes <= MAX_DETAIL_BYTES) break;
+            store.delete(entry.key);
+            deletedDetailCount++;
+            count--;
+            totalBytes = Math.max(0, totalBytes - entry.sizeBytes);
+          }
+          return;
+        }
+        const rec = cursor.value as CachedDetailPreviewRecord;
+        const sizeBytes = Number(rec?.sizeBytes) || rec?.blob?.size || 0;
+        const lastAccessedAtMs = Number(rec?.lastAccessedAtMs) || Number(rec?.cachedAtMs) || 0;
+        meta.push({ key: cursor.primaryKey, sizeBytes, lastAccessedAtMs });
+        totalBytes += sizeBytes;
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
   } catch {
     // Ignore IDB errors
   }
@@ -990,10 +1033,12 @@ export async function getCacheStorageStats(): Promise<CacheStorageStats> {
         'readonly'
       );
 
-      const dReq = tx.objectStore(DETAIL_STORE).getAll();
-      dReq.onsuccess = () => {
-        const rows = (dReq.result as CachedDetailPreviewRecord[]) || [];
-        for (const r of rows) {
+      const dCursor = tx.objectStore(DETAIL_STORE).openCursor();
+      dCursor.onsuccess = () => {
+        const cursor = dCursor.result;
+        if (!cursor) return;
+        const r = cursor.value as CachedDetailPreviewRecord;
+        if (r) {
           const bytes = Number(r.sizeBytes) || r.blob?.size || 0;
           detailBytes += bytes;
           detailCount++;
@@ -1010,12 +1055,15 @@ export async function getCacheStorageStats(): Promise<CacheStorageStats> {
             f.updatedAtMs = r.lastAccessedAtMs || 0;
           }
         }
+        cursor.continue();
       };
 
-      const mReq = tx.objectStore(MICRO_THUMB_STORE).getAll();
-      mReq.onsuccess = () => {
-        const rows = (mReq.result as CachedMicroThumbRecord[]) || [];
-        for (const r of rows) {
+      const mCursor = tx.objectStore(MICRO_THUMB_STORE).openCursor();
+      mCursor.onsuccess = () => {
+        const cursor = mCursor.result;
+        if (!cursor) return;
+        const r = cursor.value as CachedMicroThumbRecord;
+        if (r) {
           const bytes = Number(r.sizeBytes) || r.blob?.size || 0;
           microThumbBytes += bytes;
           microThumbCount++;
@@ -1026,6 +1074,7 @@ export async function getCacheStorageStats(): Promise<CacheStorageStats> {
             f.updatedAtMs = r.lastAccessedAtMs || 0;
           }
         }
+        cursor.continue();
       };
 
       const sReq = tx.objectStore(SERIES_MEMORY_STORE).getAll();

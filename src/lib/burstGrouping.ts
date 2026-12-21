@@ -541,7 +541,9 @@ export function mergeManualAndAutoSeries(
   for (const ms of sortedManual) {
     const matchedShots = new Map<string, PhotoShotItem>();
     for (const sid of ms.shotIds) {
-      const exact = allOrderedShots.find((s) => s.id === sid) || shotByFileId.get(sid);
+      const exactIdx = shotIndexById.get(sid);
+      const exact =
+        exactIdx !== undefined ? allOrderedShots[exactIdx] : shotByFileId.get(sid);
       if (exact && !lockedShotIds.has(exact.id)) {
         matchedShots.set(exact.id, exact);
       }

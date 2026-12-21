@@ -167,21 +167,37 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
   const repo = getUpdateSourceRepo();
 
   try {
+    const fetchInit: RequestInit = {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+      },
+      cache: 'no-store',
+    };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      fetchInit.signal = AbortSignal.timeout(15_000);
+    }
+
     const response = await fetch(
       `https://api.github.com/repos/${repo}/releases/latest`,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/vnd.github+json',
-        },
-        cache: 'no-store',
-      }
+      fetchInit
     );
 
     if (response.status === 404) {
       return {
         status: 'no_release',
         installed,
+      };
+    }
+
+    if (response.status === 403 || response.status === 429) {
+      return {
+        status: 'error',
+        installed,
+        message: tr(
+          'Limit požadavků GitHub API byl dočasně vyčerpán. Zkuste kontrolu aktualizací později.',
+          'GitHub API rate limit was temporarily reached. Please check for updates later.'
+        ),
       };
     }
 
@@ -211,6 +227,21 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
         message: tr(
           'Nejnovější vydání zatím neobsahuje instalační balíček Selectra.apk.',
           'The latest release does not include the Selectra.apk installer yet.'
+        ),
+      };
+    }
+
+    const downloadUrl = (apkAsset.browser_download_url || '').trim();
+    const isTrustedDownloadUrl =
+      downloadUrl.startsWith('https://github.com/') ||
+      downloadUrl.startsWith('https://objects.githubusercontent.com/');
+    if (!isTrustedDownloadUrl) {
+      return {
+        status: 'error',
+        installed,
+        message: tr(
+          'Odkaz na aktualizaci nepochází z důvěryhodného zdroje GitHub.',
+          'The update download URL does not originate from a trusted GitHub host.'
         ),
       };
     }
@@ -255,7 +286,7 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
         htmlUrl: data.html_url,
         apkName: apkAsset.name,
         apkSizeBytes: apkAsset.size,
-        browserDownloadUrl: apkAsset.browser_download_url,
+        browserDownloadUrl: downloadUrl,
         apiAssetUrl: apkAsset.url,
         remoteVersionCode,
       },

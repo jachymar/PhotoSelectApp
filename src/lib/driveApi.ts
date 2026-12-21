@@ -192,11 +192,24 @@ export async function waitForDriveRateLimitClear(
   });
 }
 
-function parseRetryAfterMs(headerVal: string | null): number | null {
+export function escapeDriveQueryLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export function parseRetryAfterMs(headerVal: string | null): number | null {
   if (!headerVal) return null;
-  const secs = Number(headerVal);
+  const trimmed = headerVal.trim();
+  if (!trimmed) return null;
+  const secs = Number(trimmed);
   if (Number.isFinite(secs) && secs > 0) {
     return Math.min(12_000, Math.round(secs * 1000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) {
+      return Math.min(12_000, delta);
+    }
   }
   return null;
 }
@@ -242,6 +255,11 @@ async function driveFetch(
 ): Promise<Response> {
   let attempt = 0;
   while (true) {
+    if (init.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    await waitForDriveRateLimitClear(init.signal ?? undefined);
     if (init.signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
@@ -366,40 +384,55 @@ export async function listDriveFolders(
 
   const trimmedSearch = searchQuery.trim();
   if (trimmedSearch) {
-    const escaped = trimmedSearch.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const escaped = escapeDriveQueryLiteral(trimmedSearch);
     conditions.push(`name contains '${escaped}'`);
   } else if (sharedWithMe) {
     conditions.push('sharedWithMe = true');
   } else {
-    conditions.push(`'${parentId}' in parents`);
+    conditions.push(`'${escapeDriveQueryLiteral(parentId)}' in parents`);
   }
 
-  const params = new URLSearchParams({
-    q: conditions.join(' and '),
-    fields: 'files(id,name,modifiedTime,shared)',
-    orderBy: 'folder,name_natural',
-    pageSize: '100',
-    supportsAllDrives: 'true',
-    includeItemsFromAllDrives: 'true',
-  });
+  const allFolders: DriveFolder[] = [];
+  let pageToken: string | undefined;
+  const maxPages = 5;
 
-  const res = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
-    token
-  );
+  for (let page = 0; page < maxPages; page++) {
+    const params = new URLSearchParams({
+      q: conditions.join(' and '),
+      fields: 'nextPageToken,files(id,name,modifiedTime,shared)',
+      orderBy: 'folder,name_natural',
+      pageSize: '100',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    if (pageToken) {
+      params.set('pageToken', pageToken);
+    }
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(
-      tr(
-        `Chyba při načítání složek z Google Drive (${res.status}): ${errText}`,
-        `Error loading Google Drive folders (${res.status}): ${errText}`
-      )
+    const res = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+      token
     );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(
+        tr(
+          `Chyba při načítání složek z Google Drive (${res.status}): ${errText}`,
+          `Error loading Google Drive folders (${res.status}): ${errText}`
+        )
+      );
+    }
+
+    const data = await res.json();
+    if (Array.isArray(data.files)) {
+      allFolders.push(...(data.files as DriveFolder[]));
+    }
+    pageToken = data.nextPageToken;
+    if (!pageToken) break;
   }
 
-  const data = await res.json();
-  return (data.files || []) as DriveFolder[];
+  return allFolders;
 }
 
 /**
@@ -500,7 +533,7 @@ export async function listDrivePhotoPreviewsPage(
 
   const buildParams = (ordered: boolean) => {
     const p = new URLSearchParams({
-      q: `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+      q: `'${escapeDriveQueryLiteral(folderId)}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
       fields:
         'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,fileExtension,parents)',
       pageSize: String(pageSize),
@@ -653,7 +686,7 @@ export async function streamPhotosInFolder(
 
     const buildParams = (ordered: boolean) => {
       const p = new URLSearchParams({
-        q: `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+        q: `'${escapeDriveQueryLiteral(folderId)}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
         fields:
           'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,fileExtension,imageMediaMetadata,parents)',
         pageSize: '400',
@@ -809,9 +842,9 @@ export async function findDriveSubfolder(
   parentFolderId: string,
   folderName = LIKED_SUBFOLDER_NAME
 ): Promise<DriveFolder | null> {
-  const escapedName = folderName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const escapedName = escapeDriveQueryLiteral(folderName);
   const params = new URLSearchParams({
-    q: `'${parentFolderId}' in parents and name = '${escapedName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+    q: `'${escapeDriveQueryLiteral(parentFolderId)}' in parents and name = '${escapedName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
     fields: 'files(id,name)',
     pageSize: '5',
     supportsAllDrives: 'true',
@@ -847,7 +880,7 @@ export async function listDriveFolderFileNames(
 
   do {
     const params = new URLSearchParams({
-      q: `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+      q: `'${escapeDriveQueryLiteral(folderId)}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
       fields: 'nextPageToken,files(name)',
       pageSize: '1000',
       supportsAllDrives: 'true',
@@ -864,7 +897,13 @@ export async function listDriveFolderFileNames(
       2
     );
     if (!res.ok) {
-      break;
+      const errText = await res.text().catch(() => '');
+      throw new Error(
+        tr(
+          `Chyba při kontrole duplicit na Google Drive (${res.status}): ${errText}`,
+          `Error checking duplicates on Google Drive (${res.status}): ${errText}`
+        )
+      );
     }
 
     const data = await res.json();

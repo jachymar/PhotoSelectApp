@@ -298,6 +298,28 @@ if (fs.existsSync(manifestPath)) {
       '<application\n        android:requestLegacyExternalStorage="true"'
     );
   }
+  if (manifest.includes('android:allowBackup="true"')) {
+    manifest = manifest.replace(
+      'android:allowBackup="true"',
+      'android:allowBackup="false"'
+    );
+  } else if (!manifest.includes('android:allowBackup=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:allowBackup="false"'
+    );
+  }
+  if (manifest.includes('android:usesCleartextTraffic="true"')) {
+    manifest = manifest.replace(
+      'android:usesCleartextTraffic="true"',
+      'android:usesCleartextTraffic="false"'
+    );
+  } else if (!manifest.includes('android:usesCleartextTraffic=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:usesCleartextTraffic="false"'
+    );
+  }
   if (!manifest.includes('android.intent.action.SEND_MULTIPLE')) {
     manifest = manifest.replace(
       '            </intent-filter>\n\n        </activity>',

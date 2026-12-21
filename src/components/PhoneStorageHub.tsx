@@ -17,17 +17,19 @@ interface PhoneStorageHubProps {
     explicitTarget?: FolderResumeTarget
   ) => void;
   onFolderOpened?: () => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
   localSummaries,
   onStartLocalStream,
   onFolderOpened,
+  onRegisterBackHandler,
 }) => {
   const { t } = useI18n();
 
   return (
-    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-4 sm:space-y-6">
+    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-4 sm:space-y-6 px-safe">
       {/* Top Header */}
       <div className="pb-3.5 sm:pb-5 border-b border-zinc-800/80 flex items-start justify-between gap-4">
         <div className="min-w-0">
@@ -51,6 +53,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
         localSummaries={localSummaries}
         onStartLocalStream={onStartLocalStream}
         onFolderOpened={onFolderOpened}
+        onRegisterBackHandler={onRegisterBackHandler}
       />
     </main>
   );

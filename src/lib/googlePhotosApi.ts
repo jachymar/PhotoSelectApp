@@ -239,40 +239,85 @@ async function photosApiCall<T>(
   method: 'GET' | 'POST',
   path: string,
   accessToken: string,
-  body?: unknown
+  body?: unknown,
+  retries = 3
 ): Promise<T> {
   const jsonBody = body !== undefined ? JSON.stringify(body) : null;
-  const nativeReq = window.FrameCullNative?.googlePhotosApiRequest;
+  const nativeReq =
+    typeof window !== 'undefined'
+      ? window.FrameCullNative?.googlePhotosApiRequest
+      : undefined;
 
-  if (nativeReq) {
-    const res = await nativeReq({
-      method,
-      path,
-      accessToken,
-      body: jsonBody,
-    });
-    if (!res.ok) {
-      throw parseGooglePhotosError(res.status, res.body || '');
+  for (let attempt = 0; attempt < Math.max(1, retries); attempt++) {
+    let status = 0;
+    let bodyText = '';
+    if (nativeReq) {
+      try {
+        const res = await nativeReq({
+          method,
+          path,
+          accessToken,
+          body: jsonBody,
+        });
+        status = res.status;
+        bodyText = res.body || '';
+        if (res.ok) {
+          return (bodyText ? JSON.parse(bodyText) : {}) as T;
+        }
+      } catch (err) {
+        if (attempt + 1 < retries) {
+          await new Promise((r) =>
+            setTimeout(r, Math.min(8000, 900 * Math.pow(2, attempt)))
+          );
+          continue;
+        }
+        throw err;
+      }
+    } else {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45_000);
+      try {
+        const resp = await fetch(`https://photoslibrary.googleapis.com${path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+            ...(method === 'POST'
+              ? { 'Content-Type': 'application/json; charset=UTF-8' }
+              : {}),
+          },
+          ...(method === 'POST' && jsonBody ? { body: jsonBody } : {}),
+          signal: controller.signal,
+        });
+        status = resp.status;
+        bodyText = await resp.text();
+        if (resp.ok) {
+          return (bodyText ? JSON.parse(bodyText) : {}) as T;
+        }
+      } catch (err) {
+        if (attempt + 1 < retries) {
+          await new Promise((r) =>
+            setTimeout(r, Math.min(8000, 900 * Math.pow(2, attempt)))
+          );
+          continue;
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    return (res.body ? JSON.parse(res.body) : {}) as T;
-  }
 
-  const resp = await fetch(`https://photoslibrary.googleapis.com${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-      ...(method === 'POST'
-        ? { 'Content-Type': 'application/json; charset=UTF-8' }
-        : {}),
-    },
-    ...(method === 'POST' && jsonBody ? { body: jsonBody } : {}),
-  });
-  const text = await resp.text();
-  if (!resp.ok) {
-    throw parseGooglePhotosError(resp.status, text);
+    const isRetryable = status === 429 || status >= 500;
+    if (isRetryable && attempt + 1 < retries) {
+      const jitter = Math.floor(Math.random() * 250);
+      await new Promise((r) =>
+        setTimeout(r, Math.min(8000, 1000 * Math.pow(2, attempt) + jitter))
+      );
+      continue;
+    }
+    throw parseGooglePhotosError(status, bodyText);
   }
-  return (text ? JSON.parse(text) : {}) as T;
+  throw parseGooglePhotosError(500, '');
 }
 
 /**
@@ -424,6 +469,62 @@ export async function uploadSinglePhotoBytesToGooglePhotos(params: {
   }
 }
 
+export interface BatchCreateResultEntry {
+  uploadToken?: string;
+  status?: { code?: number; message?: string };
+  mediaItem?: { id?: string };
+}
+
+export function classifyBatchCreateResults(
+  chunk: UploadedPhotoBatchItem[],
+  results: BatchCreateResultEntry[]
+): GooglePhotosBatchCreateResult {
+  const succeededIds: string[] = [];
+  const succeededNames: string[] = [];
+  const failed: Array<{ file: DrivePhotoFile; error: string }> = [];
+
+  for (let idx = 0; idx < chunk.length; idx++) {
+    const item = chunk[idx];
+    const match =
+      results.find((r) => r && r.uploadToken === item.uploadToken) ||
+      results[idx];
+
+    if (!match) {
+      failed.push({
+        file: item.file,
+        error: tr(
+          'Google Fotky nevrátily potvrzení o uložení položky.',
+          'Google Photos did not return a confirmation for this item.'
+        ),
+      });
+      continue;
+    }
+
+    const hasMediaItemId = Boolean(match.mediaItem?.id);
+    const hasOkStatus =
+      match.status !== undefined &&
+      (match.status.code === undefined || match.status.code === 0);
+
+    if (hasMediaItemId || hasOkStatus) {
+      succeededIds.push(item.file.id);
+      succeededNames.push(item.file.name);
+    } else {
+      const code = match.status?.code ?? -1;
+      failed.push({
+        file: item.file,
+        error:
+          match.status?.message ||
+          tr(
+            `Nepodařilo se uložit fotku do Google Fotek (kód ${code}).`,
+            `Failed to save photo to Google Photos (code ${code}).`
+          ),
+      });
+    }
+  }
+
+  return { succeededIds, succeededNames, failed };
+}
+
 export async function commitUploadedPhotosToGooglePhotos(params: {
   photosAccessToken: string;
   items: UploadedPhotoBatchItem[];
@@ -459,36 +560,31 @@ export async function commitUploadedPhotosToGooglePhotos(params: {
       })),
     };
 
-    const res = await photosApiCall<{
-      newMediaItemResults?: Array<{
-        uploadToken?: string;
-        status?: { code?: number; message?: string };
-        mediaItem?: { id?: string };
-      }>;
-    }>('POST', '/v1/mediaItems:batchCreate', params.photosAccessToken, payload);
+    try {
+      const res = await photosApiCall<{
+        newMediaItemResults?: BatchCreateResultEntry[];
+      }>('POST', '/v1/mediaItems:batchCreate', params.photosAccessToken, payload);
 
-    const results = Array.isArray(res.newMediaItemResults)
-      ? res.newMediaItemResults
-      : [];
-
-    for (let idx = 0; idx < chunk.length; idx++) {
-      const item = chunk[idx];
-      const match =
-        results.find((r) => r.uploadToken === item.uploadToken) || results[idx];
-      const code = match?.status?.code ?? 0;
-      if (match?.mediaItem?.id || code === 0) {
-        succeededIds.push(item.file.id);
-        succeededNames.push(item.file.name);
-      } else {
-        failed.push({
-          file: item.file,
-          error:
-            match?.status?.message ||
-            tr(
-              `Nepodařilo se uložit fotku do Google Fotek (kód ${code}).`,
-              `Failed to save photo to Google Photos (code ${code}).`
-            ),
-        });
+      const results = Array.isArray(res.newMediaItemResults)
+        ? res.newMediaItemResults
+        : [];
+      const classified = classifyBatchCreateResults(chunk, results);
+      succeededIds.push(...classified.succeededIds);
+      succeededNames.push(...classified.succeededNames);
+      failed.push(...classified.failed);
+    } catch (err) {
+      if (err instanceof GooglePhotosApiError && (err.isAuthError || err.isApiDisabledError)) {
+        if (i === 0) throw err;
+      }
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Nepodařilo se uložit dávku fotek do Google Fotek.',
+              'Failed to save photo batch to Google Photos.'
+            );
+      for (const item of chunk) {
+        failed.push({ file: item.file, error: msg });
       }
     }
   }

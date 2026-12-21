@@ -525,6 +525,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       const next = prev === id ? null : id;
       if (next !== 'reset') {
         setConfirmResetAllArmed(false);
+        setArmedResetScope(null);
       }
       return next;
     });
@@ -3404,6 +3405,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     const containerEl = zoomContainerEl;
     if (!containerEl) return;
 
+    type CachedMetrics = ReturnType<typeof getBaseImageMetrics>;
     type TouchGesture = {
       mode: 'idle' | 'undecided' | 'swipe' | 'pan' | 'pinch';
       hadMultiTouch: boolean;
@@ -3421,7 +3423,34 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       movedDistance: number;
       lastMoveTime: number;
       velocityX: number;
+      rectLeft: number;
+      rectTop: number;
+      scaleX: number;
+      scaleY: number;
+      metrics: CachedMetrics;
+      lastReportedZoomed: boolean;
     };
+
+    const captureRectCache = () => {
+      const rect = containerEl.getBoundingClientRect();
+      const cw = containerEl.clientWidth;
+      const ch = containerEl.clientHeight;
+      return {
+        rectLeft: rect.left,
+        rectTop: rect.top,
+        scaleX: rect.width > 0 && cw > 0 ? cw / rect.width : 1,
+        scaleY: rect.height > 0 && ch > 0 ? ch / rect.height : 1,
+      };
+    };
+
+    const clientToLocalCached = (
+      clientX: number,
+      clientY: number,
+      g: Pick<TouchGesture, 'rectLeft' | 'rectTop' | 'scaleX' | 'scaleY'>
+    ) => ({
+      x: (clientX - g.rectLeft) * g.scaleX,
+      y: (clientY - g.rectTop) * g.scaleY,
+    });
 
     let activeGesture: TouchGesture | null = null;
 
@@ -3431,10 +3460,12 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       dragX.jump(0);
       setIsMultiTouchPinching(true);
 
+      const rectCache = captureRectCache();
+      const metrics = getBaseImageMetrics();
       const t0 = touches[0];
       const t1 = touches[1];
-      const p0 = toLocalPoint(t0.clientX, t0.clientY, containerEl);
-      const p1 = toLocalPoint(t1.clientX, t1.clientY, containerEl);
+      const p0 = clientToLocalCached(t0.clientX, t0.clientY, rectCache);
+      const p1 = clientToLocalCached(t1.clientX, t1.clientY, rectCache);
       const midX = (p0.x + p1.x) / 2;
       const midY = (p0.y + p1.y) / 2;
       const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
@@ -3456,6 +3487,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         movedDistance: 999,
         lastMoveTime: performance.now(),
         velocityX: 0,
+        ...rectCache,
+        metrics,
+        lastReportedZoomed: zoomTransformRef.current.scale > 1.001,
       };
     };
 
@@ -3487,8 +3521,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       }
 
       if (e.touches.length === 1) {
+        const rectCache = captureRectCache();
+        const metrics = getBaseImageMetrics();
         const t = e.touches[0];
-        const pt = toLocalPoint(t.clientX, t.clientY, containerEl);
+        const pt = clientToLocalCached(t.clientX, t.clientY, rectCache);
         const zoomed = zoomTransformRef.current.scale > 1.001;
         activeGesture = {
           mode: zoomed ? 'pan' : 'undecided',
@@ -3507,6 +3543,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           movedDistance: 0,
           lastMoveTime: performance.now(),
           velocityX: 0,
+          ...rectCache,
+          metrics,
+          lastReportedZoomed: zoomed,
         };
       }
     };
@@ -3519,21 +3558,23 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       markInteractionActive(260);
 
       if (e.touches.length >= 2) {
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        const p0 = toLocalPoint(t0.clientX, t0.clientY, containerEl);
-        const p1 = toLocalPoint(t1.clientX, t1.clientY, containerEl);
-        const midX = (p0.x + p1.x) / 2;
-        const midY = (p0.y + p1.y) / 2;
-        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-
         if (activeGesture.mode !== 'pinch') {
           initPinchFromTouches(e.touches);
           return;
         }
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const p0 = clientToLocalCached(t0.clientX, t0.clientY, activeGesture);
+        const p1 = clientToLocalCached(t1.clientX, t1.clientY, activeGesture);
+        const midX = (p0.x + p1.x) / 2;
+        const midY = (p0.y + p1.y) / 2;
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
 
         const curr = zoomTransformRef.current;
-        const metrics = getBaseImageMetrics();
+        const metrics = activeGesture.metrics || getBaseImageMetrics();
+        if (metrics && !activeGesture.metrics) {
+          activeGesture.metrics = metrics;
+        }
         if (metrics && activeGesture.lastPinchDist > 6 && dist > 6) {
           const ratio = dist / activeGesture.lastPinchDist;
           const targetScale = Math.max(
@@ -3545,7 +3586,11 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
           const rawTy = midY - (activeGesture.lastMidY - curr.ty) * scaleFactor;
           const next = clampZoomTransform(rawTx, rawTy, targetScale, metrics);
           applyZoomTransformDom(next, metrics);
-          setIsZoomed(next.scale > 1.001);
+          const nextZoomed = next.scale > 1.001;
+          if (nextZoomed !== activeGesture.lastReportedZoomed) {
+            activeGesture.lastReportedZoomed = nextZoomed;
+            setIsZoomed(nextZoomed);
+          }
         }
 
         activeGesture.lastMidX = midX;
@@ -3573,7 +3618,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
         if (activeGesture.mode === 'pinch') {
           setIsMultiTouchPinching(false);
-          const pt = toLocalPoint(t.clientX, t.clientY, containerEl);
+          const pt = clientToLocalCached(t.clientX, t.clientY, activeGesture);
           activeGesture.mode =
             zoomTransformRef.current.scale > 1.001 ? 'pan' : 'idle';
           activeGesture.lastLocalX = pt.x;
@@ -3586,12 +3631,15 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         const curr = zoomTransformRef.current;
         if (curr.scale > 1.001) {
           activeGesture.mode = 'pan';
-          const pt = toLocalPoint(t.clientX, t.clientY, containerEl);
+          const pt = clientToLocalCached(t.clientX, t.clientY, activeGesture);
           const dx = pt.x - activeGesture.lastLocalX;
           const dy = pt.y - activeGesture.lastLocalY;
           activeGesture.lastLocalX = pt.x;
           activeGesture.lastLocalY = pt.y;
-          const metrics = getBaseImageMetrics();
+          const metrics = activeGesture.metrics || getBaseImageMetrics();
+          if (metrics && !activeGesture.metrics) {
+            activeGesture.metrics = metrics;
+          }
           if (metrics) {
             const next = clampZoomTransform(
               curr.tx + dx,
@@ -5994,15 +6042,24 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
   const [resetScopeNotice, setResetScopeNotice] = useState<string | null>(null);
   const [confirmResetAllArmed, setConfirmResetAllArmed] = useState(false);
+  const [armedResetScope, setArmedResetScope] =
+    useState<PartialResetScope | null>(null);
   const [dismissedEndBanner, setDismissedEndBanner] = useState(false);
   const [furthestVisitedIdx, setFurthestVisitedIdx] = useState(-1);
 
   useEffect(() => {
     setDismissedEndBanner(false);
     setConfirmResetAllArmed(false);
+    setArmedResetScope(null);
     setFurthestVisitedIdx(-1);
     setStatusFilter('all');
   }, [folder.id, workflowMode]);
+
+  useEffect(() => {
+    if (!isDrawerOpen) {
+      setArmedResetScope(null);
+    }
+  }, [isDrawerOpen]);
 
   const handleChangeFormatFilter = useCallback(
     (next: FormatFilter) => {
@@ -6057,6 +6114,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       setExitingSwipeCard(null);
       dragX.jump(0);
       setConfirmResetAllArmed(false);
+      setArmedResetScope(null);
 
       if (
         scope === 'everything' ||
@@ -7722,14 +7780,9 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       return;
     }
     if (rawFile) {
-      if (!hasNativeShare) {
-        // In PWA mode, always let the user choose between JPG preview and original RAW
-        setShareChooserShot(displayedShot);
-        return;
-      }
-      void executeShareFile(rawFile, true);
+      setShareChooserShot(displayedShot);
     }
-  }, [displayedShot, photoActionBusy, hasNativeShare, executeShareFile]);
+  }, [displayedShot, photoActionBusy, executeShareFile]);
 
   const launchFileInEditor = useCallback(
     async (file: DrivePhotoFile, editor: PreferredPhotoEditor) => {
@@ -7862,6 +7915,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         setShareChooserShot(null);
         return true;
       }
+      if (isDeleteFinishMenuOpen) {
+        setIsDeleteFinishMenuOpen(false);
+        return true;
+      }
       if (isCalibrationOpen) {
         setIsCalibrationOpen(false);
         return true;
@@ -7911,6 +7968,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     pendingWebShare,
     isEditorPickerOpen,
     shareChooserShot,
+    isDeleteFinishMenuOpen,
     isCalibrationOpen,
     isDrawerOpen,
     isHistogramExpanded,
@@ -8414,7 +8472,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       className={`h-full w-full flex flex-col min-h-0 overflow-hidden overscroll-none ${
         isPhotoFullscreen
           ? 'bg-black px-0 pt-0 pb-0 gap-0'
-          : 'max-w-7xl mx-auto px-2 sm:px-5 pt-[calc(var(--selectra-safe-top)+0.5rem)] pb-[calc(var(--selectra-safe-bottom)+0.5rem)] gap-1.5 sm:gap-2'
+          : 'max-w-7xl mx-auto pl-[calc(var(--selectra-safe-left)+0.5rem)] pr-[calc(var(--selectra-safe-right)+0.5rem)] sm:pl-[calc(var(--selectra-safe-left)+1.25rem)] sm:pr-[calc(var(--selectra-safe-right)+1.25rem)] pt-[calc(var(--selectra-safe-top)+0.5rem)] pb-[calc(var(--selectra-safe-bottom)+0.5rem)] gap-1.5 sm:gap-2'
       }`}
     >
       {/* Compact Modular Studio Top Bar (hidden in fullscreen mode) */}
@@ -9626,12 +9684,59 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
             accent: 'neutral' | 'amber' | 'rose' = 'neutral'
           ) => {
             const isEmpty = count === 0;
+            const requiresConfirm =
+              scope === 'selected' ||
+              scope === 'all-select' ||
+              scope === 'trashed' ||
+              scope === 'all-delete' ||
+              scope === 'manual-series';
+            const isArmed =
+              !isEmpty && requiresConfirm && armedResetScope === scope;
+            if (isArmed) {
+              return (
+                <div
+                  key={scope}
+                  className="w-full px-3 py-2.5 rounded-xl border border-rose-500/60 bg-rose-500/15 space-y-2"
+                >
+                  <p className="text-xs font-semibold text-rose-100">
+                    {t('Potvrdit reset?', 'Confirm reset?')}{' '}
+                    <span className="font-normal text-rose-200/90">
+                      ({title})
+                    </span>
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setArmedResetScope(null)}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 text-xs font-medium text-zinc-200 hover:text-white cursor-pointer"
+                    >
+                      {t('Zrušit', 'Cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePartialResetScope(scope)}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      {t('Resetovat', 'Reset')}
+                    </button>
+                  </div>
+                </div>
+              );
+            }
             return (
               <button
                 key={scope}
                 type="button"
                 disabled={isEmpty}
-                onClick={() => handlePartialResetScope(scope)}
+                onClick={() => {
+                  setConfirmResetAllArmed(false);
+                  if (requiresConfirm) {
+                    setArmedResetScope(scope);
+                    return;
+                  }
+                  setArmedResetScope(null);
+                  handlePartialResetScope(scope);
+                }}
                 className={`w-full px-3 py-2.5 rounded-xl border text-left transition-colors flex items-start justify-between gap-2.5 ${
                   isEmpty
                     ? 'border-zinc-800/60 bg-[#09090B]/40 text-zinc-500 opacity-50 cursor-not-allowed'
@@ -11007,9 +11112,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       )}
                       summary={
                         totalMarkedCount > 0
-                          ? t(
-                              `${formatNumber(totalMarkedCount)} značek`,
-                              `${formatNumber(totalMarkedCount)} marks`
+                          ? plural(
+                              totalMarkedCount,
+                              ['značka', 'značky', 'značek'],
+                              ['mark', 'marks']
                             )
                           : t('Čisté', 'Clean')
                       }
@@ -11024,7 +11130,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
                       <p className="text-[11px] text-zinc-400 leading-relaxed">
                         {t(
-                          'Resetuje pouze tvé značky v aplikaci — žádné fotky z lokálního úložiště ani Google Disku se nesmažou.',
+                          'Resetuje pouze vaše značky v aplikaci — žádné fotky z lokálního úložiště ani Google Disku se nesmažou.',
                           'Resets only your in-app marks — no photos are deleted from local storage or Google Drive.'
                         )}
                       </p>

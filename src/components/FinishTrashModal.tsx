@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Trash2,
   X,
@@ -92,8 +92,11 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
       !canPermanentDelete);
   const isAndroidSaf = sourceKind === 'android-saf';
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (isOpen) {
+    const openingNow = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (openingNow) {
       setSelectedIds(new Set(trashFiles.map((f) => f.id)));
       setFormatFilter('all');
       setDeleteMode(canTrashSubfolder ? 'trash' : 'permanent');
@@ -260,8 +263,9 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
                 'Chyba při odstraňování souborů ze zařízení.',
                 'Failed to delete files from device.'
               );
+        const processedSetSoFar = new Set(processedIds);
         for (const f of selectedFiles) {
-          if (!processedIds.includes(f.id)) {
+          if (!processedSetSoFar.has(f.id)) {
             failedItems.push({ file: f, error: msg });
           }
         }
@@ -277,6 +281,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
       const batchSize = 4;
       for (let i = 0; i < selectedFiles.length; i += batchSize) {
         const batch = selectedFiles.slice(i, i + batchSize);
+        let authExpiredHit = false;
         await Promise.all(
           batch.map(async (file) => {
             try {
@@ -288,7 +293,8 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
               processedIds.push(file.id);
             } catch (err: unknown) {
               if (err instanceof AuthExpiredError) {
-                throw err;
+                authExpiredHit = true;
+                return;
               }
               failedItems.push({
                 file,
@@ -304,11 +310,11 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
               setProgress((p) => ({ ...p, done: p.done + 1 }));
             }
           })
-        ).catch((err) => {
-          if (err instanceof AuthExpiredError) {
-            onAuthExpired();
-          }
-        });
+        );
+        if (authExpiredHit) {
+          onAuthExpired();
+          break;
+        }
       }
     }
 
@@ -318,8 +324,9 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
       failed: failedItems,
     });
 
+    const processedIdSet = new Set(processedIds);
     const freedBytes = selectedFiles
-      .filter((f) => processedIds.includes(f.id))
+      .filter((f) => processedIdSet.has(f.id))
       .reduce((acc, f) => acc + (f.sizeBytes || 0), 0);
 
     const processedFilesLabel = `${formatNumber(processedIds.length)} ${plural(

@@ -131,6 +131,7 @@ interface FolderBrowserProps {
   isLoadingPhotos: boolean;
   loadingFolderId: string | null;
   folderSummaries?: Record<string, PersistedFolderSummary>;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 export const FolderBrowser: React.FC<FolderBrowserProps> = ({
@@ -149,6 +150,7 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   isLoadingPhotos,
   loadingFolderId,
   folderSummaries = {},
+  onRegisterBackHandler,
 }) => {
   const { t, locale, formatNumber, plural } = useI18n();
   const [tab, setTab] = useState<'my-drive' | 'shared'>('my-drive');
@@ -430,6 +432,23 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     setSearchInput('');
     setBreadcrumbs((prev) => prev.slice(0, index + 1));
   };
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    const handler = (): boolean => {
+      if (breadcrumbs.length > 1) {
+        setActiveSearch('');
+        setSearchInput('');
+        setBreadcrumbs((prev) => prev.slice(0, Math.max(1, prev.length - 1)));
+        return true;
+      }
+      return false;
+    };
+    onRegisterBackHandler(handler);
+    return () => {
+      onRegisterBackHandler(null);
+    };
+  }, [onRegisterBackHandler, breadcrumbs.length]);
 
   const handleSwitchTab = (nextTab: 'my-drive' | 'shared') => {
     setTab(nextTab);

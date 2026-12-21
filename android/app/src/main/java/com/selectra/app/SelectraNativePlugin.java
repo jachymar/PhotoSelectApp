@@ -35,6 +35,7 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
+import android.util.Log;
 import android.webkit.MimeTypeMap;
 
 import androidx.activity.result.ActivityResult;
@@ -76,7 +77,6 @@ import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
-import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -163,14 +163,91 @@ public class SelectraNativePlugin extends Plugin {
         DocumentsContract.Document.COLUMN_LAST_MODIFIED
     };
 
+    private static final String TAG = "SelectraNative";
+    private static final AtomicLong TEMP_FILE_SEQ = new AtomicLong(0L);
+    private static final AtomicLong RAW_CACHE_WRITE_COUNT = new AtomicLong(0L);
+    private static final Object SHARE_CACHE_LOCK = new Object();
+    private static final int MAX_SHARED_URIS = 500;
+    private static final long MAX_SHARED_STAGE_BYTES = 512L * 1024L * 1024L;
+    private static final long STALE_TMP_AGE_MS = 6L * 60L * 60L * 1000L;
+    private static final int RAW_THUMB_MAX_FILES = 800;
+    private static final long RAW_THUMB_MAX_BYTES = 40L * 1024L * 1024L;
+    private static final int RAW_PREVIEW_MAX_FILES = 200;
+    private static final long RAW_PREVIEW_MAX_BYTES = 150L * 1024L * 1024L;
+
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(4);
+    private final ExecutorService networkExecutor = Executors.newFixedThreadPool(3);
     private final ExecutorService thumbExecutor = Executors.newFixedThreadPool(3);
     private final ExecutorService bgControlExecutor = Executors.newSingleThreadExecutor();
-    private GoogleSignInAccount pendingConsentAccount = null;
-    private GoogleSignInAccount pendingPhotosConsentAccount = null;
-    private String pendingSignInLoginHint = null;
-    private boolean pendingSignInUsedWebClient = false;
+    private volatile GoogleSignInAccount pendingConsentAccount = null;
+    private volatile GoogleSignInAccount pendingPhotosConsentAccount = null;
     private volatile File pendingUpdateApkFile = null;
+
+    private boolean runOnUiThreadSafe(PluginCall call, Runnable action) {
+        Activity act = getActivity();
+        if (act == null || act.isFinishing() || act.isDestroyed()) {
+            if (call != null) {
+                call.reject("Aplikace není v popředí.");
+            }
+            return false;
+        }
+        act.runOnUiThread(action);
+        return true;
+    }
+
+    private static void pruneCacheDir(File dir, int maxFiles, long maxTotalBytes, long maxTmpAgeMs) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        try {
+            File[] files = dir.listFiles();
+            if (files == null || files.length == 0) return;
+            long now = System.currentTimeMillis();
+            List<File> kept = new ArrayList<>(files.length);
+            long totalBytes = 0L;
+            for (File f : files) {
+                if (f == null || !f.isFile()) continue;
+                String name = f.getName();
+                if (name != null && (name.endsWith(".tmp") || name.endsWith(".part"))) {
+                    if (maxTmpAgeMs >= 0L && now - f.lastModified() > maxTmpAgeMs) {
+                        f.delete();
+                    }
+                    continue;
+                }
+                kept.add(f);
+                totalBytes += Math.max(0L, f.length());
+            }
+            if (kept.size() <= maxFiles && totalBytes <= maxTotalBytes) {
+                return;
+            }
+            Collections.sort(kept, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            int count = kept.size();
+            for (File f : kept) {
+                if (count <= maxFiles && totalBytes <= maxTotalBytes) break;
+                long len = Math.max(0L, f.length());
+                if (f.delete()) {
+                    count--;
+                    totalBytes = Math.max(0L, totalBytes - len);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cache prune failed for " + dir.getName() + ": " + e.getMessage());
+        }
+    }
+
+    private static void deleteOlderFiles(File dir, long maxAgeMs) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        try {
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            long cutoff = System.currentTimeMillis() - maxAgeMs;
+            for (File f : files) {
+                if (f != null && f.isFile() && f.lastModified() < cutoff) {
+                    f.delete();
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Temp cleanup failed for " + dir.getName() + ": " + e.getMessage());
+        }
+    }
 
     private static JSArray toJsArray(JSONArray src) {
         JSArray out = new JSArray();
@@ -206,11 +283,25 @@ public class SelectraNativePlugin extends Plugin {
             }
         });
         SelectraBackgroundService.resumePendingJobsIfAny(getContext());
+        final Context appCtx = getContext() != null ? getContext().getApplicationContext() : null;
+        if (appCtx != null) {
+            bgControlExecutor.execute(() -> {
+                File cacheDir = appCtx.getCacheDir();
+                deleteOlderFiles(new File(cacheDir, "bg_raw_jpg_tmp"), STALE_TMP_AGE_MS);
+                deleteOlderFiles(new File(cacheDir, "bg_upload_tmp"), STALE_TMP_AGE_MS);
+                pruneCacheDir(new File(cacheDir, "raw_thumbs_v2"), RAW_THUMB_MAX_FILES, RAW_THUMB_MAX_BYTES, STALE_TMP_AGE_MS);
+                pruneCacheDir(new File(cacheDir, "raw_previews_v2"), RAW_PREVIEW_MAX_FILES, RAW_PREVIEW_MAX_BYTES, STALE_TMP_AGE_MS);
+            });
+        }
     }
 
     @Override
     protected void handleOnDestroy() {
         SelectraBackgroundService.setStateListener(null);
+        ioExecutor.shutdownNow();
+        networkExecutor.shutdownNow();
+        thumbExecutor.shutdownNow();
+        bgControlExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 
@@ -978,14 +1069,14 @@ public class SelectraNativePlugin extends Plugin {
                     Collections.sort(subList, (a, b) ->
                         a.optString("name", "").compareToIgnoreCase(b.optString("name", ""))
                     );
-                    Collections.sort(photoList, (a, b) -> {
-                        long ta = a.optLong("lastModifiedMs", 0L);
-                        long tb = b.optLong("lastModifiedMs", 0L);
-                        if (ta > 0 && tb > 0 && Math.abs(ta - tb) > 4000L) {
-                            return Long.compare(tb, ta);
-                        }
-                        return a.optString("name", "").compareToIgnoreCase(b.optString("name", ""));
-                    });
+                    Collections.sort(photoList, (a, b) ->
+                        SelectraHelpers.comparePhotoEntries(
+                            a.optLong("lastModifiedMs", 0L),
+                            a.optString("name", ""),
+                            b.optLong("lastModifiedMs", 0L),
+                            b.optString("name", "")
+                        )
+                    );
 
                     JSArray subfoldersArr = new JSArray();
                     for (JSObject s : subList) subfoldersArr.put(s);
@@ -1097,14 +1188,14 @@ public class SelectraNativePlugin extends Plugin {
                 Collections.sort(subList, (a, b) ->
                     a.optString("name", "").compareToIgnoreCase(b.optString("name", ""))
                 );
-                Collections.sort(photoList, (a, b) -> {
-                    long ta = a.optLong("lastModifiedMs", 0L);
-                    long tb = b.optLong("lastModifiedMs", 0L);
-                    if (ta > 0 && tb > 0 && Math.abs(ta - tb) > 4000L) {
-                        return Long.compare(tb, ta);
-                    }
-                    return a.optString("name", "").compareToIgnoreCase(b.optString("name", ""));
-                });
+                Collections.sort(photoList, (a, b) ->
+                    SelectraHelpers.comparePhotoEntries(
+                        a.optLong("lastModifiedMs", 0L),
+                        a.optString("name", ""),
+                        b.optLong("lastModifiedMs", 0L),
+                        b.optString("name", "")
+                    )
+                );
 
                 JSArray subfoldersArr = new JSArray();
                 for (JSObject s : subList) subfoldersArr.put(s);
@@ -1607,8 +1698,8 @@ public class SelectraNativePlugin extends Plugin {
             try {
                 String fsPath = getPersistedFsPath(folderId);
                 if (fsPath != null) {
-                    File subDir = new File(fsPath, subfolderName);
-                    if (subDir.exists() && subDir.isDirectory()) {
+                    File subDir = SelectraHelpers.resolveSafeChild(new File(fsPath), subfolderName);
+                    if (subDir != null && subDir.exists() && subDir.isDirectory()) {
                         File[] children = subDir.listFiles();
                         if (children != null) {
                             for (File f : children) {
@@ -1687,7 +1778,7 @@ public class SelectraNativePlugin extends Plugin {
 
         ioExecutor.execute(() -> {
             try {
-                int maxLen = (int) Math.min(24L * 1024L * 1024L, (end - start) + 1L);
+                int maxLen = SelectraHelpers.computeSafeSliceLength(start, end, 24L * 1024L * 1024L);
                 byte[] outBytes;
 
                 if (isFileSchemeUri(uriStr)) {
@@ -1840,8 +1931,11 @@ public class SelectraNativePlugin extends Plugin {
                     }
                     if (bmp != null) {
                         ByteArrayOutputStream bos = new ByteArrayOutputStream(12288);
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 76, bos);
-                        bmp.recycle();
+                        try {
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 76, bos);
+                        } finally {
+                            bmp.recycle();
+                        }
                         dataUrl = "data:image/jpeg;base64," +
                             Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
                     }
@@ -1922,8 +2016,11 @@ public class SelectraNativePlugin extends Plugin {
 
                 if (bmp != null) {
                     ByteArrayOutputStream bos = new ByteArrayOutputStream(12288);
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 76, bos);
-                    bmp.recycle();
+                    try {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 76, bos);
+                    } finally {
+                        bmp.recycle();
+                    }
                     dataUrl = "data:image/jpeg;base64," +
                         Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
                 }
@@ -2412,19 +2509,28 @@ public class SelectraNativePlugin extends Plugin {
                     bmp = applyExifOrientationTransform(bmp, rawOrientation);
                 }
 
-                File tempOut = new File(thumbDir, cacheName + ".tmp");
-                try (FileOutputStream fos = new FileOutputStream(tempOut)) {
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos);
-                    fos.flush();
+                File tempOut = new File(thumbDir, cacheName + "." + TEMP_FILE_SEQ.incrementAndGet() + ".tmp");
+                boolean renamed = false;
+                try {
+                    try (FileOutputStream fos = new FileOutputStream(tempOut)) {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos);
+                        fos.flush();
+                    } finally {
+                        bmp.recycle();
+                    }
+                    if (tempOut.renameTo(outFile)) {
+                        renamed = true;
+                    } else {
+                        outFile = tempOut;
+                    }
                 } finally {
-                    bmp.recycle();
+                    if (!renamed && tempOut.exists() && !tempOut.equals(outFile)) {
+                        tempOut.delete();
+                    }
                 }
 
-                if (outFile.exists()) {
-                    outFile.delete();
-                }
-                if (!tempOut.renameTo(outFile)) {
-                    outFile = tempOut;
+                if (RAW_CACHE_WRITE_COUNT.incrementAndGet() % 25L == 0L) {
+                    pruneCacheDir(thumbDir, RAW_THUMB_MAX_FILES, RAW_THUMB_MAX_BYTES, STALE_TMP_AGE_MS);
                 }
 
                 JSObject ret = new JSObject();
@@ -2592,61 +2698,75 @@ public class SelectraNativePlugin extends Plugin {
                     return;
                 }
 
-                File tempOut = new File(previewDir, cacheName + ".tmp");
-                try (FileOutputStream fos = new FileOutputStream(tempOut)) {
-                    fos.write(sourceBuf, range[0], range[1]);
-                    fos.flush();
-                }
-
-                if (rawOrientation > 1 && rawOrientation <= 8) {
-                    boolean stamped = false;
-                    try {
-                        ExifInterface outExif = new ExifInterface(tempOut.getAbsolutePath());
-                        int existingOri = outExif.getAttributeInt(
-                            ExifInterface.TAG_ORIENTATION,
-                            ExifInterface.ORIENTATION_UNDEFINED
-                        );
-                        if (existingOri <= 1) {
-                            outExif.setAttribute(
-                                ExifInterface.TAG_ORIENTATION,
-                                String.valueOf(rawOrientation)
-                            );
-                            outExif.saveAttributes();
-                        }
-                        stamped = true;
-                    } catch (Exception ignored) {
+                File tempOut = new File(previewDir, cacheName + "." + TEMP_FILE_SEQ.incrementAndGet() + ".tmp");
+                boolean renamed = false;
+                try {
+                    try (FileOutputStream fos = new FileOutputStream(tempOut)) {
+                        fos.write(sourceBuf, range[0], range[1]);
+                        fos.flush();
                     }
 
-                    if (!stamped) {
-                        int deg = 0;
-                        if (rawOrientation == ExifInterface.ORIENTATION_ROTATE_90) deg = 90;
-                        else if (rawOrientation == ExifInterface.ORIENTATION_ROTATE_180) deg = 180;
-                        else if (rawOrientation == ExifInterface.ORIENTATION_ROTATE_270) deg = 270;
-                        if (deg != 0) {
-                            Bitmap decoded = BitmapFactory.decodeFile(tempOut.getAbsolutePath());
-                            if (decoded != null) {
-                                Matrix m = new Matrix();
-                                m.postRotate(deg);
-                                Bitmap rotated = Bitmap.createBitmap(
-                                    decoded, 0, 0, decoded.getWidth(), decoded.getHeight(), m, true
+                    if (rawOrientation > 1 && rawOrientation <= 8) {
+                        boolean stamped = false;
+                        try {
+                            ExifInterface outExif = new ExifInterface(tempOut.getAbsolutePath());
+                            int existingOri = outExif.getAttributeInt(
+                                ExifInterface.TAG_ORIENTATION,
+                                ExifInterface.ORIENTATION_UNDEFINED
+                            );
+                            if (existingOri <= 1) {
+                                outExif.setAttribute(
+                                    ExifInterface.TAG_ORIENTATION,
+                                    String.valueOf(rawOrientation)
                                 );
-                                if (rotated != decoded) {
-                                    decoded.recycle();
+                                outExif.saveAttributes();
+                            }
+                            stamped = true;
+                        } catch (Exception ignored) {
+                        }
+
+                        if (!stamped) {
+                            int deg = 0;
+                            if (rawOrientation == ExifInterface.ORIENTATION_ROTATE_90) deg = 90;
+                            else if (rawOrientation == ExifInterface.ORIENTATION_ROTATE_180) deg = 180;
+                            else if (rawOrientation == ExifInterface.ORIENTATION_ROTATE_270) deg = 270;
+                            if (deg != 0) {
+                                Bitmap decoded = BitmapFactory.decodeFile(tempOut.getAbsolutePath());
+                                if (decoded != null) {
+                                    Bitmap rotated = null;
+                                    try {
+                                        Matrix m = new Matrix();
+                                        m.postRotate(deg);
+                                        rotated = Bitmap.createBitmap(
+                                            decoded, 0, 0, decoded.getWidth(), decoded.getHeight(), m, true
+                                        );
+                                        try (FileOutputStream rotOut = new FileOutputStream(tempOut)) {
+                                            rotated.compress(Bitmap.CompressFormat.JPEG, 92, rotOut);
+                                        }
+                                    } finally {
+                                        if (rotated != null && rotated != decoded) {
+                                            rotated.recycle();
+                                        }
+                                        decoded.recycle();
+                                    }
                                 }
-                                try (FileOutputStream rotOut = new FileOutputStream(tempOut)) {
-                                    rotated.compress(Bitmap.CompressFormat.JPEG, 92, rotOut);
-                                }
-                                rotated.recycle();
                             }
                         }
                     }
+
+                    if (tempOut.renameTo(outFile)) {
+                        renamed = true;
+                    } else {
+                        outFile = tempOut;
+                    }
+                } finally {
+                    if (!renamed && tempOut.exists() && !tempOut.equals(outFile)) {
+                        tempOut.delete();
+                    }
                 }
 
-                if (outFile.exists()) {
-                    outFile.delete();
-                }
-                if (!tempOut.renameTo(outFile)) {
-                    outFile = tempOut;
+                if (RAW_CACHE_WRITE_COUNT.incrementAndGet() % 25L == 0L) {
+                    pruneCacheDir(previewDir, RAW_PREVIEW_MAX_FILES, RAW_PREVIEW_MAX_BYTES, STALE_TMP_AGE_MS);
                 }
 
                 JSObject ret = new JSObject();
@@ -2705,7 +2825,11 @@ public class SelectraNativePlugin extends Plugin {
         JSArray failed = new JSArray();
         List<String> changedPaths = new ArrayList<>();
 
-        File targetSubDir = new File(baseDir, subfolderName);
+        File targetSubDir = SelectraHelpers.resolveSafeChild(baseDir, subfolderName);
+        if (targetSubDir == null) {
+            call.reject("Neplatný název podsložky.");
+            return;
+        }
         if (!targetSubDir.exists() && !targetSubDir.mkdirs()) {
             call.reject("Nelze vytvořit podsložku " + subfolderName);
             return;
@@ -2831,7 +2955,7 @@ public class SelectraNativePlugin extends Plugin {
             return;
         }
 
-        ioExecutor.execute(() -> {
+        networkExecutor.execute(() -> {
             // Check if this is a direct filesystem folder or file:// URIs (unless target folderId is explicitly a SAF tree)
             String fsPath = getPersistedFsPath(folderId);
             Uri explicitTargetSafTree = getPersistedTreeUri(folderId);
@@ -3027,7 +3151,7 @@ public class SelectraNativePlugin extends Plugin {
             return;
         }
 
-        ioExecutor.execute(() -> {
+        networkExecutor.execute(() -> {
             JSArray succeeded = new JSArray();
             JSArray failed = new JSArray();
             List<String> deletedPaths = new ArrayList<>();
@@ -3169,6 +3293,40 @@ public class SelectraNativePlugin extends Plugin {
         return pi.signatures;
     }
 
+    @SuppressWarnings("deprecation")
+    private static Signature[] getArchiveSignaturesCompat(PackageManager pm, String apkPath) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageInfo pi = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES);
+            if (pi != null && pi.signingInfo != null) {
+                return pi.signingInfo.hasMultipleSigners()
+                    ? pi.signingInfo.getApkContentsSigners()
+                    : pi.signingInfo.getSigningCertificateHistory();
+            }
+            return null;
+        }
+        PackageInfo pi = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES);
+        return pi != null ? pi.signatures : null;
+    }
+
+    private static Set<String> computeSigningSha256Set(Signature[] sigs) {
+        Set<String> out = new HashSet<>();
+        if (sigs == null) return out;
+        for (Signature sig : sigs) {
+            if (sig == null) continue;
+            try {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] digest = md.digest(sig.toByteArray());
+                StringBuilder sb = new StringBuilder(digest.length * 2);
+                for (byte b : digest) {
+                    sb.append(String.format(Locale.US, "%02X", b & 0xFF));
+                }
+                out.add(sb.toString());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
     private String getApkSigningSha1() {
         try {
             Context ctx = getContext();
@@ -3207,9 +3365,6 @@ public class SelectraNativePlugin extends Plugin {
         final String webClientId = call.getString("webClientId", "");
         final boolean forceAccountSelect = Boolean.TRUE.equals(call.getBoolean("forceAccountSelect", false));
         final String loginHint = forceAccountSelect ? null : call.getString("loginHint", null);
-
-        pendingSignInLoginHint = loginHint;
-        pendingSignInUsedWebClient = false;
 
         final GoogleSignInClient client = buildGoogleClient(webClientId, loginHint);
         if (forceAccountSelect) {
@@ -3290,7 +3445,7 @@ public class SelectraNativePlugin extends Plugin {
                 Intent consentIntent = recoverable.getIntent();
                 if (allowInteractiveConsent && consentIntent != null) {
                     pendingConsentAccount = account;
-                    getActivity().runOnUiThread(() -> {
+                    runOnUiThreadSafe(call, () -> {
                         startActivityForResult(call, consentIntent, "handleDriveConsentResult");
                     });
                 } else {
@@ -3368,6 +3523,7 @@ public class SelectraNativePlugin extends Plugin {
 
     @PluginMethod
     public void googleSignOut(PluginCall call) {
+        SelectraBackgroundService.clearRuntimeTokens();
         GoogleSignInClient client = buildGoogleClient("", null);
         client.signOut().addOnCompleteListener(task -> call.resolve());
     }
@@ -3431,7 +3587,7 @@ public class SelectraNativePlugin extends Plugin {
             return;
         }
 
-        ioExecutor.execute(() -> {
+        networkExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
                 File updatesDir = new File(getContext().getCacheDir(), "updates");
@@ -3451,6 +3607,9 @@ public class SelectraNativePlugin extends Plugin {
                 String currentUrlStr = apkUrl.trim();
                 int redirects = 0;
                 while (true) {
+                    if (!SelectraHelpers.isAllowedApkUpdateUrl(currentUrlStr)) {
+                        throw new Exception("Odkaz na aktualizaci nepochází z důvěryhodného HTTPS zdroje GitHub.");
+                    }
                     URL urlObj = URI.create(currentUrlStr).toURL();
                     conn = (HttpURLConnection) urlObj.openConnection();
                     conn.setInstanceFollowRedirects(false);
@@ -3459,7 +3618,10 @@ public class SelectraNativePlugin extends Plugin {
                     conn.setRequestProperty("User-Agent", "Selectra-Android-Updater");
 
                     String host = urlObj.getHost() != null ? urlObj.getHost().toLowerCase(Locale.ROOT) : "";
-                    if (githubToken != null && !githubToken.trim().isEmpty() && host.endsWith("github.com")) {
+                    if (githubToken != null
+                        && !githubToken.trim().isEmpty()
+                        && "https".equalsIgnoreCase(urlObj.getProtocol())
+                        && SelectraHelpers.isGitHubTokenHost(host)) {
                         conn.setRequestProperty("Authorization", "Bearer " + githubToken.trim());
                         if (host.equals("api.github.com")) {
                             conn.setRequestProperty("Accept", "application/octet-stream");
@@ -3533,9 +3695,32 @@ public class SelectraNativePlugin extends Plugin {
                     }
                 }
 
-                if (finalApkFile.exists()) {
-                    finalApkFile.delete();
+                // Verify APK package identity and signing certificate match before offering installation
+                PackageManager pm = getContext().getPackageManager();
+                String expectedPkg = getContext().getPackageName();
+                PackageInfo archiveInfo = pm.getPackageArchiveInfo(tempFile.getAbsolutePath(), 0);
+                if (archiveInfo == null || !expectedPkg.equals(archiveInfo.packageName)) {
+                    tempFile.delete();
+                    call.reject("Stažený balíček APK neodpovídá aplikaci Selectra.");
+                    return;
                 }
+                Set<String> installedCerts = computeSigningSha256Set(getApkSignaturesCompat(pm, expectedPkg));
+                Set<String> archiveCerts = computeSigningSha256Set(getArchiveSignaturesCompat(pm, tempFile.getAbsolutePath()));
+                if (!installedCerts.isEmpty()) {
+                    boolean matches = false;
+                    for (String cert : archiveCerts) {
+                        if (installedCerts.contains(cert)) {
+                            matches = true;
+                            break;
+                        }
+                    }
+                    if (!matches) {
+                        tempFile.delete();
+                        call.reject("Podpis staženého APK balíčku neodpovídá nainstalované aplikaci.");
+                        return;
+                    }
+                }
+
                 if (!tempFile.renameTo(finalApkFile)) {
                     finalApkFile = tempFile;
                 }
@@ -3548,7 +3733,7 @@ public class SelectraNativePlugin extends Plugin {
                 notifyListeners("apkDownloadProgress", doneProg);
 
                 final File readyApk = finalApkFile;
-                getActivity().runOnUiThread(() -> {
+                runOnUiThreadSafe(call, () -> {
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                             && !getContext().getPackageManager().canRequestPackageInstalls()) {
@@ -3579,7 +3764,7 @@ public class SelectraNativePlugin extends Plugin {
             call.reject("Žádný stažený balíček aktualizace není připraven v mezipaměti.");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        runOnUiThreadSafe(call, () -> {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && !getContext().getPackageManager().canRequestPackageInstalls()) {
@@ -3606,8 +3791,13 @@ public class SelectraNativePlugin extends Plugin {
             call.reject("Chybí URL adresa.");
             return;
         }
+        String trimmed = url.trim();
+        if (!SelectraHelpers.isAllowedExternalHttpUrl(trimmed)) {
+            call.reject("Nepodporovaný typ odkazu (povoleno pouze http/https).");
+            return;
+        }
         try {
-            Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
             viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(viewIntent);
             call.resolve();
@@ -3727,19 +3917,36 @@ public class SelectraNativePlugin extends Plugin {
     }
 
     private File getSharedPhotosCacheDir() {
-        File dir = new File(getContext().getCacheDir(), "shared_photos");
-        if (!dir.exists()) {
-            dir.mkdirs();
-        }
-        // Prune older temp files so cache never grows unbounded
-        File[] files = dir.listFiles();
-        if (files != null && files.length > 14) {
-            Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-            for (int i = 10; i < files.length; i++) {
-                files[i].delete();
+        synchronized (SHARE_CACHE_LOCK) {
+            File dir = new File(getContext().getCacheDir(), "shared_photos");
+            if (!dir.exists()) {
+                dir.mkdirs();
             }
+            // Prune older completed temp files so cache never grows unbounded (never delete active .part files)
+            File[] files = dir.listFiles();
+            if (files != null && files.length > 14) {
+                List<File> completed = new ArrayList<>(files.length);
+                long now = System.currentTimeMillis();
+                for (File f : files) {
+                    if (f == null || !f.isFile()) continue;
+                    String name = f.getName();
+                    if (name != null && name.endsWith(".part")) {
+                        if (now - f.lastModified() > STALE_TMP_AGE_MS) {
+                            f.delete();
+                        }
+                        continue;
+                    }
+                    completed.add(f);
+                }
+                if (completed.size() > 14) {
+                    Collections.sort(completed, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                    for (int i = 10; i < completed.size(); i++) {
+                        completed.get(i).delete();
+                    }
+                }
+            }
+            return dir;
         }
-        return dir;
     }
 
     private interface ShareProgressCallback {
@@ -3771,8 +3978,12 @@ public class SelectraNativePlugin extends Plugin {
     ) throws Exception {
         File cacheDir = getSharedPhotosCacheDir();
         String safeName = sanitizeSharedFileName(desiredFileName, "jpg");
-        File outFile = new File(cacheDir, safeName);
-        File tmpFile = new File(cacheDir, safeName + "." + System.currentTimeMillis() + ".part");
+        String sourceKey = (driveFileId != null && !driveFileId.trim().isEmpty())
+            ? driveFileId.trim()
+            : (uriStr != null ? uriStr.trim() : desiredFileName);
+        String keyHash = Integer.toUnsignedString((sourceKey != null ? sourceKey : safeName).hashCode(), 36);
+        File outFile = new File(cacheDir, keyHash + "_" + safeName);
+        File tmpFile = new File(cacheDir, keyHash + "_" + safeName + "." + TEMP_FILE_SEQ.incrementAndGet() + ".part");
 
         try {
             if (uriStr != null && !uriStr.trim().isEmpty()) {
@@ -3848,38 +4059,40 @@ public class SelectraNativePlugin extends Plugin {
                     + URLEncoder.encode(driveFileId.trim(), "UTF-8")
                     + "?alt=media&supportsAllDrives=true";
                 HttpURLConnection conn = (HttpURLConnection) URI.create(urlStr).toURL().openConnection();
-                conn.setConnectTimeout(20000);
-                conn.setReadTimeout(90000);
-                conn.setRequestProperty("Authorization", "Bearer " + accessToken.trim());
-                int status = conn.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    conn.disconnect();
-                    throw new Exception("Chyba stahování z Google Disku (HTTP " + status + ").");
-                }
-                long totalBytes = conn.getContentLengthLong();
-                long downloaded = 0L;
-                long lastEmitMs = 0L;
-                try (InputStream in = conn.getInputStream();
-                     FileOutputStream out = new FileOutputStream(tmpFile)) {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                        downloaded += n;
-                        if (progressCallback != null) {
-                            long now = System.currentTimeMillis();
-                            if (now - lastEmitMs >= 50L || (totalBytes > 0L && downloaded >= totalBytes)) {
-                                lastEmitMs = now;
-                                if (totalBytes > 0L) {
-                                    progressCallback.onProgress(Math.min(1.0, (double) downloaded / (double) totalBytes));
-                                } else {
-                                    double approx = 1.0 - Math.exp(-(double) downloaded / (18.0 * 1024.0 * 1024.0));
-                                    progressCallback.onProgress(Math.min(0.95, approx));
+                try {
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(90000);
+                    conn.setRequestProperty("Authorization", "Bearer " + accessToken.trim());
+                    int status = conn.getResponseCode();
+                    if (status < 200 || status >= 300) {
+                        throw new Exception("Chyba stahování z Google Disku (HTTP " + status + ").");
+                    }
+                    long totalBytes = conn.getContentLengthLong();
+                    long downloaded = 0L;
+                    long lastEmitMs = 0L;
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream out = new FileOutputStream(tmpFile)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                            downloaded += n;
+                            if (progressCallback != null) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastEmitMs >= 50L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                    lastEmitMs = now;
+                                    if (totalBytes > 0L) {
+                                        progressCallback.onProgress(Math.min(1.0, (double) downloaded / (double) totalBytes));
+                                    } else {
+                                        double approx = 1.0 - Math.exp(-(double) downloaded / (18.0 * 1024.0 * 1024.0));
+                                        progressCallback.onProgress(Math.min(0.95, approx));
+                                    }
                                 }
                             }
                         }
+                        out.flush();
                     }
-                    out.flush();
                 } finally {
                     conn.disconnect();
                 }
@@ -4094,11 +4307,12 @@ public class SelectraNativePlugin extends Plugin {
 
     private String drawableToPngDataUrl(Drawable drawable) {
         if (drawable == null) return null;
+        Bitmap orig = null;
+        Bitmap bmp = null;
         try {
             int size = 64;
-            Bitmap bmp;
             if (drawable instanceof BitmapDrawable && ((BitmapDrawable) drawable).getBitmap() != null) {
-                Bitmap orig = ((BitmapDrawable) drawable).getBitmap();
+                orig = ((BitmapDrawable) drawable).getBitmap();
                 bmp = Bitmap.createScaledBitmap(orig, size, size, true);
             } else {
                 bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
@@ -4112,6 +4326,10 @@ public class SelectraNativePlugin extends Plugin {
             return "data:image/png;base64," + b64;
         } catch (Throwable ignored) {
             return null;
+        } finally {
+            if (bmp != null && bmp != orig && !bmp.isRecycled()) {
+                bmp.recycle();
+            }
         }
     }
 
@@ -4126,7 +4344,7 @@ public class SelectraNativePlugin extends Plugin {
         final JSObject exifHints = call.getObject("exifHints", null);
         final String chooserTitle = call.getString("chooserTitle", "Sdílet fotografii");
 
-        ioExecutor.execute(() -> {
+        networkExecutor.execute(() -> {
             File rawTempFile = null;
             try {
                 emitSharePhotoProgress(0.06);
@@ -4162,7 +4380,7 @@ public class SelectraNativePlugin extends Plugin {
                 final String readyName = finalName;
                 final String readyMime = finalMime;
 
-                getActivity().runOnUiThread(() -> {
+                runOnUiThreadSafe(call, () -> {
                     try {
                         Context ctx = getContext();
                         Uri contentUri = FileProvider.getUriForFile(
@@ -4327,7 +4545,7 @@ public class SelectraNativePlugin extends Plugin {
         }
         final String targetPkg = packageName.trim();
 
-        ioExecutor.execute(() -> {
+        networkExecutor.execute(() -> {
             try {
                 Context ctx = getContext();
                 PackageManager pm = ctx.getPackageManager();
@@ -4350,17 +4568,12 @@ public class SelectraNativePlugin extends Plugin {
                 final boolean isRaw = isRawFileName(readyFile.getName());
                 final String exactMime = guessShareMimeType(readyFile.getName(), explicitMime);
 
-                getActivity().runOnUiThread(() -> {
+                runOnUiThreadSafe(call, () -> {
                     try {
                         Uri contentUri = FileProvider.getUriForFile(
                             ctx,
                             ctx.getPackageName() + ".fileprovider",
                             readyFile
-                        );
-                        ctx.grantUriPermission(
-                            targetPkg,
-                            contentUri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                         );
 
                         Intent chosenIntent = null;
@@ -4519,7 +4732,7 @@ public class SelectraNativePlugin extends Plugin {
                 }
 
                 final GoogleSignInClient client = buildGooglePhotosClient(loginHint);
-                getActivity().runOnUiThread(() -> {
+                runOnUiThreadSafe(call, () -> {
                     if (forceAccountSelect) {
                         client.signOut().addOnCompleteListener(task ->
                             startActivityForResult(call, client.getSignInIntent(), "handlePhotosSignInResult")
@@ -4596,7 +4809,7 @@ public class SelectraNativePlugin extends Plugin {
                 Intent consentIntent = recoverable.getIntent();
                 if (allowInteractiveConsent && consentIntent != null) {
                     pendingPhotosConsentAccount = account;
-                    getActivity().runOnUiThread(() ->
+                    runOnUiThreadSafe(call, () ->
                         startActivityForResult(call, consentIntent, "handlePhotosConsentResult")
                     );
                 } else {
@@ -4641,11 +4854,12 @@ public class SelectraNativePlugin extends Plugin {
             return;
         }
 
-        ioExecutor.execute(() -> {
+        networkExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
                 URL url = URI.create("https://photoslibrary.googleapis.com" + path).toURL();
                 conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 String cleanMethod = "POST".equalsIgnoreCase(method) ? "POST" : "GET";
                 conn.setRequestMethod(cleanMethod);
                 conn.setConnectTimeout(20000);
@@ -4701,7 +4915,7 @@ public class SelectraNativePlugin extends Plugin {
             return;
         }
 
-        ioExecutor.execute(() -> {
+        networkExecutor.execute(() -> {
             File tempPreparedFile = null;
             File tempConvertedFile = null;
             HttpURLConnection conn = null;
@@ -4745,6 +4959,7 @@ public class SelectraNativePlugin extends Plugin {
 
                 URL uploadUrl = URI.create("https://photoslibrary.googleapis.com/v1/uploads").toURL();
                 conn = (HttpURLConnection) uploadUrl.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
                 conn.setConnectTimeout(25000);
@@ -5532,7 +5747,8 @@ public class SelectraNativePlugin extends Plugin {
 
         // 5. Embedded content://media/... URI inside Google Photos or Gallery provider URIs
         try {
-            String decoded = URLDecoder.decode(uriStr, StandardCharsets.UTF_8.name());
+            String decoded = Uri.decode(uriStr);
+            if (decoded == null) decoded = uriStr;
             int mediaIdx = decoded.indexOf("content://media/");
             if (mediaIdx > 0) {
                 int endIdx = decoded.indexOf("/ORIGINAL", mediaIdx);
@@ -5711,8 +5927,13 @@ public class SelectraNativePlugin extends Plugin {
         } catch (Exception ignored) {
         }
         try {
-            File stageDir = new File(new File(context.getCacheDir(), SHARED_CACHE_ROOT_DIR), folderId);
-            deleteRecursiveQuietly(stageDir);
+            File stageDir = SelectraHelpers.resolveSafeChild(
+                new File(context.getCacheDir(), SHARED_CACHE_ROOT_DIR),
+                folderId
+            );
+            if (stageDir != null) {
+                deleteRecursiveQuietly(stageDir);
+            }
         } catch (Exception ignored) {
         }
     }
@@ -5783,8 +6004,10 @@ public class SelectraNativePlugin extends Plugin {
                 boolean hasSingleCommonParent = true;
                 Set<String> usedStageNamesLower = new HashSet<>();
                 byte[] copyBuf = new byte[65536];
+                long totalStagedBytes = 0L;
+                int maxCount = Math.min(sharedUris.size(), MAX_SHARED_URIS);
 
-                for (int i = 0; i < sharedUris.size(); i++) {
+                for (int i = 0; i < maxCount; i++) {
                     Uri uri = sharedUris.get(i);
                     if (uri == null) continue;
                     try {
@@ -5838,6 +6061,10 @@ public class SelectraNativePlugin extends Plugin {
                         }
 
                         // Fallback: stage content:// stream into dedicated app cache session directory
+                        if (totalStagedBytes >= MAX_SHARED_STAGE_BYTES) {
+                            Log.w(TAG, "Incoming share staging byte limit reached, skipping remaining copies.");
+                            continue;
+                        }
                         String mime = meta.mimeType;
                         if (mime.toLowerCase(Locale.ROOT).startsWith("video/")) {
                             continue;
@@ -5868,15 +6095,24 @@ public class SelectraNativePlugin extends Plugin {
 
                         File stagedFile = new File(stageDir, finalName);
                         boolean copied = false;
+                        long copiedBytes = 0L;
                         try (InputStream in = resolver.openInputStream(uri);
                              OutputStream out = new FileOutputStream(stagedFile)) {
                             if (in == null) continue;
                             int read;
                             while ((read = in.read(copyBuf)) != -1) {
+                                if (totalStagedBytes + copiedBytes + read > MAX_SHARED_STAGE_BYTES) {
+                                    copiedBytes = -1L;
+                                    break;
+                                }
                                 out.write(copyBuf, 0, read);
+                                copiedBytes += read;
                             }
-                            out.flush();
-                            copied = stagedFile.length() > 0L;
+                            if (copiedBytes > 0L) {
+                                out.flush();
+                                copied = stagedFile.length() > 0L;
+                                totalStagedBytes += copiedBytes;
+                            }
                         } catch (Exception copyEx) {
                             copied = false;
                         }

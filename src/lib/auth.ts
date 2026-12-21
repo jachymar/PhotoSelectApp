@@ -155,9 +155,12 @@ function readStoredDriveSession(
   }
 }
 
+let cachedTokenExpiresAtMs = 0;
+
 function persistDriveSession(session: StoredDriveOAuthSession) {
   cachedAccessToken = session.accessToken;
   cachedTokenUid = session.uid;
+  cachedTokenExpiresAtMs = Number(session.expiresAtMs) || 0;
   saveRememberedGoogleEmail(session.email);
   try {
     window.localStorage.setItem(OAUTH_STORAGE_KEY, JSON.stringify(session));
@@ -170,6 +173,7 @@ function persistDriveSession(session: StoredDriveOAuthSession) {
 function clearStoredDriveSession() {
   cachedAccessToken = null;
   cachedTokenUid = null;
+  cachedTokenExpiresAtMs = 0;
   try {
     window.localStorage.removeItem(OAUTH_STORAGE_KEY);
   } catch {
@@ -192,9 +196,11 @@ function refineTokenExpiryInBackground(
   isFirebaseSynced: boolean
 ) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  fetch(
-    `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
-  )
+  fetch('https://oauth2.googleapis.com/tokeninfo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ access_token: accessToken }).toString(),
+  })
     .then((res) => (res.ok ? res.json() : null))
     .then((data: { expires_in?: string | number } | null) => {
       if (!data || data.expires_in === undefined) return;
@@ -240,6 +246,8 @@ async function tryExchangeFirebaseCredential(
   }
 }
 
+let inflightNativeRefreshInvalidated = false;
+
 export async function trySilentNativeDriveRefresh(
   invalidateOldToken = false
 ): Promise<{ user: AppAuthUser; accessToken: string } | null> {
@@ -249,9 +257,14 @@ export async function trySilentNativeDriveRefresh(
   if (wasExplicitLogout()) return null;
 
   if (inflightNativeRefresh) {
+    if (invalidateOldToken && !inflightNativeRefreshInvalidated) {
+      await inflightNativeRefresh.catch(() => null);
+      return trySilentNativeDriveRefresh(true);
+    }
     return inflightNativeRefresh;
   }
 
+  inflightNativeRefreshInvalidated = invalidateOldToken;
   inflightNativeRefresh = (async () => {
     try {
       const tokenToInvalidate = invalidateOldToken ? cachedAccessToken : null;
@@ -328,6 +341,7 @@ export const initAuth = (
         if (stored) {
           cachedAccessToken = stored.accessToken;
           cachedTokenUid = stored.uid;
+          cachedTokenExpiresAtMs = Number(stored.expiresAtMs) || 0;
           onAuthSuccess?.(appUser, stored.accessToken);
           return;
         }
@@ -357,6 +371,7 @@ export const initAuth = (
           if (storedNative && storedNative.uid.startsWith('native:')) {
             cachedAccessToken = storedNative.accessToken;
             cachedTokenUid = storedNative.uid;
+            cachedTokenExpiresAtMs = Number(storedNative.expiresAtMs) || 0;
             onAuthSuccess?.(
               {
                 uid: storedNative.uid,
@@ -478,12 +493,18 @@ export const googleSignIn = async (options?: {
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  if (cachedAccessToken) return cachedAccessToken;
+  if (cachedAccessToken && cachedTokenExpiresAtMs > Date.now() + 15_000) {
+    return cachedAccessToken;
+  }
+  if (cachedAccessToken) {
+    clearStoredDriveSession();
+  }
   const uid = auth.currentUser?.uid;
   const stored = readStoredDriveSession(uid);
   if (stored) {
     cachedAccessToken = stored.accessToken;
     cachedTokenUid = stored.uid;
+    cachedTokenExpiresAtMs = Number(stored.expiresAtMs) || 0;
     return stored.accessToken;
   }
   const refreshed = await trySilentNativeDriveRefresh(false);

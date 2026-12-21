@@ -22,6 +22,8 @@ interface PendingJob {
 class FingerprintWorkerClient {
   private worker: Worker | null = null;
   private workerDisabled = false;
+  private consecutiveCrashes = 0;
+  private static readonly MAX_CONSECUTIVE_CRASHES = 3;
   private nextSeq = 1;
   private pendingJobs = new Map<string, PendingJob>();
 
@@ -43,6 +45,7 @@ class FingerprintWorkerClient {
         { type: 'module' }
       );
       w.onmessage = (event: MessageEvent<FingerprintWorkerOutbound>) => {
+        this.consecutiveCrashes = 0;
         const msg = event.data;
         if (!msg || !msg.jobId) return;
         const pending = this.pendingJobs.get(msg.jobId);
@@ -76,6 +79,10 @@ class FingerprintWorkerClient {
   }
 
   private handleCrash(): void {
+    this.consecutiveCrashes++;
+    if (this.consecutiveCrashes >= FingerprintWorkerClient.MAX_CONSECUTIVE_CRASHES) {
+      this.workerDisabled = true;
+    }
     const stale = Array.from(this.pendingJobs.values());
     this.pendingJobs.clear();
     if (this.worker) {

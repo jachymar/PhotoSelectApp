@@ -85,6 +85,7 @@ import {
 import { UpdateCheckResult, checkForAppUpdate } from './lib/appUpdater';
 import { isCapacitorNativeApp } from './lib/androidNativeBridge';
 import { AppView, Header } from './components/Header';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PhoneStorageHub } from './components/PhoneStorageHub';
 import type {
@@ -363,6 +364,14 @@ export default function App() {
     []
   );
 
+  const browserBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const handleRegisterBrowserBackHandler = useCallback(
+    (handler: (() => boolean) | null) => {
+      browserBackHandlerRef.current = handler;
+    },
+    []
+  );
+
   // Android Hardware / System Edge-Back gesture support — NEVER closes the app
   useEffect(() => {
     const handleSystemBack = () => {
@@ -395,6 +404,13 @@ export default function App() {
         setIsStudioOpen(false);
         setView(studioReturnViewRef.current);
         void refreshLocalSummaries();
+        return;
+      }
+      if (
+        (view === 'phone' || view === 'drive') &&
+        browserBackHandlerRef.current &&
+        browserBackHandlerRef.current()
+      ) {
         return;
       }
       if (view !== 'phone') {
@@ -2741,6 +2757,7 @@ export default function App() {
       {!isStudioFullscreen && (
         <Header
           activeView={view}
+          hasUpdateAvailable={latestUpdateCheck?.status === 'update_available'}
           onNavigate={(nextView) => {
             setFolderLoadError(null);
             navigateToTab(nextView);
@@ -2777,6 +2794,13 @@ export default function App() {
           {isStudioFullscreen &&
           activeFolder &&
           (view === 'select' || view === 'delete') ? (
+            <ErrorBoundary
+              onReset={() => {
+                setIsStudioOpen(false);
+                setView(studioReturnViewRef.current);
+                void refreshLocalSummaries();
+              }}
+            >
             <SwipeStudio
             key={`${activeFolder.id}:${view}:${studioLaunchSeq}`}
             workflowMode={view}
@@ -2852,6 +2876,7 @@ export default function App() {
             onAppendCalibrationFeedback={handleAppendCalibrationFeedback}
             onRegisterBackHandler={handleRegisterStudioBackHandler}
           />
+            </ErrorBoundary>
         ) : view === 'drive' ? (
           <FolderBrowser
             authResolved={authResolved}
@@ -2869,6 +2894,7 @@ export default function App() {
             isLoadingPhotos={isLoadingPhotos}
             loadingFolderId={loadingFolderId}
             folderSummaries={folderSummaries}
+            onRegisterBackHandler={handleRegisterBrowserBackHandler}
           />
         ) : view === 'menu' ? (
           <AppMenuView
@@ -2987,6 +3013,7 @@ export default function App() {
               localSummaries={localFolderSummaries}
               onStartLocalStream={handleStartLocalStream}
               onFolderOpened={() => void refreshLocalSummaries()}
+              onRegisterBackHandler={handleRegisterBrowserBackHandler}
             />
           )}
         </Suspense>
