@@ -259,6 +259,7 @@ interface SwipeStudioProps {
   loadMoreError: string | null;
   onRetryLoadMore: () => void;
   onBackToFolders: () => void;
+  onSwitchWorkflowMode?: (nextMode: WorkflowMode) => void;
   onAuthExpired: () => void;
   onRequestFinishSelection: (
     pickedFiles: DrivePhotoFile[],
@@ -326,6 +327,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   loadMoreError,
   onRetryLoadMore,
   onBackToFolders,
+  onSwitchWorkflowMode,
   onAuthExpired,
   onRequestFinishSelection,
   onRequestFinishTrash,
@@ -8576,31 +8578,79 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
         {/* Tier 2 on Mobile/Tablet (scroll-safe horizontal strip) / Right Unified Row on Desktop */}
         <div className="flex items-center lg:justify-end gap-1.5 sm:gap-2 w-full lg:w-auto min-w-0 overflow-x-auto no-scrollbar">
-          {/* Non-interactive compact mode icon (no text or button chrome) */}
-          <span
-            title={
-              isDeleteMode
-                ? t('Režim mazání', 'Delete mode')
-                : t('Režim výběru', 'Select mode')
-            }
-            aria-label={
-              isDeleteMode
-                ? t('Režim mazání', 'Delete mode')
-                : t('Režim výběru', 'Select mode')
-            }
-            className={`inline-flex items-center justify-center px-1 shrink-0 select-none ${
-              isDeleteMode ? 'text-rose-400' : 'text-amber-400'
-            }`}
-          >
-            {isDeleteMode ? (
-              <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            ) : (
-              <Star
-                className="w-4 h-4 fill-amber-400/35 shrink-0"
-                aria-hidden="true"
-              />
-            )}
-          </span>
+          {/* Mode indicator (interactive Výběr | Mazání toggle for gallery-shared sessions) */}
+          {onSwitchWorkflowMode ? (
+            <div
+              className="flex items-center p-0.5 rounded-lg border border-zinc-800 bg-[#09090B] shrink-0"
+              role="group"
+              aria-label={t('Režim práce', 'Workflow mode')}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (workflowMode !== 'select') {
+                    void flushPersistence();
+                    onSwitchWorkflowMode('select');
+                  }
+                }}
+                className={`min-h-[30px] lg:min-h-[36px] inline-flex items-center gap-1 px-2 py-0.5 lg:py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  !isDeleteMode
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Star
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    !isDeleteMode ? 'fill-amber-400/35' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{t('Výběr', 'Select')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (workflowMode !== 'delete') {
+                    void flushPersistence();
+                    onSwitchWorkflowMode('delete');
+                  }
+                }}
+                className={`min-h-[30px] lg:min-h-[36px] inline-flex items-center gap-1 px-2 py-0.5 lg:py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isDeleteMode
+                    ? 'bg-rose-500/15 text-rose-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('Mazání', 'Delete')}</span>
+              </button>
+            </div>
+          ) : (
+            <span
+              title={
+                isDeleteMode
+                  ? t('Režim mazání', 'Delete mode')
+                  : t('Režim výběru', 'Select mode')
+              }
+              aria-label={
+                isDeleteMode
+                  ? t('Režim mazání', 'Delete mode')
+                  : t('Režim výběru', 'Select mode')
+              }
+              className={`inline-flex items-center justify-center px-1 shrink-0 select-none ${
+                isDeleteMode ? 'text-rose-400' : 'text-amber-400'
+              }`}
+            >
+              {isDeleteMode ? (
+                <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Star
+                  className="w-4 h-4 fill-amber-400/35 shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+          )}
 
           {/* Detail vs Full Gallery View Segmented Switcher */}
           {allOrderedShots.length > 0 && (

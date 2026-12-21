@@ -32,7 +32,11 @@ import {
 import { clearMediaCache } from './lib/rawParser';
 import { runCacheExpirySweep } from './lib/previewCacheDb';
 import { markInteractionActive } from './lib/interactionGate';
-import { LocalStreamStarter } from './lib/localMedia';
+import {
+  LocalStreamStarter,
+  NativePickResult,
+  streamAndroidNativePickResult,
+} from './lib/localMedia';
 import { ManualLockedSeries } from './lib/burstGrouping';
 import {
   CalibrationMode,
@@ -141,6 +145,7 @@ import {
   Bell,
   CloudUpload,
   FolderOutput,
+  Loader2,
   Trash2,
 } from 'lucide-react';
 
@@ -177,10 +182,12 @@ export default function App() {
   const [activeFolder, setActiveFolder] = useState<DriveFolder | null>(null);
   const [folderPhotos, setFolderPhotos] = useState<DrivePhotoFile[]>([]);
   const [isLoadingPhotos, setIsLoadingPhotos] = useState(false);
+  const [isImportingSharedMedia, setIsImportingSharedMedia] = useState(false);
   const [isLoadingMorePhotos, setIsLoadingMorePhotos] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [loadingFolderId, setLoadingFolderId] = useState<string | null>(null);
   const [folderLoadError, setFolderLoadError] = useState<string | null>(null);
+  const sharedConsumeInFlightRef = useRef(false);
 
   const [movedOutIds, setMovedOutIds] = useState<Set<string>>(new Set());
   const [lastActionSummary, setLastActionSummary] = useState<string | null>(
@@ -1573,7 +1580,45 @@ export default function App() {
     });
   }, []);
 
-  // Sync persisted native Android background tasks, live updates, movedOutIds, and notification deep-links
+  const openSharedNativeSession = useCallback(
+    (session: NativePickResult) => {
+      setIsImportingSharedMedia(false);
+      setFolderLoadError(null);
+      setBgStartedNotice(null);
+      setFinishState({
+        isOpen: false,
+        files: [],
+        shotCount: 0,
+        thumbnails: {},
+        initialDestinationMode: 'subfolder',
+        selectionKind: 'picked',
+      });
+      setFinishTrashState({
+        isOpen: false,
+        files: [],
+        shotCount: 0,
+        thumbnails: {},
+      });
+      const fallbackName =
+        session.sourceFolderName && session.sourceFolderName.trim().length > 0
+          ? t(
+              `Sdílené · ${session.sourceFolderName.trim()}`,
+              `Shared · ${session.sourceFolderName.trim()}`
+            )
+          : session.folderName || t('Sdílené fotky', 'Shared photos');
+      void handleStartLocalStream(
+        {
+          folderName: fallbackName,
+          launch: (onBatch, signal) =>
+            streamAndroidNativePickResult(session, onBatch, signal),
+        },
+        'select'
+      );
+    },
+    [handleStartLocalStream, t]
+  );
+
+  // Sync persisted native Android background tasks, live updates, movedOutIds, notification deep-links, and incoming Gallery shares
   useEffect(() => {
     let cancelled = false;
     let unsubscribeNative: (() => void) | null = null;
@@ -1587,20 +1632,76 @@ export default function App() {
       }, 120);
     };
 
+    const consumePendingShareIfAny = async () => {
+      if (cancelled || sharedConsumeInFlightRef.current) return;
+      const nativeBridge = window.FrameCullNative;
+      if (!nativeBridge?.consumePendingSharedSession) return;
+      sharedConsumeInFlightRef.current = true;
+      try {
+        const session = await nativeBridge.consumePendingSharedSession();
+        if (cancelled) return;
+        if (session && Array.isArray(session.files) && session.files.length > 0) {
+          openSharedNativeSession(session);
+        } else {
+          setIsImportingSharedMedia(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setIsImportingSharedMedia(false);
+        }
+      } finally {
+        sharedConsumeInFlightRef.current = false;
+      }
+    };
+
     const handleOpenProcessesEvent = () => {
       openProcessesSection();
     };
+    const handleSharedMediaLoadingEvent = () => {
+      if (!cancelled) {
+        setIsImportingSharedMedia(true);
+      }
+    };
+    const handleSharedMediaReadyEvent = () => {
+      void consumePendingShareIfAny();
+    };
+    const handleSharedMediaEmptyEvent = () => {
+      if (!cancelled) {
+        setIsImportingSharedMedia(false);
+        setFolderLoadError(
+          t(
+            'Sdílený výběr neobsahuje žádné podporované fotografie.',
+            'The shared selection does not contain any supported photos.'
+          )
+        );
+      }
+    };
+
     window.addEventListener('selectraOpenProcesses', handleOpenProcessesEvent);
+    window.addEventListener(
+      'selectraSharedMediaLoading',
+      handleSharedMediaLoadingEvent
+    );
+    window.addEventListener(
+      'selectraSharedMedia',
+      handleSharedMediaReadyEvent
+    );
+    window.addEventListener(
+      'selectraSharedMediaEmpty',
+      handleSharedMediaEmptyEvent
+    );
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         void refreshNativeBackgroundJobs();
+        void consumePendingShareIfAny();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
 
     void refreshNativeBackgroundJobs();
+    void consumePendingShareIfAny();
 
     const native = window.FrameCullNative;
     if (native?.onBackgroundJobsUpdated) {
@@ -1635,6 +1736,18 @@ export default function App() {
         'selectraOpenProcesses',
         handleOpenProcessesEvent
       );
+      window.removeEventListener(
+        'selectraSharedMediaLoading',
+        handleSharedMediaLoadingEvent
+      );
+      window.removeEventListener(
+        'selectraSharedMedia',
+        handleSharedMediaReadyEvent
+      );
+      window.removeEventListener(
+        'selectraSharedMediaEmpty',
+        handleSharedMediaEmptyEvent
+      );
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
       if (unsubscribeNative) {
@@ -1645,6 +1758,8 @@ export default function App() {
     mergeNativeAndLocalTasks,
     syncProcessedForActiveFolder,
     refreshNativeBackgroundJobs,
+    openSharedNativeSession,
+    t,
   ]);
 
   // Always re-sync native background processes when user opens Menu → Procesy
@@ -2681,6 +2796,21 @@ export default function App() {
               setView(studioReturnViewRef.current);
               void refreshLocalSummaries();
             }}
+            onSwitchWorkflowMode={
+              activeFolder.isSharedSession &&
+              activeFolder.capabilities?.canPermanentDelete !== false
+                ? (nextMode) => {
+                    const latestPos = readLocalResumePosition(activeFolder.id);
+                    if (latestPos) {
+                      setActiveFolderResumeTarget((prev) =>
+                        pickNewerResumeTarget(prev, latestPos)
+                      );
+                    }
+                    recordWorkflowActivity(activeFolder.id, nextMode);
+                    setView(nextMode);
+                  }
+                : undefined
+            }
             onAuthExpired={handleAuthExpired}
             onRequestFinishSelection={handleRequestFinishSelection}
             onRequestFinishTrash={handleRequestFinishTrash}
@@ -3016,6 +3146,29 @@ export default function App() {
             <p className="mt-2.5 text-center text-[11px] text-zinc-500">
               {t('Klepnutím mimo okno zavřete', 'Tap outside to dismiss')}
             </p>
+          </div>
+        </div>
+      )}
+
+      {isImportingSharedMedia && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed inset-0 z-[140] flex items-center justify-center bg-[#09090B]/88 backdrop-blur-sm px-4"
+        >
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-[#141417] px-4 py-3.5 shadow-2xl">
+            <Loader2 className="w-5 h-5 text-amber-400 animate-spin shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-zinc-100">
+                {t('Otevírám sdílené fotky…', 'Opening shared photos…')}
+              </p>
+              <p className="text-xs text-zinc-400">
+                {t(
+                  'Připravuji výběr a vyhledávání podobných snímků',
+                  'Preparing culling and similar shot detection'
+                )}
+              </p>
+            </div>
           </div>
         </div>
       )}

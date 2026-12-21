@@ -52,23 +52,32 @@ public class MainActivity extends BridgeActivity {
             }
         });
 
-        handleNotificationLaunchIntent(getIntent());
+        handleIncomingIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleNotificationLaunchIntent(intent);
+        handleIncomingIntent(intent);
     }
 
-    private void handleNotificationLaunchIntent(Intent intent) {
+    private void handleIncomingIntent(Intent intent) {
         if (intent == null) return;
         String openTab = intent.getStringExtra(SelectraBackgroundService.EXTRA_OPEN_TAB);
         if (SelectraBackgroundService.TAB_MENU_PROCESSES.equals(openTab)) {
             SelectraNativePlugin.pendingOpenTab = openTab;
             if (getBridge() != null) {
                 getBridge().triggerWindowJSEvent("selectraOpenProcesses");
+            }
+            return;
+        }
+
+        String action = intent.getAction();
+        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            boolean accepted = SelectraNativePlugin.handleIncomingShareIntent(this, intent, getBridge());
+            if (accepted) {
+                intent.setAction(null);
             }
         }
     }

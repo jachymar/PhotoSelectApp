@@ -262,6 +262,8 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
   const capabilities = folder?.capabilities;
   const isDrive = sourceKind === 'drive';
   const isAndroidSaf = sourceKind === 'android-saf';
+  const canUseSubfolder = isDrive || capabilities?.canTrashSubfolder !== false;
+  const canMoveOriginals = isDrive || capabilities?.canPermanentDelete !== false;
   const isGooglePhotosMode = destinationMode === 'google-photos';
   const canUseWebDirPicker = !isDrive && !isAndroidSaf && supportsWebDirectoryPicker();
   const isReadOnlyLocal =
@@ -383,7 +385,11 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     if (!isOpen) return;
     setExportFormat('all');
     setTransferMode('copy');
-    setDestinationMode(initialDestinationMode);
+    setDestinationMode(
+      initialDestinationMode === 'subfolder' && !canUseSubfolder
+        ? 'external'
+        : initialDestinationMode
+    );
     setCustomFolderName(readPreferredExportFolderName());
     setUseSubfolderInExternal(true);
     setDriveBreadcrumbs([{ id: 'root', name: 'My Drive' }]);
@@ -408,7 +414,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
     setPhotosAlbums([]);
     setSelectedPhotosAlbumId('');
     setConvertRawForPhotos(true);
-  }, [isOpen, folder?.name, initialDestinationMode]);
+  }, [isOpen, folder?.name, initialDestinationMode, canUseSubfolder]);
 
   // Silently connect Google Photos & load Selectra-created albums when user picks Google Photos mode
   useEffect(() => {
@@ -1837,31 +1843,37 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
               <p className="text-xs font-medium text-zinc-400">
                 {t('Kam exportovat vybrané fotky', 'Where to export picked photos')}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  disabled={isProcessing}
-                  onClick={() => setDestinationMode('subfolder')}
-                  className={`text-left p-2.5 sm:p-3 rounded-xl border transition-colors cursor-pointer ${
-                    destinationMode === 'subfolder'
-                      ? 'border-amber-500/70 bg-amber-500/10'
-                      : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-700'
-                  }`}
-                >
-                  <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
-                    <FolderPlus className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="break-words sm:truncate">
-                      {t('Podsložka', 'Subfolder')}
-                    </span>
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-400 break-words sm:truncate">
-                    {folder?.name
-                      ? `${folder.name} / ${cleanFolderName}`
-                      : isEn
-                        ? `Creates "${cleanFolderName}"`
-                        : `Vytvoří „${cleanFolderName}“`}
-                  </p>
-                </button>
+              <div
+                className={`grid grid-cols-1 ${
+                  canUseSubfolder ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                } gap-2`}
+              >
+                {canUseSubfolder && (
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => setDestinationMode('subfolder')}
+                    className={`text-left p-2.5 sm:p-3 rounded-xl border transition-colors cursor-pointer ${
+                      destinationMode === 'subfolder'
+                        ? 'border-amber-500/70 bg-amber-500/10'
+                        : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-700'
+                    }`}
+                  >
+                    <p className="text-xs sm:text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
+                      <FolderPlus className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="break-words sm:truncate">
+                        {t('Podsložka', 'Subfolder')}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-zinc-400 break-words sm:truncate">
+                      {folder?.name
+                        ? `${folder.name} / ${cleanFolderName}`
+                        : isEn
+                          ? `Creates "${cleanFolderName}"`
+                          : `Vytvoří „${cleanFolderName}“`}
+                    </p>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -2514,6 +2526,7 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
                 type="button"
                 disabled={
                   isProcessing ||
+                  !canMoveOriginals ||
                   Boolean(
                     destinationMode === 'external' && externalWebDirHandle
                   )

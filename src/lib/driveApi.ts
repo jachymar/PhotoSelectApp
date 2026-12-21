@@ -19,6 +19,7 @@ export interface DriveFolder {
   folderPath?: string;
   modifiedTime?: string;
   shared?: boolean;
+  isSharedSession?: boolean;
   sourceKind?: MediaSourceKind;
   capabilities?: SourceCapabilities;
 }

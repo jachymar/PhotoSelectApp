@@ -31,6 +31,8 @@ import android.os.VibratorManager;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
@@ -40,6 +42,7 @@ import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.exifinterface.media.ExifInterface;
 
+import com.getcapacitor.Bridge;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -73,6 +76,7 @@ import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -89,6 +93,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 @CapacitorPlugin(
     name = "SelectraNative",
@@ -114,6 +121,14 @@ public class SelectraNativePlugin extends Plugin {
 
     private static final String PREFS_SAF = "selectra_saf_trees_v1";
     private static final String PREFS_FS = "selectra_fs_folders_v1";
+    private static final String PREFS_SHARED = "selectra_shared_sessions_v1";
+    private static final String SHARED_CACHE_ROOT_DIR = "shared_sessions";
+    private static final int MAX_PERSISTED_SHARED_SESSIONS = 8;
+    private static final Object SHARED_SESSION_LOCK = new Object();
+    private static final ExecutorService SHARE_INGEST_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final AtomicLong SHARE_SESSION_SEQ = new AtomicLong(0L);
+    private static volatile JSONObject pendingSharedSessionJson = null;
+    private static volatile Future<?> pendingSharedIngestFuture = null;
     private static final String DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
     private static final String PHOTOS_APPEND_SCOPE = "https://www.googleapis.com/auth/photoslibrary.appendonly";
     private static final String PHOTOS_APPCREATED_SCOPE = "https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata";
@@ -238,7 +253,7 @@ public class SelectraNativePlugin extends Plugin {
         return null;
     }
 
-    private static String guessMimeTypeForFileName(String name) {
+    static String guessMimeTypeForFileName(String name) {
         String ext = getExtensionLower(name);
         if (ext.isEmpty()) return "application/octet-stream";
         String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
@@ -274,17 +289,7 @@ public class SelectraNativePlugin extends Plugin {
     }
 
     private String getPersistedFsPath(String folderId) {
-        if (folderId == null || folderId.isEmpty()) return null;
-        try {
-            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_FS, Context.MODE_PRIVATE);
-            String raw = prefs.getString(folderId, null);
-            if (raw == null) return null;
-            JSONObject obj = new JSONObject(raw);
-            String path = obj.optString("path", "");
-            return path.isEmpty() ? null : path;
-        } catch (Exception e) {
-            return null;
-        }
+        return getPersistedFsPathStatic(getContext(), folderId);
     }
 
     private String extractDocumentDisplayName(ContentResolver resolver, Uri treeUri, String docId, String fallback) {
@@ -1399,6 +1404,17 @@ public class SelectraNativePlugin extends Plugin {
         }
         ioExecutor.execute(() -> {
             try {
+                // 0. Check persisted shared-from-gallery sessions
+                if (folderId.startsWith("shared-")) {
+                    JSONObject reopened = reopenPersistedSharedSession(getContext(), folderId);
+                    if (reopened == null) {
+                        call.reject("Sdílené fotografie již v zařízení nejsou dostupné.");
+                        return;
+                    }
+                    call.resolve(new JSObject(reopened.toString()));
+                    return;
+                }
+
                 // 1. Check direct filesystem persisted folders first
                 String fsPath = getPersistedFsPath(folderId);
                 if (fsPath != null) {
@@ -1470,6 +1486,9 @@ public class SelectraNativePlugin extends Plugin {
     public void forgetPersistedFolder(PluginCall call) {
         String folderId = call.getString("folderId", "");
         if (folderId != null && !folderId.isEmpty()) {
+            if (folderId.startsWith("shared-")) {
+                forgetPersistedSharedSession(getContext(), folderId);
+            }
             try {
                 SharedPreferences fsPrefs = getContext().getSharedPreferences(PREFS_FS, Context.MODE_PRIVATE);
                 fsPrefs.edit().remove(folderId).apply();
@@ -2813,10 +2832,11 @@ public class SelectraNativePlugin extends Plugin {
         }
 
         ioExecutor.execute(() -> {
-            // Check if this is a direct filesystem folder or file:// URIs
+            // Check if this is a direct filesystem folder or file:// URIs (unless target folderId is explicitly a SAF tree)
             String fsPath = getPersistedFsPath(folderId);
+            Uri explicitTargetSafTree = getPersistedTreeUri(folderId);
             String firstUriStr = urisArray.optString(0, "");
-            if (fsPath != null || isFileSchemeUri(firstUriStr)) {
+            if (fsPath != null || (explicitTargetSafTree == null && isFileSchemeUri(firstUriStr))) {
                 File baseDir = fsPath != null ? new File(fsPath) : null;
                 if (baseDir == null || !baseDir.isDirectory()) {
                     File firstFile = resolveFileFromUri(firstUriStr);
@@ -2834,6 +2854,7 @@ public class SelectraNativePlugin extends Plugin {
 
             JSArray succeeded = new JSArray();
             JSArray failed = new JSArray();
+            List<String> deletedLocalPaths = new ArrayList<>();
             ContentResolver resolver = getContext().getContentResolver();
 
             Uri treeUri = resolveTreeUriWithFallback(folderId, urisArray);
@@ -2865,10 +2886,22 @@ public class SelectraNativePlugin extends Plugin {
                 String uriStr = "";
                 try {
                     uriStr = urisArray.getString(i);
-                    Uri srcUri = Uri.parse(uriStr);
-                    String[] meta = queryNameAndMime(resolver, srcUri);
-                    String fileName = meta[0];
-                    String mimeType = meta[1];
+                    boolean srcIsFile = isFileSchemeUri(uriStr);
+                    File srcFile = srcIsFile ? resolveFileFromUri(uriStr) : null;
+                    Uri srcUri = srcIsFile ? null : Uri.parse(uriStr);
+                    String fileName;
+                    String mimeType;
+                    if (srcIsFile) {
+                        if (srcFile == null || !srcFile.exists() || !srcFile.isFile()) {
+                            throw new IllegalStateException("Zdrojový soubor nebyl nalezen.");
+                        }
+                        fileName = srcFile.getName();
+                        mimeType = guessMimeTypeForFileName(fileName);
+                    } else {
+                        String[] meta = queryNameAndMime(resolver, srcUri);
+                        fileName = meta[0];
+                        mimeType = meta[1];
+                    }
                     String lowerKey = fileName.trim().toLowerCase(Locale.ROOT);
 
                     if (skipDuplicates && existingLower.contains(lowerKey)) {
@@ -2877,7 +2910,7 @@ public class SelectraNativePlugin extends Plugin {
                     }
 
                     boolean movedAtomically = false;
-                    if (deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    if (!srcIsFile && deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         try {
                             Uri parentUri = baseDocUri;
                             String srcDocId = DocumentsContract.getDocumentId(srcUri);
@@ -2913,7 +2946,7 @@ public class SelectraNativePlugin extends Plugin {
                             throw new IllegalStateException("Nepodařilo se vytvořit cílový soubor.");
                         }
                         boolean copyOk = false;
-                        try (InputStream in = resolver.openInputStream(srcUri);
+                        try (InputStream in = srcIsFile ? new FileInputStream(srcFile) : resolver.openInputStream(srcUri);
                              OutputStream out = resolver.openOutputStream(destUri, "w")) {
                             if (in == null || out == null) {
                                 throw new IllegalStateException("Nelze otevřít datový proud souboru.");
@@ -2934,7 +2967,13 @@ public class SelectraNativePlugin extends Plugin {
                         }
 
                         if (deleteSourceAfter) {
-                            DocumentsContract.deleteDocument(resolver, srcUri);
+                            if (srcIsFile && srcFile != null) {
+                                if (srcFile.delete()) {
+                                    deletedLocalPaths.add(srcFile.getAbsolutePath());
+                                }
+                            } else if (srcUri != null) {
+                                DocumentsContract.deleteDocument(resolver, srcUri);
+                            }
                         }
                     }
 
@@ -2945,6 +2984,18 @@ public class SelectraNativePlugin extends Plugin {
                     errObj.put("uri", uriStr);
                     errObj.put("error", e.getMessage() != null ? e.getMessage() : "Chyba zápisu");
                     failed.put(errObj);
+                }
+            }
+
+            if (!deletedLocalPaths.isEmpty()) {
+                try {
+                    MediaScannerConnection.scanFile(
+                        getContext(),
+                        deletedLocalPaths.toArray(new String[0]),
+                        null,
+                        null
+                    );
+                } catch (Exception ignored) {
                 }
             }
 
@@ -4774,6 +4825,15 @@ public class SelectraNativePlugin extends Plugin {
     static String getPersistedFsPathStatic(Context ctx, String folderId) {
         if (ctx == null || folderId == null || folderId.isEmpty()) return null;
         try {
+            if (folderId.startsWith("shared-")) {
+                SharedPreferences sharedPrefs = ctx.getSharedPreferences(PREFS_SHARED, Context.MODE_PRIVATE);
+                String raw = sharedPrefs.getString(folderId, null);
+                if (raw == null) return null;
+                JSONObject obj = new JSONObject(raw);
+                if (!obj.optBoolean("allResolvedToStorage", false)) return null;
+                String path = obj.optString("folderPath", "");
+                return path.isEmpty() ? null : path;
+            }
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS_FS, Context.MODE_PRIVATE);
             String raw = prefs.getString(folderId, null);
             if (raw == null) return null;
@@ -5186,5 +5246,760 @@ public class SelectraNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("tab", tab != null ? tab : JSObject.NULL);
         call.resolve(ret);
+    }
+
+    // =========================================================================
+    // Incoming Android Share Intent (ACTION_SEND / ACTION_SEND_MULTIPLE -> Selectra)
+    // =========================================================================
+
+    private static boolean hasAllFilesPermissionStatic(Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Uri getParcelableUriExtraCompat(Intent intent, String key) {
+        if (intent == null) return null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(key, Uri.class);
+        }
+        return intent.getParcelableExtra(key);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ArrayList<Uri> getParcelableUriListExtraCompat(Intent intent, String key) {
+        if (intent == null) return null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableArrayListExtra(key, Uri.class);
+        }
+        return intent.getParcelableArrayListExtra(key);
+    }
+
+    private static List<Uri> extractSharedUrisFromIntent(Intent intent) {
+        LinkedHashMap<String, Uri> unique = new LinkedHashMap<>();
+        if (intent == null) return new ArrayList<>();
+        String action = intent.getAction();
+
+        if (Intent.ACTION_SEND.equals(action)) {
+            Uri single = getParcelableUriExtraCompat(intent, Intent.EXTRA_STREAM);
+            if (single != null) {
+                unique.put(single.toString(), single);
+            }
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> list = getParcelableUriListExtraCompat(intent, Intent.EXTRA_STREAM);
+            if (list != null) {
+                for (Uri u : list) {
+                    if (u != null) {
+                        unique.put(u.toString(), u);
+                    }
+                }
+            }
+        }
+
+        ClipData clip = intent.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                if (item != null && item.getUri() != null) {
+                    Uri u = item.getUri();
+                    unique.put(u.toString(), u);
+                }
+            }
+        }
+
+        return new ArrayList<>(unique.values());
+    }
+
+    private static final class SharedUriMeta {
+        String displayName = "";
+        String mimeType = "";
+        long sizeBytes = 0L;
+        String dataPath = "";
+        String relativePath = "";
+        long dateTakenMs = 0L;
+        long dateModifiedSec = 0L;
+    }
+
+    private static SharedUriMeta querySharedUriMeta(ContentResolver resolver, Uri uri) {
+        SharedUriMeta meta = new SharedUriMeta();
+        if (resolver == null || uri == null) return meta;
+
+        try {
+            String t = resolver.getType(uri);
+            if (t != null) meta.mimeType = t.trim();
+        } catch (Exception ignored) {
+        }
+
+        boolean populated = false;
+        String[] fullProj = new String[] {
+            OpenableColumns.DISPLAY_NAME,
+            OpenableColumns.SIZE,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        };
+        try (Cursor c = resolver.query(uri, fullProj, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                populated = true;
+                int idxName = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int idxSize = c.getColumnIndex(OpenableColumns.SIZE);
+                int idxMime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+                int idxData = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+                int idxRel = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
+                int idxTaken = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN);
+                int idxMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+
+                if (idxName >= 0 && !c.isNull(idxName)) meta.displayName = c.getString(idxName);
+                if (idxSize >= 0 && !c.isNull(idxSize)) meta.sizeBytes = c.getLong(idxSize);
+                if (idxMime >= 0 && !c.isNull(idxMime) && meta.mimeType.isEmpty()) meta.mimeType = c.getString(idxMime);
+                if (idxData >= 0 && !c.isNull(idxData)) meta.dataPath = c.getString(idxData);
+                if (idxRel >= 0 && !c.isNull(idxRel)) meta.relativePath = c.getString(idxRel);
+                if (idxTaken >= 0 && !c.isNull(idxTaken)) meta.dateTakenMs = c.getLong(idxTaken);
+                if (idxMod >= 0 && !c.isNull(idxMod)) meta.dateModifiedSec = c.getLong(idxMod);
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (!populated) {
+            String[] basicProj = new String[] {
+                OpenableColumns.DISPLAY_NAME,
+                OpenableColumns.SIZE
+            };
+            try (Cursor c = resolver.query(uri, basicProj, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    int idxName = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int idxSize = c.getColumnIndex(OpenableColumns.SIZE);
+                    if (idxName >= 0 && !c.isNull(idxName)) meta.displayName = c.getString(idxName);
+                    if (idxSize >= 0 && !c.isNull(idxSize)) meta.sizeBytes = c.getLong(idxSize);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (meta.displayName == null) meta.displayName = "";
+        if (meta.mimeType == null) meta.mimeType = "";
+        if (meta.dataPath == null) meta.dataPath = "";
+        if (meta.relativePath == null) meta.relativePath = "";
+        return meta;
+    }
+
+    private static boolean isReadableRealStorageFile(Context context, File candidate) {
+        if (candidate == null || !candidate.exists() || !candidate.isFile() || !candidate.canRead()) {
+            return false;
+        }
+        try {
+            String canon = candidate.getCanonicalPath();
+            File cacheDir = context.getCacheDir();
+            if (cacheDir != null) {
+                String cacheCanon = cacheDir.getCanonicalPath();
+                if (canon.startsWith(cacheCanon + File.separator) || canon.equals(cacheCanon)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static File queryMediaStoreFileByUri(Context context, ContentResolver resolver, Uri mediaUri, SharedUriMeta outMeta) {
+        if (mediaUri == null) return null;
+        String[] proj = new String[] {
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        };
+        try (Cursor c = resolver.query(mediaUri, proj, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idxData = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+                int idxRel = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
+                int idxName = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                int idxTaken = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN);
+                int idxMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+                int idxMime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+
+                if (outMeta != null) {
+                    if (idxTaken >= 0 && !c.isNull(idxTaken) && outMeta.dateTakenMs <= 0) {
+                        outMeta.dateTakenMs = c.getLong(idxTaken);
+                    }
+                    if (idxMod >= 0 && !c.isNull(idxMod) && outMeta.dateModifiedSec <= 0) {
+                        outMeta.dateModifiedSec = c.getLong(idxMod);
+                    }
+                    if (idxMime >= 0 && !c.isNull(idxMime) && outMeta.mimeType.isEmpty()) {
+                        outMeta.mimeType = c.getString(idxMime);
+                    }
+                    if (idxName >= 0 && !c.isNull(idxName) && outMeta.displayName.isEmpty()) {
+                        outMeta.displayName = c.getString(idxName);
+                    }
+                }
+
+                if (idxData >= 0 && !c.isNull(idxData)) {
+                    String dp = c.getString(idxData);
+                    if (dp != null && !dp.isEmpty()) {
+                        File f = new File(dp);
+                        if (isReadableRealStorageFile(context, f)) return f;
+                    }
+                }
+                if (idxRel >= 0 && !c.isNull(idxRel) && idxName >= 0 && !c.isNull(idxName)) {
+                    String rp = c.getString(idxRel);
+                    String dn = c.getString(idxName);
+                    if (rp != null && dn != null && !dn.isEmpty()) {
+                        File f = new File(new File(Environment.getExternalStorageDirectory(), rp), dn);
+                        if (isReadableRealStorageFile(context, f)) return f;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static File tryResolveRealFileForSharedUri(
+        Context context,
+        ContentResolver resolver,
+        Uri uri,
+        SharedUriMeta meta,
+        boolean hasAllFiles
+    ) {
+        if (uri == null) return null;
+        String uriStr = uri.toString();
+
+        // 1. Direct file:// URI
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            File f = resolveFileFromUri(uriStr);
+            if (isReadableRealStorageFile(context, f)) return f;
+        }
+
+        if (!hasAllFiles) {
+            return null;
+        }
+
+        // 2. MediaStore _data column directly on the shared URI
+        if (!meta.dataPath.isEmpty()) {
+            File f = new File(meta.dataPath);
+            if (isReadableRealStorageFile(context, f)) return f;
+        }
+
+        // 3. MediaStore relative_path + display_name
+        if (!meta.relativePath.isEmpty() && !meta.displayName.isEmpty()) {
+            File f = new File(new File(Environment.getExternalStorageDirectory(), meta.relativePath), meta.displayName);
+            if (isReadableRealStorageFile(context, f)) return f;
+        }
+
+        // 4. DocumentsProvider URIs (externalstorage & media documents)
+        try {
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                String authority = uri.getAuthority();
+                String docId = DocumentsContract.getDocumentId(uri);
+                if ("com.android.externalstorage.documents".equals(authority) && docId != null) {
+                    int colon = docId.indexOf(':');
+                    if (colon > 0) {
+                        String vol = docId.substring(0, colon);
+                        String rel = docId.substring(colon + 1);
+                        File base = "primary".equalsIgnoreCase(vol)
+                            ? Environment.getExternalStorageDirectory()
+                            : new File("/storage", vol);
+                        File f = new File(base, rel);
+                        if (isReadableRealStorageFile(context, f)) return f;
+                    }
+                } else if ("com.android.providers.media.documents".equals(authority) && docId != null) {
+                    int colon = docId.indexOf(':');
+                    if (colon > 0) {
+                        String type = docId.substring(0, colon);
+                        String idStr = docId.substring(colon + 1);
+                        if ("image".equalsIgnoreCase(type) || "document".equalsIgnoreCase(type)) {
+                            Uri mediaUri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, idStr);
+                            File f = queryMediaStoreFileByUri(context, resolver, mediaUri, meta);
+                            if (f != null) return f;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 5. Embedded content://media/... URI inside Google Photos or Gallery provider URIs
+        try {
+            String decoded = URLDecoder.decode(uriStr, StandardCharsets.UTF_8.name());
+            int mediaIdx = decoded.indexOf("content://media/");
+            if (mediaIdx > 0) {
+                int endIdx = decoded.indexOf("/ORIGINAL", mediaIdx);
+                if (endIdx < 0) endIdx = decoded.indexOf("/ACTUAL", mediaIdx);
+                if (endIdx < 0) endIdx = decoded.indexOf('?', mediaIdx);
+                String embedded = endIdx > mediaIdx ? decoded.substring(mediaIdx, endIdx) : decoded.substring(mediaIdx);
+                File f = queryMediaStoreFileByUri(context, resolver, Uri.parse(embedded), meta);
+                if (f != null) return f;
+            }
+
+            // 6. Embedded /storage/... path inside OEM FileProvider URIs (Samsung / Xiaomi / Files)
+            int storageIdx = decoded.indexOf("/storage/");
+            if (storageIdx >= 0) {
+                String tail = decoded.substring(storageIdx);
+                int qIdx = tail.indexOf('?');
+                if (qIdx > 0) tail = tail.substring(0, qIdx);
+                File f = new File(tail);
+                if (isReadableRealStorageFile(context, f)) return f;
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 7. Exact unique MediaStore lookup by DISPLAY_NAME + SIZE (resolves opaque OEM FileProviders)
+        if (!meta.displayName.isEmpty() && meta.sizeBytes > 0L) {
+            String[] proj = new String[] {
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_TAKEN,
+                MediaStore.MediaColumns.DATE_MODIFIED
+            };
+            String sel = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.SIZE + "=?";
+            String[] args = new String[] { meta.displayName, String.valueOf(meta.sizeBytes) };
+            try (Cursor c = resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, proj, sel, args, null)) {
+                if (c != null && c.getCount() == 1 && c.moveToFirst()) {
+                    int idxData = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+                    int idxRel = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
+                    int idxTaken = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN);
+                    int idxMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+                    if (idxTaken >= 0 && !c.isNull(idxTaken) && meta.dateTakenMs <= 0) {
+                        meta.dateTakenMs = c.getLong(idxTaken);
+                    }
+                    if (idxMod >= 0 && !c.isNull(idxMod) && meta.dateModifiedSec <= 0) {
+                        meta.dateModifiedSec = c.getLong(idxMod);
+                    }
+                    if (idxData >= 0 && !c.isNull(idxData)) {
+                        String dp = c.getString(idxData);
+                        if (dp != null && !dp.isEmpty()) {
+                            File f = new File(dp);
+                            if (isReadableRealStorageFile(context, f)) return f;
+                        }
+                    }
+                    if (idxRel >= 0 && !c.isNull(idxRel)) {
+                        String rp = c.getString(idxRel);
+                        if (rp != null && !rp.isEmpty()) {
+                            File f = new File(new File(Environment.getExternalStorageDirectory(), rp), meta.displayName);
+                            if (isReadableRealStorageFile(context, f)) return f;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        return null;
+    }
+
+    private static String inferExtensionFromMime(String mimeType) {
+        if (mimeType == null || mimeType.trim().isEmpty()) return "jpg";
+        String lower = mimeType.trim().toLowerCase(Locale.ROOT);
+        if (lower.contains("jpeg") || lower.contains("jpg")) return "jpg";
+        if (lower.contains("png")) return "png";
+        if (lower.contains("webp")) return "webp";
+        if (lower.contains("heic")) return "heic";
+        if (lower.contains("heif")) return "heif";
+        if (lower.contains("avif")) return "avif";
+        if (lower.contains("dng")) return "dng";
+        if (lower.contains("cr3")) return "cr3";
+        if (lower.contains("cr2")) return "cr2";
+        if (lower.contains("nef")) return "nef";
+        if (lower.contains("arw")) return "arw";
+        if (lower.contains("tiff") || lower.contains("tif")) return "tif";
+        if (lower.contains("gif")) return "gif";
+        if (lower.contains("bmp")) return "bmp";
+        String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(lower);
+        if (ext != null && !ext.trim().isEmpty()) return ext.trim().toLowerCase(Locale.ROOT);
+        return "jpg";
+    }
+
+    private static String sanitizeSharedFileName(String rawName, String mimeType, int index) {
+        String base = rawName != null ? rawName.trim() : "";
+        int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+        if (slash >= 0 && slash + 1 < base.length()) {
+            base = base.substring(slash + 1);
+        }
+        base = base.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1F]", "_").trim();
+        if (base.isEmpty() || base.startsWith(".")) {
+            base = "shared_photo_" + (index + 1);
+        }
+        String ext = getExtensionLower(base);
+        if (ext.isEmpty() || !SUPPORTED_EXTS.contains(ext)) {
+            String inferred = inferExtensionFromMime(mimeType);
+            base = base + "." + inferred;
+        }
+        return base;
+    }
+
+    private static void deleteRecursiveQuietly(File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursiveQuietly(child);
+                }
+            }
+        }
+        try {
+            target.delete();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void persistSharedSession(Context context, JSONObject session) {
+        try {
+            String folderId = session.optString("folderId", "");
+            if (folderId.isEmpty()) return;
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_SHARED, Context.MODE_PRIVATE);
+            prefs.edit().putString(folderId, session.toString()).apply();
+
+            // Prune oldest shared sessions beyond MAX_PERSISTED_SHARED_SESSIONS
+            Map<String, ?> all = prefs.getAll();
+            List<JSONObject> entries = new ArrayList<>();
+            for (Map.Entry<String, ?> e : all.entrySet()) {
+                if (!(e.getValue() instanceof String)) continue;
+                try {
+                    entries.add(new JSONObject((String) e.getValue()));
+                } catch (Exception ignored) {
+                }
+            }
+            Collections.sort(entries, (a, b) -> Long.compare(
+                b.optLong("updatedAtMs", 0L),
+                a.optLong("updatedAtMs", 0L)
+            ));
+            Set<String> keepIds = new HashSet<>();
+            SharedPreferences.Editor ed = prefs.edit();
+            for (int i = 0; i < entries.size(); i++) {
+                String id = entries.get(i).optString("folderId", "");
+                if (i < MAX_PERSISTED_SHARED_SESSIONS) {
+                    keepIds.add(id);
+                } else if (!id.isEmpty()) {
+                    ed.remove(id);
+                }
+            }
+            ed.apply();
+
+            // Clean up any stale staged cache directories not in keepIds
+            File cacheRoot = new File(context.getCacheDir(), SHARED_CACHE_ROOT_DIR);
+            File[] dirs = cacheRoot.listFiles();
+            if (dirs != null) {
+                for (File d : dirs) {
+                    if (d != null && d.isDirectory() && !keepIds.contains(d.getName())) {
+                        deleteRecursiveQuietly(d);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void forgetPersistedSharedSession(Context context, String folderId) {
+        if (context == null || folderId == null || folderId.isEmpty()) return;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_SHARED, Context.MODE_PRIVATE);
+            prefs.edit().remove(folderId).apply();
+        } catch (Exception ignored) {
+        }
+        try {
+            File stageDir = new File(new File(context.getCacheDir(), SHARED_CACHE_ROOT_DIR), folderId);
+            deleteRecursiveQuietly(stageDir);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static JSONObject reopenPersistedSharedSession(Context context, String folderId) {
+        if (context == null || folderId == null || folderId.isEmpty()) return null;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_SHARED, Context.MODE_PRIVATE);
+            String raw = prefs.getString(folderId, null);
+            if (raw == null || raw.isEmpty()) return null;
+            JSONObject stored = new JSONObject(raw);
+            JSONArray storedFiles = stored.optJSONArray("files");
+            if (storedFiles == null || storedFiles.length() == 0) return null;
+
+            JSONArray liveFiles = new JSONArray();
+            for (int i = 0; i < storedFiles.length(); i++) {
+                JSONObject item = storedFiles.optJSONObject(i);
+                if (item == null) continue;
+                String uriStr = item.optString("uri", "");
+                File f = resolveFileFromUri(uriStr);
+                if (f == null || !f.exists() || !f.isFile() || !f.canRead()) {
+                    continue;
+                }
+                JSONObject fresh = new JSONObject(item.toString());
+                fresh.put("sizeBytes", f.length());
+                if (fresh.optLong("lastModifiedMs", 0L) <= 0L) {
+                    fresh.put("lastModifiedMs", f.lastModified());
+                }
+                liveFiles.put(fresh);
+            }
+            if (liveFiles.length() == 0) return null;
+            stored.put("files", liveFiles);
+            stored.put("updatedAtMs", System.currentTimeMillis());
+            prefs.edit().putString(folderId, stored.toString()).apply();
+            return stored;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static boolean handleIncomingShareIntent(Context context, Intent intent, Bridge bridge) {
+        if (context == null || intent == null) return false;
+        final List<Uri> sharedUris = extractSharedUrisFromIntent(intent);
+        if (sharedUris.isEmpty()) return false;
+
+        final Context appCtx = context.getApplicationContext();
+        final ContentResolver resolver = context.getContentResolver();
+        final long mySeq = SHARE_SESSION_SEQ.incrementAndGet();
+
+        if (bridge != null) {
+            try {
+                bridge.triggerWindowJSEvent("selectraSharedMediaLoading");
+            } catch (Exception ignored) {
+            }
+        }
+
+        Future<?> future = SHARE_INGEST_EXECUTOR.submit(() -> {
+            try {
+                boolean hasAllFiles = hasAllFilesPermissionStatic(appCtx);
+                String sessionId = "shared-" + Long.toString(System.currentTimeMillis(), 36) + "-" + Long.toString(mySeq, 36);
+                File stageDir = new File(new File(appCtx.getCacheDir(), SHARED_CACHE_ROOT_DIR), sessionId);
+
+                JSONArray filesArr = new JSONArray();
+                boolean allResolvedToStorage = true;
+                boolean hasStagedCopies = false;
+                String commonParentPath = null;
+                String commonParentName = null;
+                boolean hasSingleCommonParent = true;
+                Set<String> usedStageNamesLower = new HashSet<>();
+                byte[] copyBuf = new byte[65536];
+
+                for (int i = 0; i < sharedUris.size(); i++) {
+                    Uri uri = sharedUris.get(i);
+                    if (uri == null) continue;
+                    try {
+                        SharedUriMeta meta = querySharedUriMeta(resolver, uri);
+                        File realFile = tryResolveRealFileForSharedUri(appCtx, resolver, uri, meta, hasAllFiles);
+
+                        if (realFile != null) {
+                            String name = realFile.getName();
+                            String mime = !meta.mimeType.isEmpty() ? meta.mimeType : guessMimeTypeForFileName(name);
+                            if (!isSupportedPhotoEntry(name, mime)) {
+                                continue;
+                            }
+                            String canonicalFilePath;
+                            try {
+                                canonicalFilePath = realFile.getCanonicalPath();
+                            } catch (Exception e) {
+                                canonicalFilePath = realFile.getAbsolutePath();
+                            }
+                            File parent = realFile.getParentFile();
+                            if (parent != null) {
+                                String parentCanon;
+                                try {
+                                    parentCanon = parent.getCanonicalPath();
+                                } catch (Exception e) {
+                                    parentCanon = parent.getAbsolutePath();
+                                }
+                                if (commonParentPath == null) {
+                                    commonParentPath = parentCanon;
+                                    commonParentName = parent.getName();
+                                } else if (!commonParentPath.equals(parentCanon)) {
+                                    hasSingleCommonParent = false;
+                                }
+                            } else {
+                                hasSingleCommonParent = false;
+                            }
+
+                            long tsMs = meta.dateTakenMs > 0L
+                                ? meta.dateTakenMs
+                                : (realFile.lastModified() > 0L ? realFile.lastModified() : System.currentTimeMillis());
+
+                            JSONObject item = new JSONObject();
+                            item.put("id", "shared:" + sessionId + ":" + Integer.toUnsignedString(canonicalFilePath.hashCode(), 36) + ":" + i);
+                            item.put("uri", Uri.fromFile(realFile).toString());
+                            item.put("name", name);
+                            item.put("relativePath", name);
+                            item.put("mimeType", mime);
+                            item.put("sizeBytes", realFile.length());
+                            item.put("lastModifiedMs", tsMs);
+                            filesArr.put(item);
+                            continue;
+                        }
+
+                        // Fallback: stage content:// stream into dedicated app cache session directory
+                        String mime = meta.mimeType;
+                        if (mime.toLowerCase(Locale.ROOT).startsWith("video/")) {
+                            continue;
+                        }
+                        String safeName = sanitizeSharedFileName(meta.displayName, mime, i);
+                        if (mime.isEmpty()) {
+                            mime = guessMimeTypeForFileName(safeName);
+                        }
+                        if (!isSupportedPhotoEntry(safeName, mime)) {
+                            continue;
+                        }
+
+                        if (!stageDir.exists()) {
+                            stageDir.mkdirs();
+                        }
+                        String finalName = safeName;
+                        if (usedStageNamesLower.contains(finalName.toLowerCase(Locale.ROOT))) {
+                            int dot = safeName.lastIndexOf('.');
+                            String stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+                            String ext = dot > 0 ? safeName.substring(dot) : "";
+                            int suffix = 2;
+                            while (usedStageNamesLower.contains((stem + "_" + suffix + ext).toLowerCase(Locale.ROOT)) && suffix < 1000) {
+                                suffix++;
+                            }
+                            finalName = stem + "_" + suffix + ext;
+                        }
+                        usedStageNamesLower.add(finalName.toLowerCase(Locale.ROOT));
+
+                        File stagedFile = new File(stageDir, finalName);
+                        boolean copied = false;
+                        try (InputStream in = resolver.openInputStream(uri);
+                             OutputStream out = new FileOutputStream(stagedFile)) {
+                            if (in == null) continue;
+                            int read;
+                            while ((read = in.read(copyBuf)) != -1) {
+                                out.write(copyBuf, 0, read);
+                            }
+                            out.flush();
+                            copied = stagedFile.length() > 0L;
+                        } catch (Exception copyEx) {
+                            copied = false;
+                        }
+
+                        if (!copied) {
+                            if (stagedFile.exists()) stagedFile.delete();
+                            continue;
+                        }
+
+                        long tsMs = meta.dateTakenMs > 0L
+                            ? meta.dateTakenMs
+                            : (meta.dateModifiedSec > 0L ? meta.dateModifiedSec * 1000L : System.currentTimeMillis());
+                        try {
+                            stagedFile.setLastModified(tsMs);
+                        } catch (Exception ignored) {
+                        }
+
+                        allResolvedToStorage = false;
+                        hasStagedCopies = true;
+                        hasSingleCommonParent = false;
+
+                        JSONObject item = new JSONObject();
+                        item.put("id", "shared:" + sessionId + ":s" + i + ":" + Integer.toUnsignedString(finalName.hashCode(), 36));
+                        item.put("uri", Uri.fromFile(stagedFile).toString());
+                        item.put("name", finalName);
+                        item.put("relativePath", finalName);
+                        item.put("mimeType", mime);
+                        item.put("sizeBytes", stagedFile.length());
+                        item.put("lastModifiedMs", tsMs);
+                        filesArr.put(item);
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                if (filesArr.length() == 0) {
+                    deleteRecursiveQuietly(stageDir);
+                    if (bridge != null) {
+                        try {
+                            bridge.triggerWindowJSEvent("selectraSharedMediaEmpty");
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    return;
+                }
+
+                JSONObject sessionObj = new JSONObject();
+                sessionObj.put("folderId", sessionId);
+                String folderName = (allResolvedToStorage && hasSingleCommonParent && commonParentName != null && !commonParentName.trim().isEmpty())
+                    ? ("Sdílené · " + commonParentName.trim())
+                    : ("Sdílené fotky (" + filesArr.length() + ")");
+                sessionObj.put("folderName", folderName);
+                if (allResolvedToStorage && hasSingleCommonParent && commonParentName != null && !commonParentName.trim().isEmpty()) {
+                    sessionObj.put("sourceFolderName", commonParentName.trim());
+                }
+                if (allResolvedToStorage && hasSingleCommonParent && commonParentPath != null && !commonParentPath.isEmpty()) {
+                    sessionObj.put("folderPath", commonParentPath);
+                }
+                sessionObj.put("isSharedSession", true);
+                sessionObj.put("allResolvedToStorage", allResolvedToStorage);
+                sessionObj.put("hasStagedCopies", hasStagedCopies);
+                sessionObj.put("sharedCount", filesArr.length());
+                sessionObj.put("updatedAtMs", System.currentTimeMillis());
+                sessionObj.put("files", filesArr);
+
+                persistSharedSession(appCtx, sessionObj);
+
+                synchronized (SHARED_SESSION_LOCK) {
+                    if (SHARE_SESSION_SEQ.get() == mySeq) {
+                        pendingSharedSessionJson = sessionObj;
+                    }
+                }
+
+                if (bridge != null) {
+                    try {
+                        bridge.triggerWindowJSEvent("selectraSharedMedia");
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+                if (bridge != null) {
+                    try {
+                        bridge.triggerWindowJSEvent("selectraSharedMediaEmpty");
+                    } catch (Exception ignored2) {
+                    }
+                }
+            }
+        });
+
+        synchronized (SHARED_SESSION_LOCK) {
+            pendingSharedIngestFuture = future;
+        }
+        return true;
+    }
+
+    @PluginMethod
+    public void consumePendingSharedSession(PluginCall call) {
+        ioExecutor.execute(() -> {
+            Future<?> inFlight;
+            synchronized (SHARED_SESSION_LOCK) {
+                inFlight = pendingSharedIngestFuture;
+            }
+            if (inFlight != null && !inFlight.isDone()) {
+                try {
+                    inFlight.get(20, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+            JSONObject session;
+            synchronized (SHARED_SESSION_LOCK) {
+                session = pendingSharedSessionJson;
+                pendingSharedSessionJson = null;
+            }
+            JSObject ret = new JSObject();
+            if (session != null) {
+                try {
+                    ret.put("session", new JSObject(session.toString()));
+                } catch (Exception e) {
+                    ret.put("session", JSObject.NULL);
+                }
+            } else {
+                ret.put("session", JSObject.NULL);
+            }
+            call.resolve(ret);
+        });
     }
 }

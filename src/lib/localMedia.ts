@@ -22,6 +22,11 @@ export interface NativePickResult {
   folderId: string;
   folderName: string;
   folderPath?: string;
+  isSharedSession?: boolean;
+  sourceFolderName?: string;
+  allResolvedToStorage?: boolean;
+  hasStagedCopies?: boolean;
+  sharedCount?: number;
   files: NativePhotoDescriptor[];
 }
 
@@ -412,6 +417,7 @@ export interface FrameCullNativeBridge {
   ): Promise<boolean>;
   clearCompletedBackgroundJobs?(): Promise<NativeBackgroundJobRecord[]>;
   consumePendingOpenTab?(): Promise<string | null>;
+  consumePendingSharedSession?(): Promise<NativePickResult | null>;
   onBackgroundJobsUpdated?(
     listener: (event: NativeBackgroundJobsEvent) => void
   ): Promise<() => void>;
@@ -750,18 +756,39 @@ export async function streamAndroidNativePickResult(
   onBatch: LocalStreamBatchCallback,
   signal: AbortSignal
 ): Promise<void> {
+  const isSharedSession = Boolean(
+    res.isSharedSession || res.folderId?.startsWith('shared-')
+  );
+  const canSubfolderInShared = Boolean(
+    res.allResolvedToStorage && res.folderPath && res.folderPath.trim().length > 0
+  );
+  const canPermanentDeleteInShared = Boolean(res.allResolvedToStorage);
+
   const capabilities: SourceCapabilities = {
     sourceKind: 'android-saf',
-    canTrashSubfolder: true,
-    canPermanentDelete: true,
+    canTrashSubfolder: isSharedSession ? canSubfolderInShared : true,
+    canPermanentDelete: isSharedSession ? canPermanentDeleteInShared : true,
     isReadOnlyFallback: false,
     supportsDirectoryPicker: true,
   };
 
+  const sharedDisplayName = isSharedSession
+    ? res.sourceFolderName && res.sourceFolderName.trim().length > 0
+      ? tr(
+          `Sdílené · ${res.sourceFolderName.trim()}`,
+          `Shared · ${res.sourceFolderName.trim()}`
+        )
+      : tr(
+          `Sdílené fotky (${res.files.length})`,
+          `Shared photos (${res.files.length})`
+        )
+    : res.folderName || tr('SD karta / Složka', 'SD Card / Folder');
+
   const folder: DriveFolder = {
     id: res.folderId,
-    name: res.folderName || tr('SD karta / Složka', 'SD Card / Folder'),
+    name: sharedDisplayName,
     ...(res.folderPath ? { folderPath: res.folderPath } : {}),
+    ...(isSharedSession ? { isSharedSession: true } : {}),
     sourceKind: 'android-saf',
     capabilities,
   };

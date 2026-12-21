@@ -82,16 +82,21 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
     folder?.sourceKind || trashFiles[0]?.sourceKind || 'drive';
   const capabilities = folder?.capabilities;
   const isDrive = sourceKind === 'drive';
+  const canTrashSubfolder = isDrive || capabilities?.canTrashSubfolder !== false;
+  const canPermanentDelete =
+    isDrive || capabilities?.canPermanentDelete !== false;
   const isReadOnlyLocal =
     !isDrive &&
-    (sourceKind === 'local-file' || Boolean(capabilities?.isReadOnlyFallback));
+    (sourceKind === 'local-file' ||
+      Boolean(capabilities?.isReadOnlyFallback) ||
+      !canPermanentDelete);
   const isAndroidSaf = sourceKind === 'android-saf';
 
   useEffect(() => {
     if (isOpen) {
       setSelectedIds(new Set(trashFiles.map((f) => f.id)));
       setFormatFilter('all');
-      setDeleteMode('trash');
+      setDeleteMode(canTrashSubfolder ? 'trash' : 'permanent');
       setConfirmPermanent(false);
       setVisibleLimit(100);
       setIsProcessing(false);
@@ -100,7 +105,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
       setProgress({ done: 0, total: 0 });
       setSummary(null);
     }
-  }, [isOpen, trashFiles]);
+  }, [isOpen, trashFiles, canTrashSubfolder]);
 
   const { standardFiles, rawFiles, rawLabel, jpgLabel } = useMemo(() => {
     const std: DrivePhotoFile[] = [];
@@ -504,7 +509,13 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
           </div>
 
           {/* Mode Selection: Safe Trash vs Permanent Delete */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {!isReadOnlyLocal && (
+          <div
+            className={`grid grid-cols-1 ${
+              canTrashSubfolder ? 'sm:grid-cols-2' : ''
+            } gap-2.5`}
+          >
+            {canTrashSubfolder && (
             <button
               type="button"
               disabled={isProcessing}
@@ -546,6 +557,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
                 </p>
               </div>
             </button>
+            )}
 
             <button
               type="button"
@@ -575,6 +587,7 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
               </div>
             </button>
           </div>
+          )}
 
           {deleteMode === 'permanent' && !isReadOnlyLocal && (
             <label className="flex items-start gap-3 rounded-xl border border-rose-500/50 bg-rose-500/10 p-3.5 text-xs text-rose-100 cursor-pointer">
@@ -603,10 +616,15 @@ export const FinishTrashModal: React.FC<FinishTrashModalProps> = ({
           {isReadOnlyLocal && (
             <div className="rounded-xl border border-zinc-800 bg-[#09090B] p-4 space-y-3">
               <p className="text-xs text-zinc-300 leading-relaxed">
-                {t(
-                  'U jednotlivě vybraných fotografií bez přímého přístupu ke složce nelze soubory mazat hromadně přímo v úložišti. Můžete si stáhnout textový seznam souborů určených ke smazání:',
-                  'Individually picked files without folder access cannot be batch-deleted directly on disk. You can download a text list of files marked for deletion:'
-                )}
+                {folder?.isSharedSession
+                  ? t(
+                      'U sdílených fotografií bez přímého přístupu k původním souborům v úložišti nelze mazat originály přímo v galerii. Pro přímé mazání povolte v kartě Úložiště přístup k souborům, nebo si stáhněte seznam označených souborů:',
+                      'Original gallery files cannot be deleted from this shared selection without direct storage access. Enable storage access in the Storage tab to delete originals directly, or download a list of marked files:'
+                    )
+                  : t(
+                      'U jednotlivě vybraných fotografií bez přímého přístupu ke složce nelze soubory mazat hromadně přímo v úložišti. Můžete si stáhnout textový seznam souborů určených ke smazání:',
+                      'Individually picked files without folder access cannot be batch-deleted directly on disk. You can download a text list of files marked for deletion:'
+                    )}
               </p>
 
               <div className="flex">

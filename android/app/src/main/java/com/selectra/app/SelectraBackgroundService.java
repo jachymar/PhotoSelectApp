@@ -803,7 +803,9 @@ public class SelectraBackgroundService extends Service {
         }
 
         String fsPath = SelectraNativePlugin.getPersistedFsPathStatic(this, targetFolderId);
-        boolean useDirectFs = (fsPath != null && !fsPath.isEmpty()) || SelectraNativePlugin.isFileSchemeUriStatic(firstUri);
+        Uri explicitTargetSafTree = SelectraNativePlugin.resolveTreeUriStatic(this, targetFolderId, "");
+        boolean useDirectFs = (fsPath != null && !fsPath.isEmpty())
+            || (explicitTargetSafTree == null && SelectraNativePlugin.isFileSchemeUriStatic(firstUri));
 
         if (useDirectFs) {
             File baseDir = (fsPath != null && !fsPath.isEmpty()) ? new File(fsPath) : null;
@@ -980,6 +982,7 @@ public class SelectraBackgroundService extends Service {
 
         byte[] copyBuf = new byte[65536];
         List<String> chunkProcessedIds = new ArrayList<>();
+        List<String> deletedLocalPaths = new ArrayList<>();
 
         for (int i = 0; i < items.length(); i++) {
             if (isJobCancelled(jobId)) {
@@ -994,10 +997,23 @@ public class SelectraBackgroundService extends Service {
             String uriStr = optCleanString(item, "uri", "");
             String photoId = optCleanString(item, "id", "");
             try {
-                Uri srcUri = Uri.parse(uriStr);
-                String[] meta = SelectraNativePlugin.queryNameAndMimeStatic(resolver, srcUri);
-                String fileName = meta[0];
-                String mimeType = meta[1];
+                boolean srcIsFile = SelectraNativePlugin.isFileSchemeUriStatic(uriStr);
+                File srcFile = srcIsFile ? SelectraNativePlugin.resolveFileFromUriStatic(uriStr) : null;
+                Uri srcUri = srcIsFile ? null : Uri.parse(uriStr);
+
+                String fileName;
+                String mimeType;
+                if (srcIsFile) {
+                    if (srcFile == null || !srcFile.exists() || !srcFile.isFile()) {
+                        throw new Exception(isEn ? "Source file was not found." : "Zdrojový soubor nebyl nalezen.");
+                    }
+                    fileName = srcFile.getName();
+                    mimeType = SelectraNativePlugin.guessMimeTypeForFileName(fileName);
+                } else {
+                    String[] meta = SelectraNativePlugin.queryNameAndMimeStatic(resolver, srcUri);
+                    fileName = meta[0];
+                    mimeType = meta[1];
+                }
                 String lowerKey = fileName.trim().toLowerCase(Locale.ROOT);
 
                 if (skipDuplicates && existingLower.contains(lowerKey)) {
@@ -1007,7 +1023,7 @@ public class SelectraBackgroundService extends Service {
                 }
 
                 boolean movedAtomically = false;
-                if (deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                if (!srcIsFile && deleteSourceAfter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     try {
                         Uri parentUri = baseDocUri;
                         String srcDocId = DocumentsContract.getDocumentId(srcUri);
@@ -1031,7 +1047,7 @@ public class SelectraBackgroundService extends Service {
                         throw new Exception(isEn ? "Failed to create target file." : "Nepodařilo se vytvořit cílový soubor.");
                     }
                     boolean copyOk = false;
-                    try (InputStream in = resolver.openInputStream(srcUri);
+                    try (InputStream in = srcIsFile ? new FileInputStream(srcFile) : resolver.openInputStream(srcUri);
                          OutputStream out = resolver.openOutputStream(destUri, "w")) {
                         if (in == null || out == null) {
                             throw new Exception(isEn ? "Cannot open file stream." : "Nelze otevřít datový proud souboru.");
@@ -1051,7 +1067,13 @@ public class SelectraBackgroundService extends Service {
                         }
                     }
                     if (deleteSourceAfter) {
-                        DocumentsContract.deleteDocument(resolver, srcUri);
+                        if (srcIsFile) {
+                            if (srcFile.delete()) {
+                                deletedLocalPaths.add(srcFile.getAbsolutePath());
+                            }
+                        } else {
+                            DocumentsContract.deleteDocument(resolver, srcUri);
+                        }
                     }
                 }
 
@@ -1079,6 +1101,12 @@ public class SelectraBackgroundService extends Service {
             }
         }
 
+        if (!deletedLocalPaths.isEmpty()) {
+            try {
+                MediaScannerConnection.scanFile(this, deletedLocalPaths.toArray(new String[0]), null, null);
+            } catch (Exception ignored) {
+            }
+        }
         finalizeJob(job, isEn);
     }
 

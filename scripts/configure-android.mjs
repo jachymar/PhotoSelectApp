@@ -69,6 +69,7 @@ const requiredMethods = [
   'retryBackgroundJob',
   'clearCompletedBackgroundJobs',
   'ensureNotificationPermission',
+  'consumePendingSharedSession',
 ];
 const missingMethods = requiredMethods.filter(
   (name) => !pluginSrc.includes(`public void ${name}(`)
@@ -143,23 +144,32 @@ public class MainActivity extends BridgeActivity {
             }
         });
 
-        handleNotificationLaunchIntent(getIntent());
+        handleIncomingIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleNotificationLaunchIntent(intent);
+        handleIncomingIntent(intent);
     }
 
-    private void handleNotificationLaunchIntent(Intent intent) {
+    private void handleIncomingIntent(Intent intent) {
         if (intent == null) return;
         String openTab = intent.getStringExtra(SelectraBackgroundService.EXTRA_OPEN_TAB);
         if (SelectraBackgroundService.TAB_MENU_PROCESSES.equals(openTab)) {
             SelectraNativePlugin.pendingOpenTab = openTab;
             if (getBridge() != null) {
                 getBridge().triggerWindowJSEvent("selectraOpenProcesses");
+            }
+            return;
+        }
+
+        String action = intent.getAction();
+        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            boolean accepted = SelectraNativePlugin.handleIncomingShareIntent(this, intent, getBridge());
+            if (accepted) {
+                intent.setAction(null);
             }
         }
     }
@@ -286,6 +296,26 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace(
       '<application',
       '<application\n        android:requestLegacyExternalStorage="true"'
+    );
+  }
+  if (!manifest.includes('android.intent.action.SEND_MULTIPLE')) {
+    manifest = manifest.replace(
+      '            </intent-filter>\n\n        </activity>',
+      `            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+        </activity>`
     );
   }
   if (!manifest.includes('SelectraBackgroundService')) {

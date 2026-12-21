@@ -401,7 +401,8 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
         item.folderId.startsWith('fs-') ||
         item.folderId.startsWith('fs:') ||
         item.folderId.startsWith('saf-') ||
-        item.folderId.startsWith('saf:'))
+        item.folderId.startsWith('saf:') ||
+        item.folderId.startsWith('shared-'))
     ) {
       setReopeningId(item.folderId);
       try {

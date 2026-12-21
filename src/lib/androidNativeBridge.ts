@@ -171,6 +171,9 @@ interface SelectraNativePluginContract {
     jobs: NativeBackgroundJobRecord[];
   }>;
   consumePendingOpenTab(): Promise<{ tab?: string | null }>;
+  consumePendingSharedSession(): Promise<{
+    session?: (NativePickResult & { cancelled?: boolean }) | null;
+  }>;
   addListener(
     eventName: 'backgroundJobsUpdated',
     listenerFunc: (event: NativeBackgroundJobsEvent) => void
@@ -288,6 +291,17 @@ export function initAndroidNativeBridge(): void {
         folderId: res.folderId,
         folderName: res.folderName || tr('Lokální složka', 'Local folder'),
         ...(res.folderPath ? { folderPath: res.folderPath } : {}),
+        ...(res.isSharedSession ? { isSharedSession: true } : {}),
+        ...(res.sourceFolderName ? { sourceFolderName: res.sourceFolderName } : {}),
+        ...(typeof res.allResolvedToStorage === 'boolean'
+          ? { allResolvedToStorage: res.allResolvedToStorage }
+          : {}),
+        ...(typeof res.hasStagedCopies === 'boolean'
+          ? { hasStagedCopies: res.hasStagedCopies }
+          : {}),
+        ...(typeof res.sharedCount === 'number'
+          ? { sharedCount: res.sharedCount }
+          : {}),
         files: Array.isArray(res.files) ? res.files : [],
       };
     },
@@ -594,6 +608,36 @@ export function initAndroidNativeBridge(): void {
       try {
         const res = await SelectraNative.consumePendingOpenTab();
         return res?.tab || null;
+      } catch {
+        return null;
+      }
+    },
+
+    async consumePendingSharedSession() {
+      try {
+        const res = await SelectraNative.consumePendingSharedSession();
+        const session = res?.session;
+        if (!session || session.cancelled || !session.folderId) return null;
+        return {
+          folderId: session.folderId,
+          folderName:
+            session.folderName || tr('Sdílené fotky', 'Shared photos'),
+          ...(session.folderPath ? { folderPath: session.folderPath } : {}),
+          isSharedSession: true,
+          ...(session.sourceFolderName
+            ? { sourceFolderName: session.sourceFolderName }
+            : {}),
+          ...(typeof session.allResolvedToStorage === 'boolean'
+            ? { allResolvedToStorage: session.allResolvedToStorage }
+            : {}),
+          ...(typeof session.hasStagedCopies === 'boolean'
+            ? { hasStagedCopies: session.hasStagedCopies }
+            : {}),
+          ...(typeof session.sharedCount === 'number'
+            ? { sharedCount: session.sharedCount }
+            : {}),
+          files: Array.isArray(session.files) ? session.files : [],
+        };
       } catch {
         return null;
       }
