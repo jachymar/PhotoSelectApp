@@ -3,6 +3,8 @@ import { tr } from './i18n';
 import type { PluginListenerHandle } from '@capacitor/core';
 import type {
   FrameCullNativeBridge,
+  ListGalleryAlbumsResult,
+  ListGalleryPhotosResult,
   ListStorageRootsResult,
   LocalDirectoryListing,
   LocalStoragePermissionStatus,
@@ -45,6 +47,21 @@ interface SelectraNativePluginContract {
     docId?: string;
     folderName?: string;
     folderPath?: string;
+    recursive?: boolean;
+  }): Promise<NativePickResult & { cancelled?: boolean }>;
+  listGalleryAlbums(options: {
+    forceRefresh?: boolean;
+  }): Promise<ListGalleryAlbumsResult>;
+  listGalleryPhotos(options: {
+    albumPath?: string;
+    monthKey?: string;
+    offset?: number;
+    limit?: number;
+    forceRefresh?: boolean;
+  }): Promise<ListGalleryPhotosResult>;
+  openGalleryAllPhotos(options: {
+    anchorPhotoId?: string;
+    forceRefresh?: boolean;
   }): Promise<NativePickResult & { cancelled?: boolean }>;
   pickDirectoryTree(): Promise<NativePickResult & { cancelled?: boolean }>;
   listPersistedFolders(): Promise<{ folders: NativePersistedFolderInfo[] }>;
@@ -264,6 +281,60 @@ export function initAndroidNativeBridge(): void {
       };
     },
 
+    async listGalleryAlbums(params) {
+      const res = await SelectraNative.listGalleryAlbums({
+        forceRefresh: Boolean(params?.forceRefresh),
+      });
+      return {
+        hasAllFilesAccess: Boolean(res?.hasAllFilesAccess),
+        totalPhotoCount:
+          typeof res?.totalPhotoCount === 'number' ? res.totalPhotoCount : 0,
+        albums: Array.isArray(res?.albums) ? res.albums : [],
+      };
+    },
+
+    async listGalleryPhotos(params) {
+      const res = await SelectraNative.listGalleryPhotos({
+        ...(params?.albumPath ? { albumPath: params.albumPath } : {}),
+        ...(params?.monthKey ? { monthKey: params.monthKey } : {}),
+        ...(typeof params?.offset === 'number' ? { offset: params.offset } : {}),
+        ...(typeof params?.limit === 'number' ? { limit: params.limit } : {}),
+        forceRefresh: Boolean(params?.forceRefresh),
+      });
+      return {
+        hasAllFilesAccess: Boolean(res?.hasAllFilesAccess),
+        totalCount: typeof res?.totalCount === 'number' ? res.totalCount : 0,
+        filteredCount:
+          typeof res?.filteredCount === 'number' ? res.filteredCount : 0,
+        offset: typeof res?.offset === 'number' ? res.offset : 0,
+        hasMore: Boolean(res?.hasMore),
+        nextOffset: typeof res?.nextOffset === 'number' ? res.nextOffset : 0,
+        months: Array.isArray(res?.months) ? res.months : [],
+        photos: Array.isArray(res?.photos) ? res.photos : [],
+      };
+    },
+
+    async openGalleryAllPhotos(params) {
+      const res = await SelectraNative.openGalleryAllPhotos({
+        ...(params?.anchorPhotoId
+          ? { anchorPhotoId: params.anchorPhotoId }
+          : {}),
+        forceRefresh: Boolean(params?.forceRefresh),
+      });
+      if (!res || res.cancelled || !res.folderId) return null;
+      return {
+        folderId: res.folderId,
+        folderName: res.folderName || tr('Všechny fotky', 'All Photos'),
+        ...(res.folderPath ? { folderPath: res.folderPath } : {}),
+        isGalleryAll: true,
+        sortOrder: res.sortOrder || 'newest-first',
+        ...(typeof res.totalInGallery === 'number'
+          ? { totalInGallery: res.totalInGallery }
+          : {}),
+        files: Array.isArray(res.files) ? res.files : [],
+      };
+    },
+
     async pickDirectoryTree() {
       const res = await SelectraNative.pickDirectoryTree();
       if (!res || res.cancelled || !res.folderId) return null;
@@ -292,6 +363,11 @@ export function initAndroidNativeBridge(): void {
         folderName: res.folderName || tr('Lokální složka', 'Local folder'),
         ...(res.folderPath ? { folderPath: res.folderPath } : {}),
         ...(res.isSharedSession ? { isSharedSession: true } : {}),
+        ...(res.isGalleryAll ? { isGalleryAll: true } : {}),
+        ...(res.sortOrder ? { sortOrder: res.sortOrder } : {}),
+        ...(typeof res.totalInGallery === 'number'
+          ? { totalInGallery: res.totalInGallery }
+          : {}),
         ...(res.sourceFolderName ? { sourceFolderName: res.sourceFolderName } : {}),
         ...(typeof res.allResolvedToStorage === 'boolean'
           ? { allResolvedToStorage: res.allResolvedToStorage }

@@ -1300,9 +1300,10 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
         buildShotItems(settledPhotos, {
           pairEnabled: pairSelectEnabled,
           formatFilter,
-        })
+        }),
+        folder.sortOrder === 'newest-first' ? 'desc' : 'asc'
       ),
-    [settledPhotos, pairSelectEnabled, formatFilter]
+    [settledPhotos, pairSelectEnabled, formatFilter, folder.sortOrder]
   );
 
   // Buffer incoming Drive/local batches smoothly so background streaming never stutters active swipes or series comparison

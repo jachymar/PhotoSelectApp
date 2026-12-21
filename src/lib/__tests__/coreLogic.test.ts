@@ -11,10 +11,17 @@ import {
   UploadedPhotoBatchItem,
 } from '../googlePhotosApi';
 import {
+  buildShotItems,
   mergeManualAndAutoSeries,
+  orderShotsChronologically,
   PhotoBurstGroup,
   PhotoShotItem,
 } from '../burstGrouping';
+import {
+  formatMonthChipLabel,
+  getLocalizedAlbumName,
+  groupGalleryPhotosByDay,
+} from '../galleryUtils';
 
 function makePhoto(id: string, name: string, takenAtMs: number): DrivePhotoFile {
   const stem = name.replace(/\.[^.]+$/, '');
@@ -189,5 +196,102 @@ describe('mergeManualAndAutoSeries', () => {
       merged[1].shots.map((s) => s.id),
       ['s3', 's4']
     );
+  });
+});
+
+describe('buildShotItems folder-scoped pairing', () => {
+  it('pairs JPG+RAW within the same folder but not across different albums', () => {
+    const camJpg: DrivePhotoFile = {
+      ...makePhoto('cam-jpg', 'IMG_0001.JPG', 1000),
+      relativePath: 'DCIM/Camera/IMG_0001.JPG',
+    };
+    const camRaw: DrivePhotoFile = {
+      ...makePhoto('cam-raw', 'IMG_0001.CR3', 1000),
+      fileExtension: 'cr3',
+      isRaw: true,
+      relativePath: 'DCIM/Camera/IMG_0001.CR3',
+    };
+    const tripJpg: DrivePhotoFile = {
+      ...makePhoto('trip-jpg', 'IMG_0001.JPG', 2000),
+      relativePath: 'Pictures/Trip/IMG_0001.JPG',
+    };
+
+    const shots = buildShotItems([camJpg, camRaw, tripJpg], {
+      pairEnabled: true,
+      formatFilter: 'all',
+    });
+
+    assert.equal(shots.length, 2);
+    assert.equal(shots[0].isPaired, true);
+    assert.deepEqual(
+      shots[0].files.map((f) => f.id),
+      ['cam-jpg', 'cam-raw']
+    );
+    assert.equal(shots[1].isPaired, false);
+    assert.deepEqual(
+      shots[1].files.map((f) => f.id),
+      ['trip-jpg']
+    );
+  });
+});
+
+describe('orderShotsChronologically direction', () => {
+  it('orders shots newest-first when direction is desc', () => {
+    const s1 = makeShot('s1', 'A.JPG', 1000);
+    const s2 = makeShot('s2', 'B.JPG', 3000);
+    const s3 = makeShot('s3', 'C.JPG', 2000);
+    assert.deepEqual(
+      orderShotsChronologically([s1, s2, s3], 'desc').map((s) => s.id),
+      ['s2', 's3', 's1']
+    );
+    assert.deepEqual(
+      orderShotsChronologically([s1, s2, s3], 'asc').map((s) => s.id),
+      ['s1', 's3', 's2']
+    );
+  });
+});
+
+describe('galleryUtils', () => {
+  it('localizes standard camera, screenshots, and downloads albums', () => {
+    assert.equal(getLocalizedAlbumName('Camera', 'DCIM/Camera', 'cs'), 'Fotoaparát');
+    assert.equal(getLocalizedAlbumName('Camera', 'DCIM/Camera', 'en'), 'Camera');
+    assert.equal(
+      getLocalizedAlbumName('Screenshots', 'Pictures/Screenshots', 'cs'),
+      'Snímky obrazovky'
+    );
+    assert.equal(getLocalizedAlbumName('Download', 'Download', 'cs'), 'Stažené');
+    assert.equal(getLocalizedAlbumName('Dovolená', 'Pictures/Dovolená', 'cs'), 'Dovolená');
+  });
+
+  it('formats month chip labels with year only for non-current years', () => {
+    assert.equal(formatMonthChipLabel(2026, 12, 2026, 'cs'), 'Pro');
+    assert.equal(formatMonthChipLabel(2025, 11, 2026, 'cs'), 'Lis 2025');
+    assert.equal(formatMonthChipLabel(2026, 12, 2026, 'en'), 'Dec');
+  });
+
+  it('groups photos by local day with Today, Yesterday, and Unknown date labels', () => {
+    const now = new Date(2026, 11, 21, 15, 0, 0).getTime();
+    const todayTs = new Date(2026, 11, 21, 9, 0, 0).getTime();
+    const yesterdayTs = new Date(2026, 11, 20, 18, 0, 0).getTime();
+    const olderTs = new Date(2026, 11, 10, 12, 0, 0).getTime();
+
+    const groups = groupGalleryPhotosByDay(
+      [
+        { id: '1', lastModifiedMs: todayTs },
+        { id: '2', lastModifiedMs: todayTs - 1000 },
+        { id: '3', lastModifiedMs: yesterdayTs },
+        { id: '4', lastModifiedMs: olderTs },
+        { id: '5', lastModifiedMs: 0 },
+      ],
+      now,
+      'cs'
+    );
+
+    assert.equal(groups.length, 4);
+    assert.equal(groups[0].label, 'Dnes');
+    assert.equal(groups[0].items.length, 2);
+    assert.equal(groups[1].label, 'Včera');
+    assert.equal(groups[2].dayKey, '2026-12-10');
+    assert.equal(groups[3].label, 'Bez data');
   });
 });

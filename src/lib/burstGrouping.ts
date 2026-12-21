@@ -77,19 +77,26 @@ export function buildShotItems(
     return items;
   }
 
-  // Group all active photos by stem while preserving discovery order
+  // Group all active photos by folder-scoped stem (so identical camera names across
+  // different albums never merge into a single pair) while preserving discovery order.
   const byStem = new Map<string, DrivePhotoFile[]>();
   for (const file of activePhotos) {
-    const list = byStem.get(file.stem);
+    const rel = file.relativePath || '';
+    const lastSlash = rel.lastIndexOf('/');
+    const pairKey =
+      lastSlash >= 0
+        ? `${rel.slice(0, lastSlash).toLowerCase()}/${file.stem.toLowerCase()}`
+        : file.stem;
+    const list = byStem.get(pairKey);
     if (list) {
       list.push(file);
     } else {
-      byStem.set(file.stem, [file]);
+      byStem.set(pairKey, [file]);
     }
   }
 
   const shots: PhotoShotItem[] = [];
-  for (const [stem, groupFiles] of byStem.entries()) {
+  for (const groupFiles of byStem.values()) {
     const undecided = groupFiles.filter((f) => !decidedIds.has(f.id));
     if (undecided.length === 0) continue;
 
@@ -123,7 +130,7 @@ export function buildShotItems(
 
     shots.push({
       id: primary.id,
-      stem,
+      stem: primary.stem,
       primary,
       files: undecided,
       totalBytes: undecided.reduce((sum, f) => sum + (f.sizeBytes || 0), 0),
@@ -150,13 +157,16 @@ function getSortTimestampMs(shot: PhotoShotItem): number | null {
 }
 
 /**
- * Orders shots chronologically oldest-first by EXIF takenAtMs (falling back to modifiedTime
+ * Orders shots chronologically by EXIF takenAtMs (falling back to modifiedTime
  * while EXIF enriches), with natural path/name tie-breaking.
+ * Defaults to oldest-first ('asc'); pass 'desc' for newest-first gallery timelines.
  */
 export function orderShotsChronologically(
-  shots: PhotoShotItem[]
+  shots: PhotoShotItem[],
+  direction: 'asc' | 'desc' = 'asc'
 ): PhotoShotItem[] {
   if (shots.length <= 1) return shots;
+  const desc = direction === 'desc';
   return [...shots]
     .map((shot, originalIdx) => ({
       shot,
@@ -167,7 +177,7 @@ export function orderShotsChronologically(
       const ta = a.sortMs;
       const tb = b.sortMs;
       if (ta !== null && tb !== null) {
-        if (ta !== tb) return ta - tb;
+        if (ta !== tb) return desc ? tb - ta : ta - tb;
         const pa = a.shot.primary.relativePath || a.shot.primary.name;
         const pb = b.shot.primary.relativePath || b.shot.primary.name;
         return pa.localeCompare(pb, undefined, {

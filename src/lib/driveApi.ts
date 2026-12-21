@@ -20,6 +20,8 @@ export interface DriveFolder {
   modifiedTime?: string;
   shared?: boolean;
   isSharedSession?: boolean;
+  isGalleryAll?: boolean;
+  sortOrder?: 'oldest-first' | 'newest-first';
   sourceKind?: MediaSourceKind;
   capabilities?: SourceCapabilities;
 }

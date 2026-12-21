@@ -23,11 +23,60 @@ export interface NativePickResult {
   folderName: string;
   folderPath?: string;
   isSharedSession?: boolean;
+  isGalleryAll?: boolean;
+  sortOrder?: 'oldest-first' | 'newest-first';
+  totalInGallery?: number;
   sourceFolderName?: string;
   allResolvedToStorage?: boolean;
   hasStagedCopies?: boolean;
   sharedCount?: number;
   files: NativePhotoDescriptor[];
+}
+
+export interface GalleryPhotoItem extends NativePhotoDescriptor {
+  albumId: string;
+  albumName: string;
+  albumPath: string;
+  albumRelativePath: string;
+  isRaw: boolean;
+  fileExtension: string;
+}
+
+export interface GalleryAlbumInfo {
+  id: string;
+  name: string;
+  path: string;
+  relativePath: string;
+  volumeType: 'internal' | 'sd' | 'usb';
+  volumeLabel: string;
+  photoCount: number;
+  rawCount: number;
+  latestModifiedMs: number;
+  coverPhoto?: GalleryPhotoItem | null;
+}
+
+export interface GalleryMonthBucket {
+  monthKey: string;
+  year: number;
+  month: number;
+  count: number;
+}
+
+export interface ListGalleryAlbumsResult {
+  hasAllFilesAccess: boolean;
+  totalPhotoCount: number;
+  albums: GalleryAlbumInfo[];
+}
+
+export interface ListGalleryPhotosResult {
+  hasAllFilesAccess: boolean;
+  totalCount: number;
+  filteredCount: number;
+  offset: number;
+  hasMore: boolean;
+  nextOffset: number;
+  months: GalleryMonthBucket[];
+  photos: GalleryPhotoItem[];
 }
 
 export interface NativeBatchOpResult {
@@ -316,6 +365,21 @@ export interface FrameCullNativeBridge {
     docId?: string;
     folderName?: string;
     folderPath?: string;
+    recursive?: boolean;
+  }): Promise<NativePickResult | null>;
+  listGalleryAlbums?(params?: {
+    forceRefresh?: boolean;
+  }): Promise<ListGalleryAlbumsResult>;
+  listGalleryPhotos?(params?: {
+    albumPath?: string;
+    monthKey?: string;
+    offset?: number;
+    limit?: number;
+    forceRefresh?: boolean;
+  }): Promise<ListGalleryPhotosResult>;
+  openGalleryAllPhotos?(params?: {
+    anchorPhotoId?: string;
+    forceRefresh?: boolean;
   }): Promise<NativePickResult | null>;
   pickDirectoryTree(): Promise<NativePickResult | null>;
   listPersistedFolders?(): Promise<NativePersistedFolderInfo[]>;
@@ -754,10 +818,14 @@ function buildPhotoFromLocalFile(
 export async function streamAndroidNativePickResult(
   res: NativePickResult,
   onBatch: LocalStreamBatchCallback,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options?: { priorityShotId?: string }
 ): Promise<void> {
   const isSharedSession = Boolean(
     res.isSharedSession || res.folderId?.startsWith('shared-')
+  );
+  const isGalleryAll = Boolean(
+    res.isGalleryAll || res.folderId === 'gallery-all'
   );
   const canSubfolderInShared = Boolean(
     res.allResolvedToStorage && res.folderPath && res.folderPath.trim().length > 0
@@ -766,39 +834,58 @@ export async function streamAndroidNativePickResult(
 
   const capabilities: SourceCapabilities = {
     sourceKind: 'android-saf',
-    canTrashSubfolder: isSharedSession ? canSubfolderInShared : true,
-    canPermanentDelete: isSharedSession ? canPermanentDeleteInShared : true,
+    canTrashSubfolder: isGalleryAll
+      ? false
+      : isSharedSession
+        ? canSubfolderInShared
+        : true,
+    canPermanentDelete: isGalleryAll
+      ? true
+      : isSharedSession
+        ? canPermanentDeleteInShared
+        : true,
     isReadOnlyFallback: false,
     supportsDirectoryPicker: true,
   };
 
-  const sharedDisplayName = isSharedSession
-    ? res.sourceFolderName && res.sourceFolderName.trim().length > 0
-      ? tr(
-          `Sdílené · ${res.sourceFolderName.trim()}`,
-          `Shared · ${res.sourceFolderName.trim()}`
-        )
-      : tr(
-          `Sdílené fotky (${res.files.length})`,
-          `Shared photos (${res.files.length})`
-        )
-    : res.folderName || tr('SD karta / Složka', 'SD Card / Folder');
+  const displayName = isGalleryAll
+    ? tr('Všechny fotky', 'All Photos')
+    : isSharedSession
+      ? res.sourceFolderName && res.sourceFolderName.trim().length > 0
+        ? tr(
+            `Sdílené · ${res.sourceFolderName.trim()}`,
+            `Shared · ${res.sourceFolderName.trim()}`
+          )
+        : tr(
+            `Sdílené fotky (${res.files.length})`,
+            `Shared photos (${res.files.length})`
+          )
+      : res.folderName || tr('SD karta / Složka', 'SD Card / Folder');
+
+  const sortOrder: 'oldest-first' | 'newest-first' = isGalleryAll
+    ? res.sortOrder || 'newest-first'
+    : res.sortOrder || 'oldest-first';
 
   const folder: DriveFolder = {
     id: res.folderId,
-    name: sharedDisplayName,
+    name: displayName,
     ...(res.folderPath ? { folderPath: res.folderPath } : {}),
     ...(isSharedSession ? { isSharedSession: true } : {}),
+    ...(isGalleryAll ? { isGalleryAll: true } : {}),
+    ...(sortOrder === 'newest-first' ? { sortOrder: 'newest-first' } : {}),
     sourceKind: 'android-saf',
     capabilities,
   };
 
-  // Sort oldest-first using lastModifiedMs (grouping close camera bursts by natural path/name)
+  const newestFirst = sortOrder === 'newest-first';
+  // Transitive 4-second bucket comparator (matches SelectraHelpers.comparePhotoEntries)
   const rawItems = [...res.files].sort((a, b) => {
     const ta = a.lastModifiedMs ?? 0;
     const tb = b.lastModifiedMs ?? 0;
-    if (ta > 0 && tb > 0 && Math.abs(ta - tb) > 4000) {
-      return ta - tb;
+    const ba = ta > 0 ? Math.floor(ta / 4000) : 0;
+    const bb = tb > 0 ? Math.floor(tb / 4000) : 0;
+    if (ba !== bb) {
+      return newestFirst ? bb - ba : ba - bb;
     }
     const pa = a.relativePath || a.name;
     const pb = b.relativePath || b.name;
@@ -807,77 +894,96 @@ export async function streamAndroidNativePickResult(
       sensitivity: 'base',
     });
   });
+
+  const toPhotoFile = (item: NativePhotoDescriptor): DrivePhotoFile | null => {
+    const check = isSupportedPhoto({
+      name: item.name,
+      mimeType: item.mimeType,
+    });
+    if (!check.supported) return null;
+    const rel = item.relativePath || item.name;
+    if (isTopLevelOrNestedIgnored(rel)) return null;
+    return {
+      id: item.id || `saf:${hashString(item.uri)}`,
+      name: item.name,
+      stem: getFileStem(item.name),
+      mimeType: item.mimeType || '',
+      sizeBytes: item.sizeBytes || 0,
+      modifiedTime: item.lastModifiedMs
+        ? new Date(item.lastModifiedMs).toISOString()
+        : undefined,
+      fileExtension: check.ext,
+      isRaw: check.isRaw,
+      takenAtMs: null,
+      sourceKind: 'android-saf',
+      nativeUri: item.uri,
+      relativePath: rel,
+    };
+  };
+
+  // Priority windowing: when jumping to a photo deeper in the list, emit a window
+  // centered on that photo as batch #1 (keeping adjacent JPG+RAW pairs intact), then
+  // stream the remaining items around it.
+  let orderedQueue = rawItems;
+  const priorityShotId = options?.priorityShotId;
+  if (priorityShotId && rawItems.length > LOCAL_INITIAL_BATCH_SIZE) {
+    const pIdx = rawItems.findIndex((it) => it.id === priorityShotId);
+    if (pIdx >= LOCAL_INITIAL_BATCH_SIZE) {
+      let winStart = Math.max(
+        0,
+        Math.min(
+          pIdx - Math.floor(LOCAL_INITIAL_BATCH_SIZE / 2),
+          rawItems.length - LOCAL_INITIAL_BATCH_SIZE
+        )
+      );
+      let winEnd = Math.min(rawItems.length, winStart + LOCAL_INITIAL_BATCH_SIZE);
+
+      const startStem = getFileStem(rawItems[winStart].name);
+      for (let i = 0; i < 2 && winStart > 0; i++) {
+        if (getFileStem(rawItems[winStart - 1].name) !== startStem) break;
+        winStart--;
+      }
+      const endStem = getFileStem(rawItems[winEnd - 1].name);
+      for (let i = 0; i < 2 && winEnd < rawItems.length; i++) {
+        if (getFileStem(rawItems[winEnd].name) !== endStem) break;
+        winEnd++;
+      }
+
+      orderedQueue = [
+        ...rawItems.slice(winStart, winEnd),
+        ...rawItems.slice(0, winStart),
+        ...rawItems.slice(winEnd),
+      ];
+    }
+  }
+
   let cursor = 0;
   let pageNumber = 0;
   let totalDiscovered = 0;
 
-  while (cursor < rawItems.length && !signal.aborted) {
+  while (cursor < orderedQueue.length && !signal.aborted) {
     const targetSize =
       pageNumber === 0 ? LOCAL_INITIAL_BATCH_SIZE : LOCAL_BACKGROUND_BATCH_SIZE;
     const batch: DrivePhotoFile[] = [];
 
-    while (cursor < rawItems.length && batch.length < targetSize) {
-      const item = rawItems[cursor++];
-      const check = isSupportedPhoto({
-        name: item.name,
-        mimeType: item.mimeType,
-      });
-      if (!check.supported) continue;
-      const rel = item.relativePath || item.name;
-      if (isTopLevelOrNestedIgnored(rel)) continue;
-
-      batch.push({
-        id: item.id || `saf:${hashString(item.uri)}`,
-        name: item.name,
-        stem: getFileStem(item.name),
-        mimeType: item.mimeType || '',
-        sizeBytes: item.sizeBytes || 0,
-        modifiedTime: item.lastModifiedMs
-          ? new Date(item.lastModifiedMs).toISOString()
-          : undefined,
-        fileExtension: check.ext,
-        isRaw: check.isRaw,
-        takenAtMs: null,
-        sourceKind: 'android-saf',
-        nativeUri: item.uri,
-        relativePath: rel,
-      });
+    while (cursor < orderedQueue.length && batch.length < targetSize) {
+      const converted = toPhotoFile(orderedQueue[cursor++]);
+      if (converted) batch.push(converted);
     }
 
     // Align stem pairs across batch boundary
     if (batch.length > 0) {
       const lastStem = batch[batch.length - 1].stem;
-      while (cursor < rawItems.length && batch.length < targetSize + 3) {
-        const peek = rawItems[cursor];
+      while (cursor < orderedQueue.length && batch.length < targetSize + 3) {
+        const peek = orderedQueue[cursor];
         if (getFileStem(peek.name) !== lastStem) break;
         cursor++;
-        const check = isSupportedPhoto({
-          name: peek.name,
-          mimeType: peek.mimeType,
-        });
-        if (!check.supported) continue;
-        const rel = peek.relativePath || peek.name;
-        if (isTopLevelOrNestedIgnored(rel)) continue;
-        batch.push({
-          id: peek.id || `saf:${hashString(peek.uri)}`,
-          name: peek.name,
-          stem: getFileStem(peek.name),
-          mimeType: peek.mimeType || '',
-          sizeBytes: peek.sizeBytes || 0,
-          modifiedTime: peek.lastModifiedMs
-            ? new Date(peek.lastModifiedMs).toISOString()
-            : undefined,
-          fileExtension: check.ext,
-          isRaw: check.isRaw,
-          takenAtMs: null,
-          sourceKind: 'android-saf',
-          nativeUri: peek.uri,
-          relativePath: rel,
-        });
+        const converted = toPhotoFile(peek);
+        if (converted) batch.push(converted);
       }
     }
 
-    const hasMore = cursor < rawItems.length;
+    const hasMore = cursor < orderedQueue.length;
     if (batch.length > 0 || !hasMore) {
       pageNumber++;
       totalDiscovered += batch.length;

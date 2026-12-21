@@ -2417,6 +2417,9 @@ public class SelectraBackgroundService extends Service {
         } catch (Exception ignored) {
         }
 
+        if ("local".equals(sourceKind) && succeeded > 0) {
+            SelectraNativePlugin.invalidateGalleryCache();
+        }
         persistAndBroadcastJob(job, null, false);
         postResultNotification(job, isEn);
     }

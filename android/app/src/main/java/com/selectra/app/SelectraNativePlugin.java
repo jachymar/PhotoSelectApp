@@ -84,7 +84,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -174,6 +176,198 @@ public class SelectraNativePlugin extends Plugin {
     private static final long RAW_THUMB_MAX_BYTES = 40L * 1024L * 1024L;
     private static final int RAW_PREVIEW_MAX_FILES = 200;
     private static final long RAW_PREVIEW_MAX_BYTES = 150L * 1024L * 1024L;
+    private static final long GALLERY_CACHE_TTL_MS = 60_000L;
+    private static final int MAX_GALLERY_DEPTH = 5;
+    private static final int MAX_GALLERY_DIRS = 1200;
+    private static final int MAX_GALLERY_PHOTOS = 40000;
+    private static final int MAX_OPEN_ALL_PHOTOS = 4000;
+    private static final String GALLERY_ALL_FOLDER_ID = "gallery-all";
+    private static final Object GALLERY_CACHE_LOCK = new Object();
+    private static volatile GallerySnapshot cachedGallerySnapshot = null;
+
+    static void invalidateGalleryCache() {
+        synchronized (GALLERY_CACHE_LOCK) {
+            cachedGallerySnapshot = null;
+        }
+    }
+
+    private static final class DirectVolumeInfo {
+        final String id;
+        final String name;
+        final String canonicalPath;
+        final String volumeType;
+
+        DirectVolumeInfo(String id, String name, String canonicalPath, String volumeType) {
+            this.id = id;
+            this.name = name;
+            this.canonicalPath = canonicalPath;
+            this.volumeType = volumeType;
+        }
+    }
+
+    private static final class GalleryPhotoRecord {
+        final String id;
+        final String uri;
+        final String name;
+        final String relativePath;
+        final String mimeType;
+        final long sizeBytes;
+        final long lastModifiedMs;
+        final String albumId;
+        final String albumName;
+        final String albumPath;
+        final String albumRelativePath;
+        final boolean isRaw;
+        final String fileExtension;
+        final String monthKey;
+        final int year;
+        final int month;
+
+        GalleryPhotoRecord(
+            String id,
+            String uri,
+            String name,
+            String relativePath,
+            String mimeType,
+            long sizeBytes,
+            long lastModifiedMs,
+            String albumId,
+            String albumName,
+            String albumPath,
+            String albumRelativePath,
+            boolean isRaw,
+            String fileExtension,
+            String monthKey,
+            int year,
+            int month
+        ) {
+            this.id = id;
+            this.uri = uri;
+            this.name = name;
+            this.relativePath = relativePath;
+            this.mimeType = mimeType;
+            this.sizeBytes = sizeBytes;
+            this.lastModifiedMs = lastModifiedMs;
+            this.albumId = albumId;
+            this.albumName = albumName;
+            this.albumPath = albumPath;
+            this.albumRelativePath = albumRelativePath;
+            this.isRaw = isRaw;
+            this.fileExtension = fileExtension;
+            this.monthKey = monthKey;
+            this.year = year;
+            this.month = month;
+        }
+
+        JSObject toGalleryJsObject() {
+            JSObject obj = new JSObject();
+            obj.put("id", id);
+            obj.put("uri", uri);
+            obj.put("name", name);
+            obj.put("relativePath", relativePath);
+            obj.put("mimeType", mimeType);
+            obj.put("sizeBytes", sizeBytes);
+            obj.put("lastModifiedMs", lastModifiedMs);
+            obj.put("albumId", albumId);
+            obj.put("albumName", albumName);
+            obj.put("albumPath", albumPath);
+            obj.put("albumRelativePath", albumRelativePath);
+            obj.put("isRaw", isRaw);
+            obj.put("fileExtension", fileExtension);
+            return obj;
+        }
+
+        JSObject toDescriptorJsObject() {
+            JSObject obj = new JSObject();
+            obj.put("id", id);
+            obj.put("uri", uri);
+            obj.put("name", name);
+            obj.put("relativePath", relativePath);
+            obj.put("mimeType", mimeType);
+            obj.put("sizeBytes", sizeBytes);
+            obj.put("lastModifiedMs", lastModifiedMs);
+            return obj;
+        }
+    }
+
+    private static final class GalleryAlbumRecord {
+        final String id;
+        final String name;
+        final String path;
+        final String relativePath;
+        final String volumeType;
+        final String volumeLabel;
+        final boolean isPrimaryCamera;
+        final int photoCount;
+        final int rawCount;
+        final long latestModifiedMs;
+        final GalleryPhotoRecord coverPhoto;
+        final List<GalleryPhotoRecord> photos;
+
+        GalleryAlbumRecord(
+            String id,
+            String name,
+            String path,
+            String relativePath,
+            String volumeType,
+            String volumeLabel,
+            boolean isPrimaryCamera,
+            int photoCount,
+            int rawCount,
+            long latestModifiedMs,
+            GalleryPhotoRecord coverPhoto,
+            List<GalleryPhotoRecord> photos
+        ) {
+            this.id = id;
+            this.name = name;
+            this.path = path;
+            this.relativePath = relativePath;
+            this.volumeType = volumeType;
+            this.volumeLabel = volumeLabel;
+            this.isPrimaryCamera = isPrimaryCamera;
+            this.photoCount = photoCount;
+            this.rawCount = rawCount;
+            this.latestModifiedMs = latestModifiedMs;
+            this.coverPhoto = coverPhoto;
+            this.photos = photos;
+        }
+
+        JSObject toJsObject() {
+            JSObject obj = new JSObject();
+            obj.put("id", id);
+            obj.put("name", name);
+            obj.put("path", path);
+            obj.put("relativePath", relativePath);
+            obj.put("volumeType", volumeType);
+            obj.put("volumeLabel", volumeLabel);
+            obj.put("photoCount", photoCount);
+            obj.put("rawCount", rawCount);
+            obj.put("latestModifiedMs", latestModifiedMs);
+            if (coverPhoto != null) {
+                obj.put("coverPhoto", coverPhoto.toGalleryJsObject());
+            }
+            return obj;
+        }
+    }
+
+    private static final class GallerySnapshot {
+        final long createdAtMs;
+        final List<GalleryAlbumRecord> albums;
+        final Map<String, GalleryAlbumRecord> albumsByPath;
+        final List<GalleryPhotoRecord> allPhotos;
+
+        GallerySnapshot(
+            long createdAtMs,
+            List<GalleryAlbumRecord> albums,
+            Map<String, GalleryAlbumRecord> albumsByPath,
+            List<GalleryPhotoRecord> allPhotos
+        ) {
+            this.createdAtMs = createdAtMs;
+            this.albums = albums;
+            this.albumsByPath = albumsByPath;
+            this.allPhotos = allPhotos;
+        }
+    }
 
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService networkExecutor = Executors.newFixedThreadPool(3);
@@ -367,15 +561,33 @@ public class SelectraNativePlugin extends Plugin {
     }
 
     private void savePersistedFsFolder(String folderId, String folderName, String canonicalPath) {
+        savePersistedFsFolder(folderId, folderName, canonicalPath, true);
+    }
+
+    private void savePersistedFsFolder(String folderId, String folderName, String canonicalPath, boolean recursive) {
         try {
             SharedPreferences prefs = getContext().getSharedPreferences(PREFS_FS, Context.MODE_PRIVATE);
             JSONObject obj = new JSONObject();
             obj.put("folderId", folderId);
             obj.put("folderName", folderName);
             obj.put("path", canonicalPath);
+            obj.put("recursive", recursive);
             obj.put("updatedAtMs", System.currentTimeMillis());
             prefs.edit().putString(folderId, obj.toString()).apply();
         } catch (Exception ignored) {
+        }
+    }
+
+    private boolean getPersistedFsRecursive(String folderId) {
+        if (folderId == null || folderId.isEmpty()) return true;
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_FS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(folderId, null);
+            if (raw == null) return true;
+            JSONObject obj = new JSONObject(raw);
+            return obj.optBoolean("recursive", true);
+        } catch (Exception e) {
+            return true;
         }
     }
 
@@ -620,6 +832,17 @@ public class SelectraNativePlugin extends Plugin {
         int depth,
         JSArray outFiles
     ) {
+        scanFileDirectoryRecursive(dir, folderId, relativePrefix, depth, 2, outFiles);
+    }
+
+    private void scanFileDirectoryRecursive(
+        File dir,
+        String folderId,
+        String relativePrefix,
+        int depth,
+        int maxDepth,
+        JSArray outFiles
+    ) {
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
@@ -627,13 +850,13 @@ public class SelectraNativePlugin extends Plugin {
             String name = child.getName();
             if (name == null || name.isEmpty() || name.startsWith(".")) continue;
             if (child.isDirectory()) {
-                if (depth < 2 && child.canRead()) {
+                if (depth < maxDepth && child.canRead()) {
                     String lower = name.trim().toLowerCase(Locale.ROOT);
                     if (!IGNORED_DIRS.contains(lower)) {
                         String nextPrefix = relativePrefix.isEmpty()
                             ? name
                             : (relativePrefix + "/" + name);
-                        scanFileDirectoryRecursive(child, folderId, nextPrefix, depth + 1, outFiles);
+                        scanFileDirectoryRecursive(child, folderId, nextPrefix, depth + 1, maxDepth, outFiles);
                     }
                 }
             } else if (child.isFile()) {
@@ -716,33 +939,513 @@ public class SelectraNativePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private List<DirectVolumeInfo> discoverDirectStorageVolumes() {
+        List<DirectVolumeInfo> result = new ArrayList<>();
+        if (!hasAllFilesPermission()) {
+            return result;
+        }
+        Set<String> seenPaths = new HashSet<>();
+
+        File primaryDir = Environment.getExternalStorageDirectory();
+        if (primaryDir != null && primaryDir.exists() && primaryDir.isDirectory()) {
+            String primaryPath;
+            try {
+                primaryPath = primaryDir.getCanonicalPath();
+            } catch (Exception e) {
+                primaryPath = primaryDir.getAbsolutePath();
+            }
+            seenPaths.add(primaryPath);
+            result.add(new DirectVolumeInfo("root-internal", "Interní úložiště", primaryPath, "internal"));
+        }
+
+        // Discover removable SD cards & mounted USB volumes via StorageManager (API 30+)
+        try {
+            StorageManager sm = (StorageManager) getContext().getSystemService(Context.STORAGE_SERVICE);
+            if (sm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                List<StorageVolume> volumes = sm.getStorageVolumes();
+                for (StorageVolume vol : volumes) {
+                    if (vol == null || vol.isPrimary()) continue;
+                    if (!Environment.MEDIA_MOUNTED.equals(vol.getState()) &&
+                        !Environment.MEDIA_MOUNTED_READ_ONLY.equals(vol.getState())) {
+                        continue;
+                    }
+                    File dir = vol.getDirectory();
+                    if (dir == null || !dir.exists() || !dir.isDirectory() || !dir.canRead()) {
+                        continue;
+                    }
+                    String volPath;
+                    try {
+                        volPath = dir.getCanonicalPath();
+                    } catch (Exception e) {
+                        volPath = dir.getAbsolutePath();
+                    }
+                    if (seenPaths.contains(volPath)) continue;
+                    seenPaths.add(volPath);
+
+                    String desc = vol.getDescription(getContext());
+                    if (desc == null || desc.trim().isEmpty()) {
+                        desc = dir.getName();
+                    }
+                    String lowerDesc = desc.toLowerCase(Locale.ROOT);
+                    String vType = lowerDesc.contains("usb") ? "usb" : "sd";
+                    String id = "root-vol-" + Integer.toUnsignedString(volPath.hashCode(), 36);
+                    result.add(new DirectVolumeInfo(id, desc.trim(), volPath, vType));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Fallback scan of /storage/* for additional removable cards/USB sticks
+        try {
+            File storageRoot = new File("/storage");
+            File[] mounted = storageRoot.listFiles();
+            if (mounted != null) {
+                for (File volDir : mounted) {
+                    if (volDir == null || !volDir.isDirectory() || !volDir.canRead()) continue;
+                    String name = volDir.getName();
+                    if (name == null || name.isEmpty()
+                        || "emulated".equalsIgnoreCase(name)
+                        || "self".equalsIgnoreCase(name)
+                        || "enc_emulated".equalsIgnoreCase(name)) {
+                        continue;
+                    }
+                    String volPath;
+                    try {
+                        volPath = volDir.getCanonicalPath();
+                    } catch (Exception e) {
+                        volPath = volDir.getAbsolutePath();
+                    }
+                    if (seenPaths.contains(volPath)) continue;
+                    seenPaths.add(volPath);
+
+                    String id = "root-vol-" + Integer.toUnsignedString(volPath.hashCode(), 36);
+                    result.add(new DirectVolumeInfo(id, "SD / USB (" + name + ")", volPath, "sd"));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        return result;
+    }
+
+    private GallerySnapshot getOrBuildGallerySnapshot(boolean forceRefresh) {
+        long now = System.currentTimeMillis();
+        synchronized (GALLERY_CACHE_LOCK) {
+            GallerySnapshot existing = cachedGallerySnapshot;
+            if (!forceRefresh && existing != null && (now - existing.createdAtMs) < GALLERY_CACHE_TTL_MS) {
+                return existing;
+            }
+        }
+
+        List<DirectVolumeInfo> volumes = discoverDirectStorageVolumes();
+        List<GalleryAlbumRecord> albums = new ArrayList<>();
+        Map<String, GalleryAlbumRecord> albumsByPath = new HashMap<>();
+        List<GalleryPhotoRecord> allPhotos = new ArrayList<>();
+        Set<String> visitedCanonicalDirs = new HashSet<>();
+        int[] dirCount = new int[] { 0 };
+        int[] totalPhotos = new int[] { 0 };
+        Calendar cal = Calendar.getInstance();
+
+        for (DirectVolumeInfo vol : volumes) {
+            File rootDir = new File(vol.canonicalPath);
+            if (!rootDir.exists() || !rootDir.isDirectory() || !rootDir.canRead()) continue;
+            scanGalleryVolumeDir(
+                rootDir,
+                vol,
+                "",
+                0,
+                visitedCanonicalDirs,
+                dirCount,
+                totalPhotos,
+                cal,
+                albums,
+                albumsByPath,
+                allPhotos
+            );
+        }
+
+        Collections.sort(albums, (a, b) -> SelectraHelpers.compareGalleryAlbums(
+            a.isPrimaryCamera,
+            a.latestModifiedMs,
+            a.photoCount,
+            a.name,
+            b.isPrimaryCamera,
+            b.latestModifiedMs,
+            b.photoCount,
+            b.name
+        ));
+
+        Collections.sort(allPhotos, (a, b) -> SelectraHelpers.comparePhotoEntries(
+            a.lastModifiedMs,
+            a.name,
+            b.lastModifiedMs,
+            b.name
+        ));
+
+        GallerySnapshot snapshot = new GallerySnapshot(
+            System.currentTimeMillis(),
+            albums,
+            albumsByPath,
+            allPhotos
+        );
+        synchronized (GALLERY_CACHE_LOCK) {
+            cachedGallerySnapshot = snapshot;
+        }
+        return snapshot;
+    }
+
+    private void scanGalleryVolumeDir(
+        File dir,
+        DirectVolumeInfo vol,
+        String relPathFromVolume,
+        int depth,
+        Set<String> visitedCanonicalDirs,
+        int[] dirCount,
+        int[] totalPhotos,
+        Calendar cal,
+        List<GalleryAlbumRecord> albums,
+        Map<String, GalleryAlbumRecord> albumsByPath,
+        List<GalleryPhotoRecord> allPhotos
+    ) {
+        if (dir == null || depth > MAX_GALLERY_DEPTH) return;
+        if (dirCount[0] >= MAX_GALLERY_DIRS || totalPhotos[0] >= MAX_GALLERY_PHOTOS) return;
+
+        String canonicalPath;
+        try {
+            canonicalPath = dir.getCanonicalPath();
+        } catch (Exception e) {
+            canonicalPath = dir.getAbsolutePath();
+        }
+        if (!visitedCanonicalDirs.add(canonicalPath)) return;
+
+        if (depth > 0 && new File(dir, ".nomedia").exists()) {
+            return;
+        }
+
+        dirCount[0]++;
+        File[] children;
+        try {
+            children = dir.listFiles();
+        } catch (Exception e) {
+            return;
+        }
+        if (children == null || children.length == 0) return;
+
+        String albumId = computeFsFolderId(canonicalPath);
+        boolean isVolumeRoot = relPathFromVolume == null || relPathFromVolume.isEmpty();
+        String albumName = isVolumeRoot ? vol.name : dir.getName();
+        if (albumName == null || albumName.isEmpty()) {
+            albumName = vol.name;
+        }
+        String albumDisplayRelPath = isVolumeRoot
+            ? vol.name
+            : ("internal".equals(vol.volumeType) ? relPathFromVolume : (vol.name + "/" + relPathFromVolume));
+
+        List<File> subDirs = new ArrayList<>();
+        List<GalleryPhotoRecord> dirPhotos = new ArrayList<>();
+        int rawCount = 0;
+        long latestMod = 0L;
+
+        for (File child : children) {
+            if (child == null) continue;
+            String name = child.getName();
+            if (name == null || name.isEmpty() || name.startsWith(".")) continue;
+            if (child.isDirectory()) {
+                if (depth < MAX_GALLERY_DEPTH && child.canRead() && !SelectraHelpers.shouldSkipGalleryDir(name, relPathFromVolume)) {
+                    subDirs.add(child);
+                }
+            } else if (child.isFile()) {
+                if (totalPhotos[0] >= MAX_GALLERY_PHOTOS) break;
+                String mime = guessMimeTypeForFileName(name);
+                if (!isSupportedPhotoEntry(name, mime)) continue;
+                String ext = getExtensionLower(name);
+                boolean isRaw = SelectraHelpers.isRawExtension(ext);
+                long lastMod = child.lastModified();
+                String monthKey = "";
+                int year = 0;
+                int month = 0;
+                if (lastMod > 0L) {
+                    cal.setTimeInMillis(lastMod);
+                    year = cal.get(Calendar.YEAR);
+                    month = cal.get(Calendar.MONTH) + 1;
+                    monthKey = String.format(Locale.US, "%04d-%02d", year, month);
+                }
+                if (isRaw) rawCount++;
+                if (lastMod > latestMod) latestMod = lastMod;
+
+                String photoRelPath = albumDisplayRelPath.isEmpty()
+                    ? name
+                    : (albumDisplayRelPath + "/" + name);
+                GalleryPhotoRecord rec = new GalleryPhotoRecord(
+                    "fs:" + albumId + ":" + name,
+                    Uri.fromFile(child).toString(),
+                    name,
+                    photoRelPath,
+                    mime,
+                    child.length(),
+                    lastMod,
+                    albumId,
+                    albumName,
+                    canonicalPath,
+                    albumDisplayRelPath,
+                    isRaw,
+                    ext,
+                    monthKey,
+                    year,
+                    month
+                );
+                dirPhotos.add(rec);
+                totalPhotos[0]++;
+            }
+        }
+
+        if (!dirPhotos.isEmpty()) {
+            Collections.sort(dirPhotos, (a, b) -> SelectraHelpers.comparePhotoEntries(
+                a.lastModifiedMs,
+                a.name,
+                b.lastModifiedMs,
+                b.name
+            ));
+            boolean isPrimaryCamera = "internal".equals(vol.volumeType)
+                && "dcim/camera".equalsIgnoreCase(relPathFromVolume);
+            GalleryAlbumRecord album = new GalleryAlbumRecord(
+                albumId,
+                albumName,
+                canonicalPath,
+                albumDisplayRelPath,
+                vol.volumeType,
+                vol.name,
+                isPrimaryCamera,
+                dirPhotos.size(),
+                rawCount,
+                latestMod,
+                dirPhotos.get(0),
+                dirPhotos
+            );
+            albums.add(album);
+            albumsByPath.put(canonicalPath, album);
+            allPhotos.addAll(dirPhotos);
+        }
+
+        for (File sub : subDirs) {
+            if (dirCount[0] >= MAX_GALLERY_DIRS || totalPhotos[0] >= MAX_GALLERY_PHOTOS) break;
+            String nextRel = isVolumeRoot ? sub.getName() : (relPathFromVolume + "/" + sub.getName());
+            scanGalleryVolumeDir(
+                sub,
+                vol,
+                nextRel,
+                depth + 1,
+                visitedCanonicalDirs,
+                dirCount,
+                totalPhotos,
+                cal,
+                albums,
+                albumsByPath,
+                allPhotos
+            );
+        }
+    }
+
+    private JSObject buildGalleryAllPickResult(String anchorPhotoId, boolean forceRefresh) {
+        GallerySnapshot snap = getOrBuildGallerySnapshot(forceRefresh);
+        List<GalleryPhotoRecord> all = snap.allPhotos;
+        int start = 0;
+        int end = all.size();
+        if (all.size() > MAX_OPEN_ALL_PHOTOS) {
+            int anchorIdx = -1;
+            if (anchorPhotoId != null && !anchorPhotoId.isEmpty()) {
+                for (int i = 0; i < all.size(); i++) {
+                    if (anchorPhotoId.equals(all.get(i).id)) {
+                        anchorIdx = i;
+                        break;
+                    }
+                }
+            }
+            start = SelectraHelpers.computeCenteredWindowStart(all.size(), anchorIdx, MAX_OPEN_ALL_PHOTOS);
+            end = Math.min(all.size(), start + MAX_OPEN_ALL_PHOTOS);
+        }
+
+        JSArray files = new JSArray();
+        for (int i = start; i < end; i++) {
+            files.put(all.get(i).toDescriptorJsObject());
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("folderId", GALLERY_ALL_FOLDER_ID);
+        ret.put("folderName", "Všechny fotky");
+        ret.put("folderPath", "Galerie · Všechny fotky");
+        ret.put("isGalleryAll", true);
+        ret.put("sortOrder", "newest-first");
+        ret.put("totalInGallery", all.size());
+        ret.put("files", files);
+        return ret;
+    }
+
+    @PluginMethod
+    public void listGalleryAlbums(PluginCall call) {
+        final boolean forceRefresh = Boolean.TRUE.equals(call.getBoolean("forceRefresh", false));
+        ioExecutor.execute(() -> {
+            try {
+                if (!hasAllFilesPermission()) {
+                    JSObject denied = new JSObject();
+                    denied.put("hasAllFilesAccess", false);
+                    denied.put("totalPhotoCount", 0);
+                    denied.put("albums", new JSArray());
+                    call.resolve(denied);
+                    return;
+                }
+                GallerySnapshot snap = getOrBuildGallerySnapshot(forceRefresh);
+                JSArray albumsArr = new JSArray();
+                for (GalleryAlbumRecord album : snap.albums) {
+                    albumsArr.put(album.toJsObject());
+                }
+                JSObject ret = new JSObject();
+                ret.put("hasAllFilesAccess", true);
+                ret.put("totalPhotoCount", snap.allPhotos.size());
+                ret.put("albums", albumsArr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Nepodařilo se načíst alba z galerie: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void listGalleryPhotos(PluginCall call) {
+        final String albumPathArg = call.getString("albumPath", "");
+        final String monthKeyArg = call.getString("monthKey", "");
+        final int rawOffset = call.getInt("offset", 0);
+        final int rawLimit = call.getInt("limit", 120);
+        final boolean forceRefresh = Boolean.TRUE.equals(call.getBoolean("forceRefresh", false));
+
+        final int offset = Math.max(0, rawOffset);
+        final int limit = Math.max(1, Math.min(500, rawLimit));
+
+        ioExecutor.execute(() -> {
+            try {
+                if (!hasAllFilesPermission()) {
+                    JSObject denied = new JSObject();
+                    denied.put("hasAllFilesAccess", false);
+                    denied.put("totalCount", 0);
+                    denied.put("filteredCount", 0);
+                    denied.put("offset", 0);
+                    denied.put("hasMore", false);
+                    denied.put("nextOffset", 0);
+                    denied.put("months", new JSArray());
+                    denied.put("photos", new JSArray());
+                    call.resolve(denied);
+                    return;
+                }
+
+                GallerySnapshot snap = getOrBuildGallerySnapshot(forceRefresh);
+                List<GalleryPhotoRecord> source;
+                if (albumPathArg != null && !albumPathArg.trim().isEmpty()) {
+                    String lookupPath = albumPathArg.trim();
+                    try {
+                        lookupPath = new File(lookupPath).getCanonicalPath();
+                    } catch (Exception ignored) {
+                    }
+                    GalleryAlbumRecord album = snap.albumsByPath.get(lookupPath);
+                    source = album != null ? album.photos : Collections.emptyList();
+                } else {
+                    source = snap.allPhotos;
+                }
+
+                LinkedHashMap<String, int[]> monthBuckets = new LinkedHashMap<>();
+                for (GalleryPhotoRecord rec : source) {
+                    if (rec.monthKey == null || rec.monthKey.isEmpty()) continue;
+                    int[] meta = monthBuckets.get(rec.monthKey);
+                    if (meta == null) {
+                        monthBuckets.put(rec.monthKey, new int[] { rec.year, rec.month, 1 });
+                    } else {
+                        meta[2]++;
+                    }
+                }
+
+                String activeMonth = monthKeyArg != null ? monthKeyArg.trim() : "";
+                List<GalleryPhotoRecord> filtered;
+                if (!activeMonth.isEmpty()) {
+                    filtered = new ArrayList<>();
+                    for (GalleryPhotoRecord rec : source) {
+                        if (activeMonth.equals(rec.monthKey)) {
+                            filtered.add(rec);
+                        }
+                    }
+                } else {
+                    filtered = source;
+                }
+
+                int safeOffset = Math.min(offset, filtered.size());
+                int end = Math.min(filtered.size(), safeOffset + limit);
+                JSArray photosArr = new JSArray();
+                for (int i = safeOffset; i < end; i++) {
+                    photosArr.put(filtered.get(i).toGalleryJsObject());
+                }
+
+                JSArray monthsArr = new JSArray();
+                for (Map.Entry<String, int[]> entry : monthBuckets.entrySet()) {
+                    int[] m = entry.getValue();
+                    JSObject mo = new JSObject();
+                    mo.put("monthKey", entry.getKey());
+                    mo.put("year", m[0]);
+                    mo.put("month", m[1]);
+                    mo.put("count", m[2]);
+                    monthsArr.put(mo);
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("hasAllFilesAccess", true);
+                ret.put("totalCount", source.size());
+                ret.put("filteredCount", filtered.size());
+                ret.put("offset", safeOffset);
+                ret.put("hasMore", end < filtered.size());
+                ret.put("nextOffset", end);
+                ret.put("months", monthsArr);
+                ret.put("photos", photosArr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("Nepodařilo se načíst fotografie z galerie: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openGalleryAllPhotos(PluginCall call) {
+        final String anchorPhotoId = call.getString("anchorPhotoId", "");
+        final boolean forceRefresh = Boolean.TRUE.equals(call.getBoolean("forceRefresh", false));
+        ioExecutor.execute(() -> {
+            try {
+                if (!hasAllFilesPermission()) {
+                    call.reject("Chybí oprávnění pro přístup ke všem souborům.");
+                    return;
+                }
+                call.resolve(buildGalleryAllPickResult(anchorPhotoId, forceRefresh));
+            } catch (Exception e) {
+                call.reject("Nepodařilo se otevřít všechny fotografie: " + e.getMessage(), e);
+            }
+        });
+    }
+
     @PluginMethod
     public void listStorageRoots(PluginCall call) {
         ioExecutor.execute(() -> {
             JSArray roots = new JSArray();
             JSArray shortcuts = new JSArray();
             boolean granted = hasAllFilesPermission();
-            Set<String> seenPaths = new HashSet<>();
 
             if (granted) {
+                for (DirectVolumeInfo vol : discoverDirectStorageVolumes()) {
+                    JSObject volObj = new JSObject();
+                    volObj.put("id", vol.id);
+                    volObj.put("kind", "file");
+                    volObj.put("name", vol.name);
+                    volObj.put("path", vol.canonicalPath);
+                    volObj.put("volumeType", vol.volumeType);
+                    roots.put(volObj);
+                }
+
                 File primaryDir = Environment.getExternalStorageDirectory();
                 if (primaryDir != null && primaryDir.exists() && primaryDir.isDirectory()) {
-                    String primaryPath;
-                    try {
-                        primaryPath = primaryDir.getCanonicalPath();
-                    } catch (Exception e) {
-                        primaryPath = primaryDir.getAbsolutePath();
-                    }
-                    seenPaths.add(primaryPath);
-
-                    JSObject internalRoot = new JSObject();
-                    internalRoot.put("id", "root-internal");
-                    internalRoot.put("kind", "file");
-                    internalRoot.put("name", "Interní úložiště");
-                    internalRoot.put("path", primaryPath);
-                    internalRoot.put("volumeType", "internal");
-                    roots.put(internalRoot);
-
                     String[][] quickDefs = new String[][] {
                         { "DCIM", "DCIM", "dcim" },
                         { "Pictures", "Pictures", "pictures" },
@@ -768,84 +1471,6 @@ public class SelectraNativePlugin extends Plugin {
                             shortcuts.put(sc);
                         }
                     }
-                }
-
-                // Discover removable SD cards & mounted USB volumes via StorageManager (API 30+)
-                try {
-                    StorageManager sm = (StorageManager) getContext().getSystemService(Context.STORAGE_SERVICE);
-                    if (sm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        List<StorageVolume> volumes = sm.getStorageVolumes();
-                        for (StorageVolume vol : volumes) {
-                            if (vol == null || vol.isPrimary()) continue;
-                            if (!Environment.MEDIA_MOUNTED.equals(vol.getState()) &&
-                                !Environment.MEDIA_MOUNTED_READ_ONLY.equals(vol.getState())) {
-                                continue;
-                            }
-                            File dir = vol.getDirectory();
-                            if (dir == null || !dir.exists() || !dir.isDirectory() || !dir.canRead()) {
-                                continue;
-                            }
-                            String volPath;
-                            try {
-                                volPath = dir.getCanonicalPath();
-                            } catch (Exception e) {
-                                volPath = dir.getAbsolutePath();
-                            }
-                            if (seenPaths.contains(volPath)) continue;
-                            seenPaths.add(volPath);
-
-                            String desc = vol.getDescription(getContext());
-                            if (desc == null || desc.trim().isEmpty()) {
-                                desc = dir.getName();
-                            }
-                            String lowerDesc = desc.toLowerCase(Locale.ROOT);
-                            String vType = lowerDesc.contains("usb") ? "usb" : "sd";
-
-                            JSObject extRoot = new JSObject();
-                            extRoot.put("id", "root-vol-" + Integer.toUnsignedString(volPath.hashCode(), 36));
-                            extRoot.put("kind", "file");
-                            extRoot.put("name", desc.trim());
-                            extRoot.put("path", volPath);
-                            extRoot.put("volumeType", vType);
-                            roots.put(extRoot);
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-
-                // Fallback scan of /storage/* for additional removable cards/USB sticks
-                try {
-                    File storageRoot = new File("/storage");
-                    File[] mounted = storageRoot.listFiles();
-                    if (mounted != null) {
-                        for (File volDir : mounted) {
-                            if (volDir == null || !volDir.isDirectory() || !volDir.canRead()) continue;
-                            String name = volDir.getName();
-                            if (name == null || name.isEmpty()
-                                || "emulated".equalsIgnoreCase(name)
-                                || "self".equalsIgnoreCase(name)
-                                || "enc_emulated".equalsIgnoreCase(name)) {
-                                continue;
-                            }
-                            String volPath;
-                            try {
-                                volPath = volDir.getCanonicalPath();
-                            } catch (Exception e) {
-                                volPath = volDir.getAbsolutePath();
-                            }
-                            if (seenPaths.contains(volPath)) continue;
-                            seenPaths.add(volPath);
-
-                            JSObject extRoot = new JSObject();
-                            extRoot.put("id", "root-vol-" + Integer.toUnsignedString(volPath.hashCode(), 36));
-                            extRoot.put("kind", "file");
-                            extRoot.put("name", "SD / USB (" + name + ")");
-                            extRoot.put("path", volPath);
-                            extRoot.put("volumeType", "sd");
-                            roots.put(extRoot);
-                        }
-                    }
-                } catch (Exception ignored) {
                 }
             }
 
@@ -1253,6 +1878,7 @@ public class SelectraNativePlugin extends Plugin {
         final String docIdArg = call.getString("docId", "");
         final String customName = call.getString("folderName", "");
         final String customFolderPath = call.getString("folderPath", "");
+        final boolean recursive = !Boolean.FALSE.equals(call.getBoolean("recursive", true));
 
         ioExecutor.execute(() -> {
             try {
@@ -1321,10 +1947,10 @@ public class SelectraNativePlugin extends Plugin {
                     ? customName.trim()
                     : (dir.getName() != null && !dir.getName().isEmpty() ? dir.getName() : "Lokální složka");
 
-                savePersistedFsFolder(folderId, folderName, canonicalPath);
+                savePersistedFsFolder(folderId, folderName, canonicalPath, recursive);
 
                 JSArray files = new JSArray();
-                scanFileDirectoryRecursive(dir, folderId, "", 0, files);
+                scanFileDirectoryRecursive(dir, folderId, "", 0, recursive ? 2 : 0, files);
 
                 JSObject ret = new JSObject();
                 ret.put("folderId", folderId);
@@ -1506,6 +2132,16 @@ public class SelectraNativePlugin extends Plugin {
                     return;
                 }
 
+                // 0b. Check unified Gallery "All Photos" timeline
+                if (GALLERY_ALL_FOLDER_ID.equals(folderId)) {
+                    if (!hasAllFilesPermission()) {
+                        call.reject("Chybí oprávnění pro přístup ke všem souborům.");
+                        return;
+                    }
+                    call.resolve(buildGalleryAllPickResult(null, false));
+                    return;
+                }
+
                 // 1. Check direct filesystem persisted folders first
                 String fsPath = getPersistedFsPath(folderId);
                 if (fsPath != null) {
@@ -1521,9 +2157,10 @@ public class SelectraNativePlugin extends Plugin {
                     String folderName = dir.getName() != null && !dir.getName().isEmpty()
                         ? dir.getName()
                         : "Lokální složka";
-                    savePersistedFsFolder(folderId, folderName, fsPath);
+                    boolean recursive = getPersistedFsRecursive(folderId);
+                    savePersistedFsFolder(folderId, folderName, fsPath, recursive);
                     JSArray files = new JSArray();
-                    scanFileDirectoryRecursive(dir, folderId, "", 0, files);
+                    scanFileDirectoryRecursive(dir, folderId, "", 0, recursive ? 2 : 0, files);
 
                     JSObject ret = new JSObject();
                     ret.put("folderId", folderId);
@@ -2936,6 +3573,9 @@ public class SelectraNativePlugin extends Plugin {
             }
         }
 
+        if (succeeded.length() > 0) {
+            invalidateGalleryCache();
+        }
         JSObject ret = new JSObject();
         ret.put("succeeded", succeeded);
         ret.put("failed", failed);
@@ -3123,6 +3763,9 @@ public class SelectraNativePlugin extends Plugin {
                 }
             }
 
+            if (succeeded.length() > 0) {
+                invalidateGalleryCache();
+            }
             JSObject ret = new JSObject();
             ret.put("succeeded", succeeded);
             ret.put("failed", failed);
@@ -3204,6 +3847,9 @@ public class SelectraNativePlugin extends Plugin {
                 }
             }
 
+            if (succeeded.length() > 0) {
+                invalidateGalleryCache();
+            }
             JSObject ret = new JSObject();
             ret.put("succeeded", succeeded);
             ret.put("failed", failed);

@@ -120,4 +120,69 @@ public class SelectraHelpersTest {
         assertEquals("O\\\\\\'Brien", SelectraHelpers.escapeDriveQueryLiteral("O\\'Brien"));
         assertEquals("Dovolená \\'26\\\\RAW", SelectraHelpers.escapeDriveQueryLiteral("Dovolená '26\\RAW"));
     }
+
+    @Test
+    public void isRawExtensionDetectsCameraRawFormatsOnly() {
+        assertTrue(SelectraHelpers.isRawExtension("CR3"));
+        assertTrue(SelectraHelpers.isRawExtension(".nef"));
+        assertTrue(SelectraHelpers.isRawExtension("arw"));
+        assertTrue(SelectraHelpers.isRawExtension("DNG"));
+        assertFalse(SelectraHelpers.isRawExtension("jpg"));
+        assertFalse(SelectraHelpers.isRawExtension("heic"));
+        assertFalse(SelectraHelpers.isRawExtension("png"));
+        assertFalse(SelectraHelpers.isRawExtension(""));
+        assertFalse(SelectraHelpers.isRawExtension(null));
+    }
+
+    @Test
+    public void shouldSkipGalleryDirFiltersSystemDirsAndAllowsAndroidMedia() {
+        assertFalse(SelectraHelpers.shouldSkipGalleryDir("media", "Android"));
+        assertTrue(SelectraHelpers.shouldSkipGalleryDir("data", "Android"));
+        assertTrue(SelectraHelpers.shouldSkipGalleryDir("obb", "Android"));
+        assertTrue(SelectraHelpers.shouldSkipGalleryDir(".thumbnails", "DCIM"));
+        assertTrue(SelectraHelpers.shouldSkipGalleryDir("_Vyrazene", "DCIM/Camera"));
+        assertTrue(SelectraHelpers.shouldSkipGalleryDir("Liked", "Pictures"));
+        assertTrue(SelectraHelpers.shouldSkipGalleryDir("Music", ""));
+        assertTrue(SelectraHelpers.shouldSkipGalleryDir("Ringtones", ""));
+        assertFalse(SelectraHelpers.shouldSkipGalleryDir("DCIM", ""));
+        assertFalse(SelectraHelpers.shouldSkipGalleryDir("Pictures", ""));
+        assertFalse(SelectraHelpers.shouldSkipGalleryDir("WhatsApp Images", "Android/media/com.whatsapp/WhatsApp/Media"));
+    }
+
+    @Test
+    public void compareGalleryAlbumsPinsCameraFirstAndSortsNewestFirst() {
+        assertTrue(SelectraHelpers.compareGalleryAlbums(
+            true, 100L, 5, "Camera",
+            false, 9999L, 500, "Downloads") < 0);
+        assertTrue(SelectraHelpers.compareGalleryAlbums(
+            false, 5000L, 10, "Beta",
+            false, 2000L, 100, "Alpha") < 0);
+        assertTrue(SelectraHelpers.compareGalleryAlbums(
+            false, 5000L, 20, "Zeta",
+            false, 5000L, 10, "Alpha") < 0);
+        assertTrue(SelectraHelpers.compareGalleryAlbums(
+            false, 5000L, 10, "Alpha",
+            false, 5000L, 10, "Beta") < 0);
+        assertEquals(0, SelectraHelpers.compareGalleryAlbums(
+            false, 5000L, 10, "Same",
+            false, 5000L, 10, "Same"));
+    }
+
+    @Test
+    public void computeCenteredWindowStartClampsSafely() {
+        assertEquals(0, SelectraHelpers.computeCenteredWindowStart(10, 5, 100));
+        assertEquals(0, SelectraHelpers.computeCenteredWindowStart(100, -1, 20));
+        assertEquals(0, SelectraHelpers.computeCenteredWindowStart(100, 3, 20));
+        assertEquals(40, SelectraHelpers.computeCenteredWindowStart(100, 50, 20));
+        assertEquals(80, SelectraHelpers.computeCenteredWindowStart(100, 99, 20));
+    }
+
+    @Test
+    public void formatYearMonthKeyHandlesValidAndMissingTimestamps() {
+        assertEquals("", SelectraHelpers.formatYearMonthKey(0L));
+        assertEquals("", SelectraHelpers.formatYearMonthKey(-10L));
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.set(2026, java.util.Calendar.DECEMBER, 15, 12, 0, 0);
+        assertEquals("2026-12", SelectraHelpers.formatYearMonthKey(cal.getTimeInMillis()));
+    }
 }

@@ -64,6 +64,9 @@ interface BreadcrumbNode {
 interface LocalFolderExplorerProps {
   localSummaries: Record<string, PersistedFolderSummary>;
   fixedMode?: WorkflowMode;
+  initialDirectoryPath?: string | null;
+  initialRootId?: string | null;
+  onInitialTargetConsumed?: () => void;
   onStartLocalStream: (
     starter: LocalStreamStarter,
     mode: WorkflowMode,
@@ -178,6 +181,9 @@ function isMobileWebBrowser(): boolean {
 export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
   localSummaries,
   fixedMode,
+  initialDirectoryPath,
+  initialRootId,
+  onInitialTargetConsumed,
   onStartLocalStream,
   onFolderOpened,
   onRegisterBackHandler,
@@ -426,6 +432,70 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
   useEffect(() => {
     void refreshRoots();
   }, [refreshRoots]);
+
+  useEffect(() => {
+    if (loadingRoots || (!initialDirectoryPath && !initialRootId)) return;
+    if (initialRootId) {
+      const targetRoot = roots.find((r) => r.id === initialRootId);
+      if (targetRoot) {
+        selectRootAndOpen(targetRoot);
+        onInitialTargetConsumed?.();
+        return;
+      }
+    }
+    if (initialDirectoryPath) {
+      const normTarget = initialDirectoryPath.replace(/\/+$/, '');
+      const matchingRoot =
+        roots.find((r) => {
+          if (!r.path) return false;
+          const rp = r.path.replace(/\/+$/, '');
+          return normTarget === rp || normTarget.startsWith(`${rp}/`);
+        }) ||
+        roots.find((r) => r.volumeType === 'internal') ||
+        roots[0];
+      if (matchingRoot) {
+        const rootPath = (matchingRoot.path || '').replace(/\/+$/, '');
+        const trail: BreadcrumbNode[] = [];
+        if (rootPath && normTarget.startsWith(`${rootPath}/`)) {
+          trail.push({
+            label: matchingRoot.name,
+            kind: matchingRoot.kind,
+            path: rootPath,
+          });
+          const relParts = normTarget
+            .slice(rootPath.length + 1)
+            .split('/')
+            .filter(Boolean);
+          let acc = rootPath;
+          for (const part of relParts) {
+            acc = `${acc}/${part}`;
+            trail.push({
+              label: part,
+              kind: matchingRoot.kind,
+              path: acc,
+            });
+          }
+        } else {
+          const dirName =
+            normTarget.split('/').filter(Boolean).pop() || matchingRoot.name;
+          trail.push({
+            label: dirName,
+            kind: matchingRoot.kind,
+            path: normTarget,
+          });
+        }
+        selectRootAndOpen(matchingRoot, trail);
+        onInitialTargetConsumed?.();
+      }
+    }
+  }, [
+    loadingRoots,
+    initialDirectoryPath,
+    initialRootId,
+    roots,
+    selectRootAndOpen,
+    onInitialTargetConsumed,
+  ]);
 
   // Auto-recheck Android All-Files Access when user returns from system Settings
   useEffect(() => {
@@ -959,7 +1029,14 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
             {
               folderName: res.folderName || target.name,
               launch: (onBatch, signal) =>
-                streamAndroidNativePickResult(res, onBatch, signal),
+                streamAndroidNativePickResult(
+                  res,
+                  onBatch,
+                  signal,
+                  explicitTarget?.shotId
+                    ? { priorityShotId: explicitTarget.shotId }
+                    : undefined
+                ),
             },
             mode,
             explicitTarget

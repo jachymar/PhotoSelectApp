@@ -4,7 +4,11 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Pure JVM helper utilities for Selectra's native Android layer.
@@ -12,6 +16,21 @@ import java.util.Locale;
  * and bounds checks can run directly in host JUnit tests.
  */
 final class SelectraHelpers {
+
+    private static final Set<String> RAW_EXTENSIONS = new HashSet<>(Arrays.asList(
+        "cr3", "cr2", "crw", "nef", "nrw", "arw", "sr2", "srf", "dng",
+        "raf", "orf", "rw2", "pef", "raw", "rwl", "iiq", "3fr"
+    ));
+
+    private static final Set<String> GALLERY_IGNORED_DIRS = new HashSet<>(Arrays.asList(
+        "liked", "_vyrazene", "_trash", ".trash", ".trashed",
+        "lost.dir", "system volume information", ".android_secure"
+    ));
+
+    private static final Set<String> ROOT_SKIP_DIRS = new HashSet<>(Arrays.asList(
+        "alarms", "audiobooks", "music", "notifications",
+        "podcasts", "recordings", "ringtones"
+    ));
 
     private SelectraHelpers() {
     }
@@ -148,5 +167,101 @@ final class SelectraHelpers {
             return "";
         }
         return raw.replace("\\", "\\\\").replace("'", "\\'");
+    }
+
+    /**
+     * Checks whether a file extension corresponds to a camera RAW format.
+     */
+    static boolean isRawExtension(String ext) {
+        if (ext == null || ext.isEmpty()) {
+            return false;
+        }
+        String clean = ext.trim().toLowerCase(Locale.ROOT);
+        if (clean.startsWith(".")) {
+            clean = clean.substring(1);
+        }
+        return RAW_EXTENSIONS.contains(clean);
+    }
+
+    /**
+     * Determines whether a directory should be skipped during gallery album scanning.
+     * Allows Android/media (e.g. WhatsApp media) while skipping Android/data, Android/obb,
+     * hidden directories, Selectra output/trash folders, and root audio/system directories.
+     */
+    static boolean shouldSkipGalleryDir(String dirName, String parentRelPath) {
+        if (dirName == null) {
+            return true;
+        }
+        String trimmed = dirName.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith(".")) {
+            return true;
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (GALLERY_IGNORED_DIRS.contains(lower)) {
+            return true;
+        }
+        String parent = parentRelPath == null ? "" : parentRelPath.trim();
+        if (parent.isEmpty()) {
+            return ROOT_SKIP_DIRS.contains(lower);
+        }
+        if ("android".equalsIgnoreCase(parent)) {
+            return !"media".equals(lower);
+        }
+        return false;
+    }
+
+    /**
+     * Transitive total-order comparator for gallery albums.
+     * Primary Camera album comes first, then newest modified, then larger photo count,
+     * then case-insensitive ascending name and exact name.
+     */
+    static int compareGalleryAlbums(
+        boolean aIsCamera,
+        long aLatestMs,
+        int aCount,
+        String aName,
+        boolean bIsCamera,
+        long bLatestMs,
+        int bCount,
+        String bName
+    ) {
+        if (aIsCamera != bIsCamera) {
+            return aIsCamera ? -1 : 1;
+        }
+        if (aLatestMs != bLatestMs) {
+            return Long.compare(bLatestMs, aLatestMs);
+        }
+        if (aCount != bCount) {
+            return Integer.compare(bCount, aCount);
+        }
+        String na = aName != null ? aName : "";
+        String nb = bName != null ? bName : "";
+        int cmp = na.compareToIgnoreCase(nb);
+        return cmp != 0 ? cmp : na.compareTo(nb);
+    }
+
+    /**
+     * Computes a clamped start index for a window of size maxWindow centered on anchorIndex.
+     */
+    static int computeCenteredWindowStart(int totalSize, int anchorIndex, int maxWindow) {
+        if (totalSize <= 0 || maxWindow <= 0 || totalSize <= maxWindow || anchorIndex < 0) {
+            return 0;
+        }
+        int start = anchorIndex - (maxWindow / 2);
+        return Math.max(0, Math.min(start, totalSize - maxWindow));
+    }
+
+    /**
+     * Formats an epoch timestamp as a local-timezone YYYY-MM key, or empty string if <= 0.
+     */
+    static String formatYearMonthKey(long epochMs) {
+        if (epochMs <= 0L) {
+            return "";
+        }
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(epochMs);
+        int year = cal.get(Calendar.YEAR);
+        int month = cal.get(Calendar.MONTH) + 1;
+        return String.format(Locale.US, "%04d-%02d", year, month);
     }
 }

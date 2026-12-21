@@ -1247,10 +1247,15 @@ export const FinishSelectionModal: React.FC<FinishSelectionModalProps> = ({
 
     if (destinationMode === 'external' && isAndroidSaf && !externalSafFolder) {
       setPermissionError(
-        t(
-          'Nejprve vyberte cílovou složku v úložišti (nebo přepněte na Podsložku v aktuální složce).',
-          'Select a destination folder in storage first (or switch to Subfolder in current folder).'
-        )
+        canUseSubfolder
+          ? t(
+              'Nejprve vyberte cílovou složku v úložišti (nebo přepněte na Podsložku v aktuální složce).',
+              'Select a destination folder in storage first (or switch to Subfolder in current folder).'
+            )
+          : t(
+              'Nejprve vyberte cílovou složku v úložišti.',
+              'Select a destination folder in storage first.'
+            )
       );
       return;
     }
