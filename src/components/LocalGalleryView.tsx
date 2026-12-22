@@ -55,6 +55,7 @@ interface LocalGalleryViewProps {
   onFolderOpened?: () => void;
   onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
   onOpenInFoldersTab: (options: { path?: string; rootId?: string }) => void;
+  onDrillStateChange?: (drilledIn: boolean) => void;
 }
 
 const PHOTOS_PAGE_SIZE = 120;
@@ -156,6 +157,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
   onFolderOpened,
   onRegisterBackHandler,
   onOpenInFoldersTab,
+  onDrillStateChange,
 }) => {
   const { lang, t, formatNumber, plural } = useI18n();
   const isNative = hasAndroidNativeBridge();
@@ -571,6 +573,14 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
     };
   }, [onRegisterBackHandler, mode, openedAlbum, activeMonthKey, handleCloseAlbum]);
 
+  useEffect(() => {
+    if (!onDrillStateChange) return;
+    onDrillStateChange(mode === 'albums' && Boolean(openedAlbum));
+    return () => {
+      onDrillStateChange(false);
+    };
+  }, [onDrillStateChange, mode, openedAlbum]);
+
   const handleRequestAllFiles = async () => {
     if (!window.FrameCullNative?.requestAllFilesAccess || requestingPermission) {
       return;
@@ -806,32 +816,32 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
     <div
       role="group"
       aria-label={t('Akce po klepnutí na fotku', 'Photo tap action')}
-      className="inline-flex items-center gap-0.5 p-0.5 rounded-xl border border-zinc-800 bg-[#09090B] shrink-0"
+      className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-zinc-800 bg-[#09090B] shrink-0"
     >
       <button
         type="button"
         onClick={() => setTapMode('select')}
         aria-pressed={tapMode === 'select'}
-        className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+        className={`min-h-[32px] px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
           tapMode === 'select'
             ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
             : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
         }`}
       >
-        <Star className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
+        <Star className="w-3 h-3 fill-current shrink-0" aria-hidden="true" />
         <span>{t('Výběr', 'Select')}</span>
       </button>
       <button
         type="button"
         onClick={() => setTapMode('delete')}
         aria-pressed={tapMode === 'delete'}
-        className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+        className={`min-h-[32px] px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
           tapMode === 'delete'
             ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
             : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
         }`}
       >
-        <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
         <span>{t('Mazání', 'Delete')}</span>
       </button>
     </div>
@@ -850,7 +860,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
           role="tab"
           aria-selected={activeMonthKey === ''}
           onClick={() => setActiveMonthKey('')}
-          className={`min-h-[36px] px-3 py-1.5 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+          className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
             activeMonthKey === ''
               ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
               : 'border-zinc-800 bg-[#141417] text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
@@ -867,14 +877,14 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
               role="tab"
               aria-selected={isActive}
               onClick={() => setActiveMonthKey(m.monthKey)}
-              className={`min-h-[36px] px-3 py-1.5 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
+              className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
                 isActive
                   ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
                   : 'border-zinc-800 bg-[#141417] text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
               }`}
             >
               {formatMonthChipLabel(m.year, m.month, currentYear, lang)}
-              <span className="ml-1.5 text-[10px] opacity-70">
+              <span className="ml-1 text-[10px] opacity-70">
                 {formatNumber(m.count)}
               </span>
             </button>
@@ -965,31 +975,29 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
     return (
       <section
         aria-label={localizedAlbumTitle}
-        className="space-y-3.5 sm:space-y-4"
+        className="space-y-3 sm:space-y-4"
       >
-        {/* Top Bar */}
-        <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-3 sm:p-4 space-y-3">
-          <div className="flex items-start justify-between gap-2.5">
-            <div className="flex items-start gap-2.5 min-w-0">
+        {/* Compact Top Bar */}
+        <div className="rounded-xl sm:rounded-2xl border border-zinc-800 bg-[#141417] p-2.5 sm:p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               {isAlbumMode && (
                 <button
                   type="button"
                   onClick={handleCloseAlbum}
                   aria-label={t('Zpět na alba', 'Back to albums')}
-                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-200 hover:text-white hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-200 hover:text-white hover:border-zinc-600 transition-colors shrink-0 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
                 </button>
               )}
               <div className="min-w-0">
-                <h2 className="font-display text-base sm:text-lg font-semibold text-zinc-100 break-words leading-tight">
+                <h2 className="font-display text-sm sm:text-lg font-semibold text-zinc-100 truncate leading-tight">
                   {localizedAlbumTitle}
                 </h2>
-                <p className="mt-0.5 text-xs text-zinc-400 tabular-nums leading-snug">
+                <p className="mt-0.5 text-[11px] sm:text-xs text-zinc-400 tabular-nums truncate">
                   {isAlbumMode && openedAlbum ? (
                     <>
-                      <span>{openedAlbum.relativePath}</span>
-                      {' · '}
                       {formatNumber(openedAlbum.photoCount)}{' '}
                       {plural(
                         openedAlbum.photoCount,
@@ -999,6 +1007,10 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                       {openedAlbum.rawCount > 0
                         ? ` · ${formatNumber(openedAlbum.rawCount)} RAW`
                         : ''}
+                      <span className="hidden sm:inline">
+                        {' · '}
+                        {openedAlbum.relativePath}
+                      </span>
                     </>
                   ) : (
                     <>
@@ -1039,7 +1051,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                   onClick={() => onOpenInFoldersTab({ path: openedAlbum.path })}
                   title={t('Otevřít ve Složkách', 'Open in Folders')}
                   aria-label={t('Otevřít ve Složkách', 'Open in Folders')}
-                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors cursor-pointer"
                 >
                   <FolderOpen className="w-4 h-4" />
                 </button>
@@ -1050,7 +1062,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                 disabled={refreshing || loadingPhotos}
                 title={t('Obnovit', 'Refresh')}
                 aria-label={t('Obnovit galerii', 'Refresh gallery')}
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors cursor-pointer disabled:opacity-50"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#09090B] text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw
                   className={`w-4 h-4 ${
@@ -1061,8 +1073,8 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
             </div>
           </div>
 
-          {/* Direct Launch Strip + Tap Mode Toggle */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2.5 border-t border-zinc-800/80">
+          {/* Direct Launch Strip + Compact Tap Mode Toggle */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
             <div className="grid grid-cols-2 sm:flex items-center gap-2">
               <button
                 type="button"
@@ -1072,14 +1084,10 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                     ? void handleLaunchAlbum(openedAlbum, 'select')
                     : void handleLaunchAllPhotos('select')
                 }
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                className="min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
               >
-                <Star className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
-                <span>
-                  {isAlbumMode
-                    ? t('Výběr alba', 'Select album')
-                    : t('Výběr ze všech', 'Select all')}
-                </span>
+                <Star className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current shrink-0" aria-hidden="true" />
+                <span>{t('Výběr', 'Select')}</span>
               </button>
 
               <button
@@ -1090,20 +1098,16 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                     ? void handleLaunchAlbum(openedAlbum, 'delete')
                     : void handleLaunchAllPhotos('delete')
                 }
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-500 text-white hover:bg-rose-400 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                className="min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-xl bg-rose-500 text-white hover:bg-rose-400 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
               >
-                <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {isAlbumMode
-                    ? t('Mazání v albu', 'Delete in album')
-                    : t('Mazání ze všech', 'Delete from all')}
-                </span>
+                <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                <span>{t('Mazání', 'Delete')}</span>
               </button>
             </div>
 
             <div className="flex items-center justify-between sm:justify-end gap-2">
               <span className="text-[11px] text-zinc-400 whitespace-nowrap">
-                {t('Klepnutí na fotku:', 'Tap photo:')}
+                {t('Klepnutí:', 'Tap:')}
               </span>
               {renderTapModeToggle()}
             </div>
@@ -1231,10 +1235,10 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
   return (
     <section
       aria-label={t('Alba v galerii', 'Gallery albums')}
-      className="space-y-3.5 sm:space-y-4"
+      className="space-y-2.5 sm:space-y-4"
     >
       {/* Toolbar: Search + Summary + Refresh + USB/SD */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5">
         <div className="relative flex-1 sm:max-w-sm">
           <Search
             className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -1245,7 +1249,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
             value={albumSearch}
             onChange={(e) => setAlbumSearch(e.target.value)}
             placeholder={t('Hledat album…', 'Search album…')}
-            className="w-full h-11 pl-9 pr-9 rounded-xl bg-[#141417] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+            className="w-full h-10 sm:h-11 pl-9 pr-9 rounded-xl bg-[#141417] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
           />
           {albumSearch && (
             <button
@@ -1277,7 +1281,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
             type="button"
             onClick={() => void handleAttachSaf()}
             disabled={attachingSaf}
-            className="min-h-[44px] px-3 py-2 rounded-xl border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <Usb className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
             <span>USB / SD</span>
@@ -1288,7 +1292,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
             disabled={refreshing || loadingAlbums}
             aria-label={t('Obnovit alba', 'Refresh albums')}
             title={t('Obnovit', 'Refresh')}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-600 transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
               className={`w-4 h-4 ${
@@ -1307,7 +1311,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
               key={root.id}
               type="button"
               onClick={() => onOpenInFoldersTab({ rootId: root.id })}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-zinc-800 bg-[#141417] text-xs font-medium text-zinc-300 hover:border-amber-500/50 hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[36px] px-2.5 py-1 rounded-xl border border-zinc-800 bg-[#141417] text-xs font-medium text-zinc-300 hover:border-amber-500/50 hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Usb className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
               <span className="truncate max-w-[180px]">{root.name}</span>
@@ -1333,16 +1337,16 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
       )}
 
       {loadingAlbums ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3.5">
           {Array.from({ length: 8 }).map((_, i) => (
             <div
               key={i}
               className="rounded-2xl overflow-hidden border border-zinc-800 bg-[#141417] animate-pulse"
             >
               <div className="aspect-[4/3] bg-zinc-800/70" />
-              <div className="p-2.5 grid grid-cols-2 gap-1.5">
-                <div className="h-9 rounded-lg bg-zinc-800/60" />
-                <div className="h-9 rounded-lg bg-zinc-800/60" />
+              <div className="p-1.5 sm:p-2.5 grid grid-cols-2 gap-1.5">
+                <div className="h-8 sm:h-9 rounded-lg bg-zinc-800/60" />
+                <div className="h-8 sm:h-9 rounded-lg bg-zinc-800/60" />
               </div>
             </div>
           ))}
@@ -1363,7 +1367,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3.5">
           {filteredAlbums.map((album) => {
             const cover = album.coverPhoto;
             const coverUrl = cover ? thumbUrls[cover.id] : undefined;
@@ -1440,7 +1444,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                   </div>
 
                   {/* Bottom Album Title & Count Gradient */}
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-2.5 pt-8 pb-2 pointer-events-none">
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-2 pt-6 pb-1.5 sm:px-2.5 sm:pt-8 sm:pb-2 pointer-events-none">
                     <p className="font-display text-sm font-semibold text-white truncate leading-tight">
                       {displayName}
                     </p>
@@ -1463,12 +1467,12 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                 </button>
 
                 {/* Direct standalone Select / Delete actions */}
-                <div className="p-2 grid grid-cols-2 gap-1.5 border-t border-zinc-800/80">
+                <div className="p-1.5 sm:p-2 grid grid-cols-2 gap-1.5 border-t border-zinc-800/80">
                   <button
                     type="button"
                     disabled={openingId !== null}
                     onClick={() => void handleLaunchAlbum(album, 'select')}
-                    className="min-h-[40px] px-2 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    className="min-h-[38px] sm:min-h-[40px] px-2 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <Star className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
                     <span>{t('Výběr', 'Select')}</span>
@@ -1477,7 +1481,7 @@ export const LocalGalleryView: React.FC<LocalGalleryViewProps> = ({
                     type="button"
                     disabled={openingId !== null}
                     onClick={() => void handleLaunchAlbum(album, 'delete')}
-                    className="min-h-[40px] px-2 py-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    className="min-h-[38px] sm:min-h-[40px] px-2 py-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>{t('Mazání', 'Delete')}</span>

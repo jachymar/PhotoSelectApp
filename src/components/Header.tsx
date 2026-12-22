@@ -17,7 +17,7 @@ export const Header: React.FC<HeaderProps> = ({
   const { t } = useI18n();
 
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090B]/95 backdrop-blur-md pt-safe px-safe">
+    <header className="hidden md:block sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090B]/95 backdrop-blur-md pt-safe px-safe">
       <div className="mx-auto flex h-12 sm:h-14 max-w-6xl items-center justify-between gap-4 sm:gap-8 px-3 sm:px-6 lg:px-8">
         {/* Zone 1: Single text element Brand wordmark */}
         <button

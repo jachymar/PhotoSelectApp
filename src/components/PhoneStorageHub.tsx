@@ -50,6 +50,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
   const [viewMode, setViewMode] = useState<LocalStorageViewMode>(() =>
     readInitialViewMode(isNative)
   );
+  const [isChildDrilledIn, setIsChildDrilledIn] = useState(false);
   const [folderJumpTarget, setFolderJumpTarget] = useState<{
     path?: string;
     rootId?: string;
@@ -57,6 +58,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
 
   const handleChangeViewMode = useCallback((next: LocalStorageViewMode) => {
     setViewMode(next);
+    setIsChildDrilledIn(false);
     try {
       window.localStorage.setItem(LOCAL_VIEW_MODE_STORAGE_KEY, next);
     } catch {
@@ -77,15 +79,19 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
   }, []);
 
   return (
-    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-4 sm:space-y-5 px-safe">
-      {/* Top Header */}
-      <div className="pb-3.5 sm:pb-4 border-b border-zinc-800/80 space-y-3.5">
+    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-2.5 sm:pt-5 pb-20 md:pb-12 space-y-3 sm:space-y-4 px-safe">
+      {/* Top Header (hidden on phones when drilled into an album or subfolder) */}
+      <div
+        className={`${
+          isChildDrilledIn ? 'hidden md:block ' : ''
+        }pb-2.5 sm:pb-4 border-b border-zinc-800/80 space-y-2.5 sm:space-y-3.5`}
+      >
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-zinc-50 [text-wrap:balance]">
+            <h1 className="font-display text-lg sm:text-3xl font-bold tracking-tight text-zinc-50 [text-wrap:balance]">
               {t('Lokální úložiště', 'Local Storage')}
             </h1>
-            <p className="mt-1 text-sm text-zinc-400">
+            <p className="hidden sm:block mt-1 text-sm text-zinc-400">
               {isNative
                 ? t(
                     'Galerie alb, všechny fotky na jedné časové ose i přímé složky úložiště, SD karet a USB.',
@@ -110,14 +116,14 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
               'Režim zobrazení lokálního úložiště',
               'Local storage view mode'
             )}
-            className="grid grid-cols-3 gap-1 p-1 rounded-2xl border border-zinc-800 bg-[#141417] w-full sm:w-auto sm:inline-grid"
+            className="grid grid-cols-3 gap-1 p-1 rounded-xl border border-zinc-800 bg-[#141417] w-full sm:w-auto sm:inline-grid"
           >
             <button
               type="button"
               role="tab"
               aria-selected={viewMode === 'albums'}
               onClick={() => handleChangeViewMode('albums')}
-              className={`min-h-[42px] px-2.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'albums'
                   ? 'bg-amber-500/15 text-amber-200 border border-amber-500/45'
                   : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
@@ -132,7 +138,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
               role="tab"
               aria-selected={viewMode === 'all-photos'}
               onClick={() => handleChangeViewMode('all-photos')}
-              className={`min-h-[42px] px-2.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'all-photos'
                   ? 'bg-amber-500/15 text-amber-200 border border-amber-500/45'
                   : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
@@ -150,7 +156,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
               role="tab"
               aria-selected={viewMode === 'folders'}
               onClick={() => handleChangeViewMode('folders')}
-              className={`min-h-[42px] px-2.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'folders'
                   ? 'bg-amber-500/15 text-amber-200 border border-amber-500/45'
                   : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
@@ -171,6 +177,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
           onFolderOpened={onFolderOpened}
           onRegisterBackHandler={onRegisterBackHandler}
           onOpenInFoldersTab={handleOpenInFoldersTab}
+          onDrillStateChange={setIsChildDrilledIn}
         />
       ) : (
         <LocalFolderExplorer
@@ -181,6 +188,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
           onStartLocalStream={onStartLocalStream}
           onFolderOpened={onFolderOpened}
           onRegisterBackHandler={onRegisterBackHandler}
+          onDrillStateChange={setIsChildDrilledIn}
         />
       )}
     </main>

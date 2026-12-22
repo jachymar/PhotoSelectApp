@@ -74,6 +74,7 @@ interface LocalFolderExplorerProps {
   ) => void;
   onFolderOpened?: () => void;
   onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
+  onDrillStateChange?: (drilledIn: boolean) => void;
 }
 
 const PREVIEW_PAGE_SIZE = 24;
@@ -187,6 +188,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
   onStartLocalStream,
   onFolderOpened,
   onRegisterBackHandler,
+  onDrillStateChange,
 }) => {
   const { t, formatNumber, plural } = useI18n();
   const isNative = hasAndroidNativeBridge();
@@ -957,6 +959,14 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
     };
   }, [onRegisterBackHandler, breadcrumbs.length, listing?.canGoUp]);
 
+  useEffect(() => {
+    if (!onDrillStateChange) return;
+    onDrillStateChange(breadcrumbs.length > 1);
+    return () => {
+      onDrillStateChange(false);
+    };
+  }, [onDrillStateChange, breadcrumbs.length]);
+
   const handleRefreshCurrent = () => {
     if (!activeRoot || breadcrumbs.length === 0) {
       void refreshRoots();
@@ -1176,45 +1186,41 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
         aria-hidden="true"
       />
 
-      {/* Section Title + Mount External USB/SD or Web Root Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display text-lg sm:text-xl font-semibold tracking-tight text-zinc-100">
-            {t('Průzkumník složek', 'Folder Explorer')}
-          </h2>
-          <p className="mt-0.5 text-xs sm:text-sm text-zinc-400">
-            {t(
-              'Procházejte strukturu složek přímo v aplikaci a spusťte Výběr nebo Mazání v libovolné složce.',
-              'Browse your folder structure directly in the app and start Select or Delete in any folder.'
-            )}
-          </p>
-        </div>
+      {/* Section Title + Mount External USB/SD or Web Root Action (hidden on native Android to avoid duplicate header) */}
+      {!isNative && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-lg sm:text-xl font-semibold tracking-tight text-zinc-100">
+              {t('Průzkumník složek', 'Folder Explorer')}
+            </h2>
+            <p className="mt-0.5 text-xs sm:text-sm text-zinc-400">
+              {t(
+                'Procházejte strukturu složek přímo v aplikaci a spusťte Výběr nebo Mazání v libovolné složce.',
+                'Browse your folder structure directly in the app and start Select or Delete in any folder.'
+              )}
+            </p>
+          </div>
 
-        <button
-          type="button"
-          onClick={handleAttachExternalRoot}
-          disabled={attachingRoot}
-          className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#141417] text-zinc-200 hover:border-zinc-500 hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-amber-500"
-        >
-          {isNative ? (
-            <Usb className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-          ) : (
+          <button
+            type="button"
+            onClick={handleAttachExternalRoot}
+            disabled={attachingRoot}
+            className="min-h-[44px] px-3.5 py-2 rounded-xl border border-zinc-700 bg-[#141417] text-zinc-200 hover:border-zinc-500 hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-amber-500"
+          >
             <FolderPlus
               className="w-4 h-4 text-amber-400 shrink-0"
               aria-hidden="true"
             />
-          )}
-          <span>
-            {attachingRoot
-              ? t('Připojuji…', 'Attaching…')
-              : isNative
-                ? t('Připojit USB / SD', 'Attach USB / SD')
+            <span>
+              {attachingRoot
+                ? t('Připojuji…', 'Attaching…')
                 : mobileWeb
                   ? t('Přidat soubory', 'Add files')
                   : t('Připojit složku', 'Attach folder')}
-          </span>
-        </button>
-      </div>
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Top-Level Error Banner (always visible even before any root is attached) */}
       {explorerError && (
@@ -1289,64 +1295,80 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
         </div>
       )}
 
-      {/* Storage Volumes & Quick Shortcuts Bar */}
-      {(roots.length > 0 || shortcuts.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Storage Volumes & Quick Shortcuts Bar (shown at root only so subfolder browsing stays clean) */}
+      {breadcrumbs.length <= 1 && (roots.length > 0 || shortcuts.length > 0 || isNative) && (
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Volume Root Switchers */}
-          <div
-            role="tablist"
-            aria-label={t('Dostupná úložiště', 'Available storage volumes')}
-            className="flex flex-wrap items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#141417] w-full sm:w-auto"
-          >
-            {roots.map((root) => {
-              const isSelected = activeRoot?.id === root.id;
-              const isRemovableRoot =
-                root.kind === 'saf' ||
-                root.kind === 'web-handle' ||
-                root.kind === 'web-virtual';
-              return (
-                <div key={root.id} className="inline-flex items-center max-w-full">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => selectRootAndOpen(root)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 text-left transition-colors whitespace-normal sm:whitespace-nowrap sm:shrink-0 cursor-pointer ${
-                      isSelected
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {root.volumeType === 'usb' || root.volumeType === 'saf' ? (
-                      <Usb className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <HardDrive
-                        className="w-3.5 h-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="break-words sm:truncate sm:max-w-[180px]">
-                      {getRootDisplayLabel(root)}
-                    </span>
-                  </button>
-                  {isRemovableRoot && (
+          {roots.length > 0 && (
+            <div
+              role="tablist"
+              aria-label={t('Dostupná úložiště', 'Available storage volumes')}
+              className="flex flex-wrap items-center gap-1 p-1 rounded-xl border border-zinc-800 bg-[#141417]"
+            >
+              {roots.map((root) => {
+                const isSelected = activeRoot?.id === root.id;
+                const isRemovableRoot =
+                  root.kind === 'saf' ||
+                  root.kind === 'web-handle' ||
+                  root.kind === 'web-virtual';
+                return (
+                  <div key={root.id} className="inline-flex items-center max-w-full">
                     <button
                       type="button"
-                      onClick={(e) => void handleRemoveRoot(e, root)}
-                      aria-label={t(
-                        `Odpojit ${root.name}`,
-                        `Disconnect ${root.name}`
-                      )}
-                      title={t('Odpojit úložiště', 'Disconnect storage')}
-                      className="min-h-[36px] min-w-[30px] inline-flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 transition-colors cursor-pointer"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => selectRootAndOpen(root)}
+                      className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isSelected
+                          ? 'bg-zinc-800 text-zinc-100'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
                     >
-                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      {root.volumeType === 'usb' || root.volumeType === 'saf' ? (
+                        <Usb className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <HardDrive
+                          className="w-3.5 h-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate max-w-[150px] sm:max-w-[180px]">
+                        {getRootDisplayLabel(root)}
+                      </span>
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                    {isRemovableRoot && (
+                      <button
+                        type="button"
+                        onClick={(e) => void handleRemoveRoot(e, root)}
+                        aria-label={t(
+                          `Odpojit ${root.name}`,
+                          `Disconnect ${root.name}`
+                        )}
+                        title={t('Odpojit úložiště', 'Disconnect storage')}
+                        className="min-h-[34px] min-w-[28px] inline-flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 transition-colors cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {isNative && (
+            <button
+              type="button"
+              onClick={handleAttachExternalRoot}
+              disabled={attachingRoot}
+              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-zinc-800 bg-[#141417] text-zinc-200 hover:border-zinc-600 hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <Usb className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+              <span>
+                {attachingRoot ? t('Připojuji…', 'Attaching…') : 'USB / SD'}
+              </span>
+            </button>
+          )}
 
           {/* Quick Shortcuts (DCIM, Pictures, Download, Documents) */}
           {shortcuts.length > 0 && (
@@ -1362,7 +1384,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                     key={sc.id}
                     type="button"
                     onClick={() => handleShortcutClick(sc)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-[36px] px-2.5 sm:px-3 py-1 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isActivePath
                         ? 'border-amber-500/50 bg-amber-500/10 text-amber-200'
                         : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:border-zinc-700 hover:text-white'
@@ -1434,18 +1456,18 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
 
       {/* Main Folder Browser Canvas (when a root is active) */}
       {activeRoot && (
-        <div className="space-y-4">
+        <div className="space-y-2.5 sm:space-y-4">
           {/* Toolbar: Back + Breadcrumbs + Subfolder Filter + Refresh */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3">
             <nav
               aria-label={t('Cesta v lokálním úložišti', 'Local storage path')}
-              className="flex flex-wrap items-center gap-1 text-sm min-h-[40px]"
+              className="flex flex-wrap items-center gap-1 text-sm min-h-[38px] sm:min-h-[40px]"
             >
               {(breadcrumbs.length > 1 || listing?.canGoUp) && (
                 <button
                   type="button"
                   onClick={handleGoUp}
-                  className="mr-1 inline-flex items-center justify-center min-h-[40px] min-w-[40px] rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer"
+                  className="mr-1 inline-flex items-center justify-center min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer"
                   aria-label={t('Zpět o úroveň výš', 'Go up one level')}
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -1470,7 +1492,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                       type="button"
                       onClick={() => handleBreadcrumbClick(idx)}
                       disabled={isLast}
-                      className={`min-h-[36px] px-2 py-1 rounded-lg transition-colors text-left break-words sm:truncate sm:max-w-[200px] ${
+                      className={`min-h-[34px] sm:min-h-[36px] px-2 py-1 rounded-lg transition-colors text-left break-words sm:truncate sm:max-w-[200px] ${
                         isLast
                           ? 'font-semibold text-zinc-100 cursor-default'
                           : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 cursor-pointer'
@@ -1494,7 +1516,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t('Filtrovat podsložky…', 'Filter subfolders…')}
-                  className="w-full h-10 pl-9 pr-14 rounded-xl bg-[#141417] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                  className="w-full h-9 sm:h-10 pl-9 pr-14 rounded-xl bg-[#141417] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
                 />
                 {searchQuery && (
                   <button
@@ -1511,7 +1533,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                 type="button"
                 onClick={handleRefreshCurrent}
                 disabled={loadingDir}
-                className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center justify-center min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl border border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer disabled:opacity-50"
                 aria-label={t('Obnovit obsah složky', 'Refresh folder contents')}
                 title={t('Obnovit', 'Refresh')}
               >
@@ -1524,20 +1546,22 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
 
           {/* Current Folder Action Bar */}
           {listing && currentNode && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 rounded-2xl border border-zinc-800 bg-[#141417] p-3 sm:p-4">
-              <div className="flex items-start sm:items-center gap-3 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 rounded-2xl border border-zinc-800 bg-[#141417] p-2.5 sm:p-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="hidden sm:flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400">
                   <Images className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-zinc-100 break-words sm:truncate">
-                    {t('Aktuální složka', 'Current folder')}:{' '}
+                  <p className="text-sm font-semibold text-zinc-100 truncate">
+                    <span className="hidden sm:inline">
+                      {t('Aktuální složka', 'Current folder')}:{' '}
+                    </span>
                     {breadcrumbs.length === 1 &&
                     activeRoot.volumeType === 'internal'
                       ? t('Interní úložiště', 'Internal Storage')
                       : listing.name}
                   </p>
-                  <p className="text-xs text-zinc-400 tabular-nums leading-snug sm:truncate mt-0.5">
+                  <p className="text-xs text-zinc-400 tabular-nums leading-snug truncate mt-0.5">
                     {listing.photos.length > 0 ? (
                       <>
                         {formatNumber(listing.photos.length)}{' '}
@@ -1566,11 +1590,9 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                     {currentSummary &&
                     (currentSummary.keepCount > 0 ||
                       currentSummary.trashCount > 0)
-                      ? ` · ${t('Vybráno', 'Picked')} ★ ${formatNumber(
-                          currentSummary.keepCount
-                        )}${
+                      ? ` · ★ ${formatNumber(currentSummary.keepCount)}${
                           currentSummary.trashCount > 0
-                            ? ` · ${t('Ke smazání', 'To delete')} ${formatNumber(
+                            ? ` · ${t('Smazat', 'Del')} ${formatNumber(
                                 currentSummary.trashCount
                               )}`
                             : ''
@@ -1580,7 +1602,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                 {(!fixedMode || fixedMode === 'select') && (
                   <button
                     type="button"
@@ -1602,16 +1624,26 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                         'select'
                       )
                     }
-                    className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className={`w-full sm:w-auto min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      fixedMode === 'select' ? 'col-span-2 sm:col-span-1' : ''
+                    }`}
                   >
                     <Star
                       className="w-4 h-4 fill-current shrink-0"
                       aria-hidden="true"
                     />
                     <span>
-                      {openingTargetId === listing.folderId
-                        ? t('Načítám…', 'Loading…')
-                        : t('Výběr v této složce', 'Select in folder')}
+                      {openingTargetId === listing.folderId ? (
+                        t('Načítám…', 'Loading…')
+                      ) : (
+                        <>
+                          {t('Výběr', 'Select')}
+                          <span className="hidden sm:inline">
+                            {' '}
+                            {t('v této složce', 'in folder')}
+                          </span>
+                        </>
+                      )}
                     </span>
                   </button>
                 )}
@@ -1637,13 +1669,23 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                         'delete'
                       )
                     }
-                    className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-rose-500 text-white hover:bg-rose-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-normal sm:whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className={`w-full sm:w-auto min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 py-2 rounded-xl bg-rose-500 text-white hover:bg-rose-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5 text-center transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      fixedMode === 'delete' ? 'col-span-2 sm:col-span-1' : ''
+                    }`}
                   >
                     <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>
-                      {openingTargetId === listing.folderId
-                        ? t('Načítám…', 'Loading…')
-                        : t('Mazání v této složce', 'Delete in folder')}
+                      {openingTargetId === listing.folderId ? (
+                        t('Načítám…', 'Loading…')
+                      ) : (
+                        <>
+                          {t('Mazání', 'Delete')}
+                          <span className="hidden sm:inline">
+                            {' '}
+                            {t('v této složce', 'in folder')}
+                          </span>
+                        </>
+                      )}
                     </span>
                   </button>
                 )}
@@ -1658,21 +1700,24 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                 {Array.from({ length: 5 }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="flex items-center justify-between px-4 py-3.5 animate-pulse"
+                    className="flex items-center justify-between px-2.5 sm:px-4 py-2.5 animate-pulse"
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-zinc-800" />
+                      <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-zinc-800" />
                       <div className="space-y-1.5">
-                        <div className="h-4 w-44 rounded bg-zinc-800" />
-                        <div className="h-3 w-28 rounded bg-zinc-800/70" />
+                        <div className="h-4 w-40 rounded bg-zinc-800" />
+                        <div className="h-3 w-24 rounded bg-zinc-800/70" />
                       </div>
                     </div>
-                    <div className="h-9 w-24 rounded-lg bg-zinc-800" />
+                    <div className="flex items-center gap-1.5">
+                      <div className="h-10 w-10 sm:w-20 rounded-lg bg-zinc-800" />
+                      <div className="h-10 w-10 sm:w-20 rounded-lg bg-zinc-800" />
+                    </div>
                   </div>
                 ))}
               </div>
             ) : filteredSubfolders.length === 0 ? (
-              <div className="p-8 text-center space-y-1.5">
+              <div className="p-6 sm:p-8 text-center space-y-1.5">
                 <p className="text-sm font-medium text-zinc-300">
                   {searchQuery
                     ? t(
@@ -1685,7 +1730,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                       )}
                 </p>
                 {listing && listing.photos.length > 0 && !searchQuery && (
-                  <p className="text-xs text-zinc-500">
+                  <p className="text-xs text-zinc-500 hidden sm:block">
                     {t(
                       'Níže vidíte náhled fotek v této složce. Klepnutím na konkrétní fotku otevřete výběr přímo na ní, nebo použijte tlačítka výše.',
                       'See the photo previews below. Tap any photo to open selection at that shot, or use the buttons above.'
@@ -1721,15 +1766,11 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                     );
                   }
                   if (summary && summary.keepCount > 0) {
-                    metaParts.push(
-                      `${t('Vybráno', 'Picked')} ★ ${formatNumber(
-                        summary.keepCount
-                      )}`
-                    );
+                    metaParts.push(`★ ${formatNumber(summary.keepCount)}`);
                   }
                   if (summary && summary.trashCount > 0) {
                     metaParts.push(
-                      `${t('Ke smazání', 'To delete')} ${formatNumber(
+                      `${t('Smazat', 'Del')} ${formatNumber(
                         summary.trashCount
                       )}`
                     );
@@ -1742,113 +1783,123 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                   return (
                     <li
                       key={sub.id}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 sm:px-4 py-3 hover:bg-zinc-800/35 transition-colors"
+                      className="flex items-center justify-between gap-2 px-2.5 sm:px-4 py-2 sm:py-2.5 hover:bg-zinc-800/35 transition-colors"
                     >
                       <button
                         type="button"
                         onClick={() => handleEnterSubfolder(sub)}
-                        className="flex items-start sm:items-center gap-3 sm:gap-3.5 min-w-0 flex-1 text-left cursor-pointer min-h-[44px] focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg"
+                        className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1 text-left cursor-pointer min-h-[40px] focus-visible:outline-2 focus-visible:outline-amber-500 rounded-lg"
                       >
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-800/80 text-zinc-200">
-                          <Folder className="w-5 h-5" aria-hidden="true" />
+                        <div className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-800/80 text-zinc-200">
+                          <Folder className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium text-zinc-100 break-words sm:truncate">
+                          <p className="text-sm font-medium text-zinc-100 truncate">
                             {sub.name}
                           </p>
-                          <p className="text-xs text-zinc-400 tabular-nums leading-snug sm:truncate mt-0.5">
+                          <p className="text-xs text-zinc-400 tabular-nums truncate mt-0.5">
                             {metaParts.length > 0
                               ? metaParts.join(' · ')
                               : t('Otevřít složku', 'Open folder')}
                           </p>
                         </div>
                         <ChevronRight
-                          className="w-4 h-4 text-zinc-500 shrink-0 mt-1 sm:mt-0 sm:hidden"
+                          className="w-4 h-4 text-zinc-600 shrink-0 sm:hidden"
                           aria-hidden="true"
                         />
                       </button>
 
-                      <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto sm:self-auto shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleEnterSubfolder(sub)}
-                          className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white rounded-lg border border-zinc-800 hover:border-zinc-700 inline-flex items-center justify-center transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {t('Otevřít', 'Open')}
-                        </button>
+                      {hasKnownPhotos && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {(!fixedMode || fixedMode === 'select') && (
+                            <button
+                              type="button"
+                              disabled={openingTargetId !== null}
+                              aria-label={t(
+                                `Výběr ve složce ${sub.name}`,
+                                `Select in folder ${sub.name}`
+                              )}
+                              title={t('Výběr', 'Select')}
+                              onClick={() =>
+                                void handleLaunchFolder(
+                                  {
+                                    id: sub.id,
+                                    name: sub.name,
+                                    kind: activeRoot.kind,
+                                    path: sub.path,
+                                    folderPath:
+                                      sub.path ||
+                                      buildBreadcrumbPath(
+                                        breadcrumbLabels,
+                                        sub.name
+                                      ),
+                                    treeId: sub.treeId || activeRoot.treeId,
+                                    docId: sub.docId,
+                                    relPathParts: sub.relPathParts,
+                                  },
+                                  'select'
+                                )
+                              }
+                              className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              {isOpeningThis ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Star
+                                  className="w-3.5 h-3.5 fill-current shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="hidden sm:inline">
+                                {isOpeningThis
+                                  ? t('Načítám…', 'Loading…')
+                                  : t('Výběr', 'Select')}
+                              </span>
+                            </button>
+                          )}
 
-                        {hasKnownPhotos && (!fixedMode || fixedMode === 'select') && (
-                          <button
-                            type="button"
-                            disabled={openingTargetId !== null}
-                            onClick={() =>
-                              void handleLaunchFolder(
-                                {
-                                  id: sub.id,
-                                  name: sub.name,
-                                  kind: activeRoot.kind,
-                                  path: sub.path,
-                                  folderPath:
-                                    sub.path ||
-                                    buildBreadcrumbPath(
-                                      breadcrumbLabels,
-                                      sub.name
-                                    ),
-                                  treeId: sub.treeId || activeRoot.treeId,
-                                  docId: sub.docId,
-                                  relPathParts: sub.relPathParts,
-                                },
-                                'select'
-                              )
-                            }
-                            className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                          >
-                            <Star
-                              className="w-3.5 h-3.5 fill-current shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span>
-                              {isOpeningThis
-                                ? t('Načítám…', 'Loading…')
-                                : t('Výběr', 'Select')}
-                            </span>
-                          </button>
-                        )}
-
-                        {hasKnownPhotos && (!fixedMode || fixedMode === 'delete') && (
-                          <button
-                            type="button"
-                            disabled={openingTargetId !== null}
-                            onClick={() =>
-                              void handleLaunchFolder(
-                                {
-                                  id: sub.id,
-                                  name: sub.name,
-                                  kind: activeRoot.kind,
-                                  path: sub.path,
-                                  folderPath:
-                                    sub.path ||
-                                    buildBreadcrumbPath(
-                                      breadcrumbLabels,
-                                      sub.name
-                                    ),
-                                  treeId: sub.treeId || activeRoot.treeId,
-                                  docId: sub.docId,
-                                  relPathParts: sub.relPathParts,
-                                },
-                                'delete'
-                              )
-                            }
-                            className="min-h-[42px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                          >
-                            <Trash2
-                              className="w-3.5 h-3.5 shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span>{t('Mazání', 'Delete')}</span>
-                          </button>
-                        )}
-                      </div>
+                          {(!fixedMode || fixedMode === 'delete') && (
+                            <button
+                              type="button"
+                              disabled={openingTargetId !== null}
+                              aria-label={t(
+                                `Mazání ve složce ${sub.name}`,
+                                `Delete in folder ${sub.name}`
+                              )}
+                              title={t('Mazání', 'Delete')}
+                              onClick={() =>
+                                void handleLaunchFolder(
+                                  {
+                                    id: sub.id,
+                                    name: sub.name,
+                                    kind: activeRoot.kind,
+                                    path: sub.path,
+                                    folderPath:
+                                      sub.path ||
+                                      buildBreadcrumbPath(
+                                        breadcrumbLabels,
+                                        sub.name
+                                      ),
+                                    treeId: sub.treeId || activeRoot.treeId,
+                                    docId: sub.docId,
+                                    relPathParts: sub.relPathParts,
+                                  },
+                                  'delete'
+                                )
+                              }
+                              className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="hidden sm:inline">
+                                {t('Mazání', 'Delete')}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </li>
                   );
                 })}
@@ -1858,7 +1909,7 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
 
           {/* Interactive Photo Preview Grid with Seamless Automatic Infinite Scroll */}
           {!loadingDir && listing && listing.photos.length > 0 && (
-            <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-3 sm:p-5 space-y-3.5">
+            <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-2.5 sm:p-5 space-y-2.5 sm:space-y-3.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="font-display text-sm sm:text-base font-semibold text-zinc-100">
                   {t('Fotky v této složce', 'Photos in this folder')}
@@ -1869,12 +1920,15 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
                     listing.photos.length,
                     ['snímek', 'snímky', 'snímků'],
                     ['photo', 'photos']
-                  )}{' '}
-                  ·{' '}
-                  {t(
-                    'klepnutím na fotku otevřete výběr přímo na ní',
-                    'tap any photo to open selection at that shot'
                   )}
+                  <span className="hidden sm:inline">
+                    {' '}
+                    ·{' '}
+                    {t(
+                      'klepnutím na fotku otevřete výběr přímo na ní',
+                      'tap any photo to open selection at that shot'
+                    )}
+                  </span>
                 </p>
               </div>
 

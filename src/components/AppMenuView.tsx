@@ -838,12 +838,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     );
 
   return (
-    <main className="mx-auto max-w-4xl px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 pb-24 md:pb-12 space-y-5 sm:space-y-6">
-      <div className="pb-3.5 sm:pb-4 border-b border-zinc-800/80">
-        <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-zinc-50">
+    <main className="mx-auto max-w-4xl px-3 sm:px-6 lg:px-8 pt-2.5 sm:pt-5 pb-20 md:pb-12 space-y-4 sm:space-y-5 px-safe">
+      <div className="pb-2.5 sm:pb-4 border-b border-zinc-800/80">
+        <h1 className="font-display text-lg sm:text-3xl font-bold tracking-tight text-zinc-50">
           {t('Menu a nastavení', 'Menu & Settings')}
         </h1>
-        <p className="mt-1 text-xs sm:text-sm text-zinc-400">
+        <p className="hidden sm:block mt-1 text-xs sm:text-sm text-zinc-400">
           {t(
             'Klepněte na libovolnou položku pro rozbalení jejích možností.',
             'Tap any row to expand its options.'

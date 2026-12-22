@@ -2769,7 +2769,7 @@ export default function App() {
         className={
           isStudioFullscreen
             ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
-            : 'flex-1'
+            : 'flex-1 pt-safe md:pt-0'
         }
       >
         {folderLoadError && !isStudioFullscreen && (
