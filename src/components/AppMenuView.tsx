@@ -14,7 +14,6 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
-  ScanFace,
   Trash2,
   UserCheck,
   Vibrate,
@@ -40,10 +39,6 @@ import {
   purgeCulledDetailPreviewsNow,
 } from '../lib/previewCacheDb';
 import {
-  clearFaceAnalysisCache,
-  getFaceCacheStats,
-} from '../lib/faceAnalysisCacheDb';
-import {
   HapticIntensity,
   HapticSettings,
   isHapticsSupported,
@@ -65,17 +60,11 @@ import { APP_VERSION } from '../lib/version';
 import { isCapacitorNativeApp } from '../lib/androidNativeBridge';
 import { AppLanguage, useI18n } from '../lib/i18n';
 import {
-  DEFAULT_FACE_ANALYSIS_SETTINGS,
-  FaceAnalysisSettings,
   PhotoOverlaySettings,
   PreferredPhotoEditor,
-  normalizeBlinkThreshold,
-  readFaceAnalysisSettings,
   readPhotoOverlaySettings,
   readPreferredPhotoEditor,
-  subscribeFaceAnalysisSettings,
   subscribePhotoOverlaySettings,
-  writeFaceAnalysisSettings,
   writePhotoOverlaySettings,
   writePreferredPhotoEditor,
 } from '../lib/appSettings';
@@ -149,7 +138,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
   type MenuSectionId =
     | 'overlay'
-    | 'faces'
     | 'haptics'
     | 'editor'
     | 'language'
@@ -172,15 +160,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [photoOverlay, setPhotoOverlay] = useState<PhotoOverlaySettings>(() =>
     readPhotoOverlaySettings()
   );
-  const [faceAnalysis, setFaceAnalysis] = useState<FaceAnalysisSettings>(() =>
-    readFaceAnalysisSettings()
-  );
-  const [faceCacheStats, setFaceCacheStats] = useState<{
-    photoCount: number;
-    modelCached: boolean;
-    modelBytes: number;
-  } | null>(null);
-  const [isClearingFaceCache, setIsClearingFaceCache] = useState(false);
   const [preferredEditor, setPreferredEditor] =
     useState<PreferredPhotoEditor | null>(() => readPreferredPhotoEditor());
   const [isEditorPickerOpen, setIsEditorPickerOpen] = useState(false);
@@ -192,42 +171,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     });
   }, []);
 
-  useEffect(() => {
-    return subscribeFaceAnalysisSettings((next) => {
-      setFaceAnalysis(next);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (openSection !== 'faces') return;
-    let cancelled = false;
-    void getFaceCacheStats().then((stats) => {
-      if (!cancelled) setFaceCacheStats(stats);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [openSection]);
-
   const handleUpdatePhotoOverlay = (next: PhotoOverlaySettings) => {
     const saved = writePhotoOverlaySettings(next);
     setPhotoOverlay(saved);
-  };
-
-  const handleUpdateFaceAnalysis = (next: FaceAnalysisSettings) => {
-    const saved = writeFaceAnalysisSettings(next);
-    setFaceAnalysis(saved);
-  };
-
-  const handleClearFaceCache = async () => {
-    setIsClearingFaceCache(true);
-    try {
-      await clearFaceAnalysisCache({ includeModel: false });
-      const stats = await getFaceCacheStats();
-      setFaceCacheStats(stats);
-    } finally {
-      setIsClearingFaceCache(false);
-    }
   };
 
   const [installedLabel, setInstalledLabel] = useState<string>(APP_VERSION);
@@ -939,135 +885,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             settings={photoOverlay}
             onChange={handleUpdatePhotoOverlay}
           />
-        </CollapsibleSettingsRow>
-
-        {/* Group Photo Face Analysis */}
-        <CollapsibleSettingsRow
-          icon={<ScanFace className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />}
-          iconTone={faceAnalysis.showFaceBoxes ? 'amber' : 'zinc'}
-          title={t('Analýza skupinových fotek', 'Group photo face analysis')}
-          summary={
-            lang === 'en'
-              ? `Blink threshold: ${faceAnalysis.blinkThreshold.toFixed(2)}`
-              : `Práh mrknutí: ${faceAnalysis.blinkThreshold.toFixed(2).replace('.', ',')}`
-          }
-          isOpen={openSection === 'faces'}
-          onToggle={() => toggleSection('faces')}
-        >
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="menu-blink-threshold"
-                  className="text-xs sm:text-sm font-medium text-zinc-200"
-                >
-                  {t('Práh citlivosti pro zavřené oči', 'Closed-eye blink threshold')}
-                </label>
-                <span className="px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/15 font-mono text-xs font-semibold text-amber-200 tabular-nums">
-                  {lang === 'en'
-                    ? faceAnalysis.blinkThreshold.toFixed(2)
-                    : faceAnalysis.blinkThreshold.toFixed(2).replace('.', ',')}
-                </span>
-              </div>
-              <input
-                id="menu-blink-threshold"
-                type="range"
-                min={0.15}
-                max={0.75}
-                step={0.05}
-                value={faceAnalysis.blinkThreshold}
-                onChange={(e) =>
-                  handleUpdateFaceAnalysis({
-                    ...faceAnalysis,
-                    blinkThreshold: normalizeBlinkThreshold(e.target.value),
-                  })
-                }
-                className="w-full accent-amber-500 cursor-pointer"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
-                <span>
-                  {t(
-                    'Nižší = přísnější detekce přivřených očí · Vyšší = jen zcela zavřené oči',
-                    'Lower = stricter detection · Higher = only fully closed eyes'
-                  )}
-                </span>
-                {faceAnalysis.blinkThreshold !== DEFAULT_FACE_ANALYSIS_SETTINGS.blinkThreshold && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleUpdateFaceAnalysis({
-                        ...faceAnalysis,
-                        blinkThreshold: DEFAULT_FACE_ANALYSIS_SETTINGS.blinkThreshold,
-                      })
-                    }
-                    className="px-2.5 py-1 rounded-lg border border-zinc-700 bg-[#09090B] text-zinc-200 hover:border-amber-400/60 hover:text-amber-200 font-medium cursor-pointer"
-                  >
-                    {t('Výchozí (0,45)', 'Default (0.45)')}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-zinc-800/80">
-              <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                {t(
-                  'Zobrazit barevné rámečky přes obličeje (zelený = OK, červený = zavřené oči, žlutý = mimo / rozmazaný).',
-                  'Show color-coded face boxes (green = OK, red = blink, yellow = away / blurry).'
-                )}
-              </p>
-              <button
-                type="button"
-                aria-pressed={faceAnalysis.showFaceBoxes}
-                onClick={() =>
-                  handleUpdateFaceAnalysis({
-                    ...faceAnalysis,
-                    showFaceBoxes: !faceAnalysis.showFaceBoxes,
-                  })
-                }
-                className={`min-h-[42px] w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  faceAnalysis.showFaceBoxes
-                    ? 'bg-amber-500 text-zinc-950'
-                    : 'border border-zinc-700 bg-[#09090B] text-zinc-300'
-                }`}
-              >
-                <ScanFace className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {faceAnalysis.showFaceBoxes ? t('Zapnuto', 'On') : t('Vypnuto', 'Off')}
-                </span>
-              </button>
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-zinc-800/80 text-xs text-zinc-400">
-              <div className="space-y-0.5 tabular-nums">
-                <p>
-                  {t('Uložené výsledky:', 'Cached analyses:')}{' '}
-                  <span className="text-zinc-200 font-medium">
-                    {faceCacheStats ? formatNumber(faceCacheStats.photoCount) : '…'}
-                  </span>
-                </p>
-                <p>
-                  {t('Lokální model MediaPipe:', 'Local MediaPipe model:')}{' '}
-                  <span className="text-zinc-200 font-medium">
-                    {!faceCacheStats
-                      ? '…'
-                      : faceCacheStats.modelCached
-                        ? `${t('stažen', 'cached')} (${formatBytes(faceCacheStats.modelBytes)})`
-                        : t('stáhne se až při prvním spuštění', 'downloads on first run')}
-                  </span>
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={isClearingFaceCache || !faceCacheStats || faceCacheStats.photoCount === 0}
-                onClick={() => void handleClearFaceCache()}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-zinc-700 bg-[#09090B] text-xs font-medium text-zinc-200 hover:border-rose-500/60 hover:text-rose-200 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
-              >
-                {isClearingFaceCache
-                  ? t('Mažu…', 'Clearing…')
-                  : t('Vymazat cache výsledků', 'Clear analysis cache')}
-              </button>
-            </div>
-          </div>
         </CollapsibleSettingsRow>
 
         {/* Swipe Haptics */}

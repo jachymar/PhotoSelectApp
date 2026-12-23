@@ -6,16 +6,13 @@ import React, {
   useState,
 } from 'react';
 import {
-  ArrowDownWideNarrow,
   Check,
   Image as ImageIcon,
   Layers,
-  Loader2,
   Lock,
   Plus,
   SkipForward,
   SlidersHorizontal,
-  Sparkles,
   Star,
   Trash2,
   X,
@@ -26,8 +23,6 @@ import {
   SelectModeState,
   WorkflowMode,
 } from '../lib/cullPersistence';
-import type { EvaluatedPhotoFaceAnalysis } from '../lib/faceAnalyzer';
-import type { FaceAnalysisProgress } from '../lib/faceAnalyzerClient';
 import {
   ResolvedPhotoMedia,
   getCachedFilmstripThumbnailUrl,
@@ -66,14 +61,6 @@ interface SeriesScrubStripProps {
   onSkipEntireSeries?: () => void;
   onDeleteEntireSeries?: () => void;
   onCloseSeries: () => void;
-  faceAnalysisByShotId?: Record<string, EvaluatedPhotoFaceAnalysis>;
-  faceAnalysisProgress?: FaceAnalysisProgress | null;
-  faceAnalysisError?: string | null;
-  faceSortMode?: 'chronological' | 'best';
-  onAnalyzeSeriesFaces?: () => void;
-  onCancelAnalyzeSeriesFaces?: () => void;
-  onDismissFaceAnalysisError?: () => void;
-  onToggleFaceSortMode?: () => void;
 }
 
 const CONTEXT_NEIGHBOR_RADIUS = 8;
@@ -103,14 +90,6 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
   onSkipEntireSeries,
   onDeleteEntireSeries,
   onCloseSeries,
-  faceAnalysisByShotId,
-  faceAnalysisProgress = null,
-  faceAnalysisError = null,
-  faceSortMode = 'chronological',
-  onAnalyzeSeriesFaces,
-  onCancelAnalyzeSeriesFaces,
-  onDismissFaceAnalysisError,
-  onToggleFaceSortMode,
 }) => {
   const { t, plural } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
@@ -166,20 +145,9 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
     }
 
     if (!isEditingSeries || minIdx > maxIdx) {
-      const ordered =
-        !isEditingSeries &&
-        faceSortMode === 'best' &&
-        faceAnalysisByShotId &&
-        inSeries.some((s) => Boolean(faceAnalysisByShotId[s.id]))
-          ? inSeries.slice().sort((a, b) => {
-              const ra = faceAnalysisByShotId[a.id]?.rank ?? Number.POSITIVE_INFINITY;
-              const rb = faceAnalysisByShotId[b.id]?.rank ?? Number.POSITIVE_INFINITY;
-              return ra - rb;
-            })
-          : inSeries;
       return {
-        seriesShots: ordered,
-        displayShots: ordered,
+        seriesShots: inSeries,
+        displayShots: inSeries,
       };
     }
 
@@ -231,8 +199,6 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
     deleteStateByShotId,
     isDeleteMode,
     isEditingSeries,
-    faceSortMode,
-    faceAnalysisByShotId,
   ]);
 
   const thumbTargetShots = useMemo(() => {
@@ -721,67 +687,6 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {!isEditingSeries &&
-            seriesShots.length >= 2 &&
-            (onAnalyzeSeriesFaces || onToggleFaceSortMode) && (() => {
-              const hasAnyAnalysis = Boolean(
-                faceAnalysisByShotId &&
-                  seriesShots.some((s) => Boolean(faceAnalysisByShotId[s.id]))
-              );
-              const isAnalyzing = Boolean(faceAnalysisProgress);
-              return (
-                <>
-                  {hasAnyAnalysis && onToggleFaceSortMode && (
-                    <button
-                      type="button"
-                      onClick={onToggleFaceSortMode}
-                      title={
-                        faceSortMode === 'best'
-                          ? t('Seřazeno od nejlepší fotky (klepněte pro časové pořadí)', 'Sorted best-first (tap for chronological order)')
-                          : t('Časové pořadí (klepněte pro seřazení od nejlepší)', 'Chronological order (tap to sort best-first)')
-                      }
-                      aria-label={t('Přepnout řazení série', 'Toggle series sort order')}
-                      className={`min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        faceSortMode === 'best'
-                          ? 'border-amber-400/75 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                          : 'border-zinc-700 bg-[#141417] text-zinc-200 hover:border-amber-400/60'
-                      }`}
-                    >
-                      <ArrowDownWideNarrow className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>
-                        {faceSortMode === 'best'
-                          ? t('Nejlepší', 'Best')
-                          : t('Čas', 'Time')}
-                      </span>
-                    </button>
-                  )}
-                  {onAnalyzeSeriesFaces && !hasAnyAnalysis && (
-                    <button
-                      type="button"
-                      disabled={isAnalyzing}
-                      onClick={onAnalyzeSeriesFaces}
-                      aria-label={t('Najít nejlepší fotku', 'Find best photo')}
-                      title={t(
-                        'Analyzovat obličeje v sérii lokálně na zařízení a seřadit fotky od nejlepší',
-                        'Analyze faces in this series on-device and rank best-first'
-                      )}
-                      className="min-h-[30px] sm:min-h-[32px] inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md border border-amber-400/60 bg-amber-500/15 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
-                    >
-                      {isAnalyzing ? (
-                        <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
-                      ) : (
-                        <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      )}
-                      <span className="sm:hidden">{t('Nejlepší', 'Best')}</span>
-                      <span className="hidden sm:inline">
-                        {t('Najít nejlepší fotku', 'Find best photo')}
-                      </span>
-                    </button>
-                  )}
-                </>
-              );
-            })()}
-
           {!isEditingSeries && (
             <>
               {seriesShots.length >= 2 && activeShotId && (
@@ -947,81 +852,6 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
           </button>
         </div>
       </div>
-
-      {/* Slim on-demand face analysis progress / error strip */}
-      {faceAnalysisProgress && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="px-2.5 sm:px-3 py-1.5 border-b border-zinc-800/80 bg-amber-500/8 flex items-center gap-2 text-[11px] text-amber-100"
-        >
-          <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" aria-hidden="true" />
-          <div className="flex-1 min-w-0 space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-medium">
-                {faceAnalysisProgress.phase === 'checking-cache'
-                  ? t('Kontroluji cache…', 'Checking cache…')
-                  : faceAnalysisProgress.phase === 'downloading-model'
-                    ? `${t('Stahuji MediaPipe model…', 'Downloading MediaPipe model…')}${
-                        typeof faceAnalysisProgress.modelProgressPct === 'number'
-                          ? ` ${faceAnalysisProgress.modelProgressPct} %`
-                          : ''
-                      }`
-                    : faceAnalysisProgress.phase === 'initializing-model'
-                      ? t('Spouštím lokální model…', 'Starting local model…')
-                      : `${t('Analyzuji obličeje', 'Analyzing faces')} ${faceAnalysisProgress.completed}/${faceAnalysisProgress.total}`}
-              </span>
-              {faceAnalysisProgress.phase === 'analyzing' && faceAnalysisProgress.currentFileName && (
-                <span className="hidden sm:inline text-[10px] text-zinc-400 truncate max-w-[180px]">
-                  {faceAnalysisProgress.currentFileName}
-                </span>
-              )}
-            </div>
-            <div className="h-1 w-full rounded-full bg-zinc-800 overflow-hidden">
-              <div
-                className="h-full bg-amber-400 transition-all duration-150"
-                style={{
-                  width: `${
-                    faceAnalysisProgress.phase === 'downloading-model'
-                      ? faceAnalysisProgress.modelProgressPct ?? 8
-                      : faceAnalysisProgress.phase === 'analyzing' && faceAnalysisProgress.total > 0
-                        ? Math.round((faceAnalysisProgress.completed / faceAnalysisProgress.total) * 100)
-                        : 12
-                  }%`,
-                }}
-              />
-            </div>
-          </div>
-          {onCancelAnalyzeSeriesFaces && (
-            <button
-              type="button"
-              onClick={onCancelAnalyzeSeriesFaces}
-              className="px-2 py-0.5 rounded border border-zinc-700 bg-zinc-900 text-[10px] font-medium text-zinc-200 hover:text-white hover:border-zinc-500 cursor-pointer shrink-0"
-            >
-              {t('Zrušit', 'Cancel')}
-            </button>
-          )}
-        </div>
-      )}
-
-      {!faceAnalysisProgress && faceAnalysisError && (
-        <div
-          role="alert"
-          className="px-2.5 sm:px-3 py-1.5 border-b border-rose-500/30 bg-rose-500/12 flex items-center justify-between gap-2 text-[11px] text-rose-200"
-        >
-          <span className="truncate">{faceAnalysisError}</span>
-          {onDismissFaceAnalysisError && (
-            <button
-              type="button"
-              onClick={onDismissFaceAnalysisError}
-              aria-label={t('Zavřít chybu', 'Dismiss error')}
-              className="p-0.5 text-rose-300 hover:text-white cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Scrubbing / Multi-Select / Editing Strip (2px inside series, 24px outside series) */}
       <div
@@ -1215,38 +1045,6 @@ const SeriesScrubStripInner: React.FC<SeriesScrubStripProps> = ({
                       </span>
                     </div>
                   )}
-
-                  {/* Face Analysis Rank Badge & Status Dot */}
-                  {!isEditingSeries && (() => {
-                    const fa = faceAnalysisByShotId?.[shot.id];
-                    if (!fa) return null;
-                    const dotColor =
-                      fa.blinkCount > 0
-                        ? 'bg-rose-500 border-rose-200/70'
-                        : fa.lookingAwayCount > 0 || fa.blurryCount > 0
-                          ? 'bg-amber-400 border-amber-100/70'
-                          : fa.faces.length > 0
-                            ? 'bg-emerald-400 border-emerald-100/70'
-                            : 'bg-zinc-500 border-zinc-300/60';
-                    return (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          className={`pointer-events-none absolute top-1 left-1 px-1 rounded text-[9px] font-mono font-bold leading-tight tabular-nums shadow ${
-                            fa.isBest
-                              ? 'bg-amber-400 text-zinc-950'
-                              : 'bg-zinc-950/88 text-zinc-100 border border-zinc-600/80'
-                          }`}
-                        >
-                          {fa.isBest ? `★ #${fa.rank}` : `#${fa.rank}`}
-                        </span>
-                        <span
-                          aria-hidden="true"
-                          className={`pointer-events-none absolute bottom-1.5 right-1 h-2.5 w-2.5 rounded-full border shadow ${dotColor}`}
-                        />
-                      </>
-                    );
-                  })()}
 
                   {/* Neighbor Series Count Badge During Edit Mode */}
                   {isEditingSeries &&

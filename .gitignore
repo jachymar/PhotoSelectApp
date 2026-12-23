@@ -17,7 +17,3 @@ coverage/
 /android/.idea/
 *.keystore
 *.jks
-
-# Generated MediaPipe WASM runtime (copied from node_modules by scripts/sync-mediapipe-wasm.mjs)
-/public/mediapipe/wasm/
-
