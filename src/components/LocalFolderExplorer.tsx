@@ -1167,9 +1167,10 @@ export const LocalFolderExplorer: React.FC<LocalFolderExplorerProps> = ({
         ref={fallbackWebDirInputRef}
         type="file"
         multiple
-        // @ts-expect-error non-standard webkitdirectory attribute
-        webkitdirectory=""
-        directory=""
+        {...({
+          webkitdirectory: '',
+          directory: '',
+        } as React.InputHTMLAttributes<HTMLInputElement>)}
         onChange={handleWebFallbackDirChange}
         className="sr-only"
         tabIndex={-1}
