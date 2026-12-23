@@ -545,3 +545,90 @@ export function subscribePhotoOverlaySettings(
   };
 }
 
+const FACE_ANALYSIS_SETTINGS_KEY = 'selectra_face_analysis_settings_v1';
+const FACE_ANALYSIS_SETTINGS_EVENT = 'selectra:face-analysis-settings-changed';
+
+export interface FaceAnalysisSettings {
+  blinkThreshold: number;
+  showFaceBoxes: boolean;
+}
+
+export const DEFAULT_FACE_ANALYSIS_SETTINGS: FaceAnalysisSettings = {
+  blinkThreshold: 0.45,
+  showFaceBoxes: true,
+};
+
+export function normalizeBlinkThreshold(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return DEFAULT_FACE_ANALYSIS_SETTINGS.blinkThreshold;
+  const clamped = Math.max(0.15, Math.min(0.75, num));
+  return Math.round(clamped * 100) / 100;
+}
+
+function sanitizeFaceAnalysisSettings(raw: unknown): FaceAnalysisSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_FACE_ANALYSIS_SETTINGS };
+  }
+  const r = raw as Partial<FaceAnalysisSettings>;
+  return {
+    blinkThreshold: normalizeBlinkThreshold(r.blinkThreshold),
+    showFaceBoxes: sanitizeBool(
+      r.showFaceBoxes,
+      DEFAULT_FACE_ANALYSIS_SETTINGS.showFaceBoxes
+    ),
+  };
+}
+
+export function readFaceAnalysisSettings(): FaceAnalysisSettings {
+  try {
+    const raw = window.localStorage.getItem(FACE_ANALYSIS_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_FACE_ANALYSIS_SETTINGS };
+    return sanitizeFaceAnalysisSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_FACE_ANALYSIS_SETTINGS };
+  }
+}
+
+export function writeFaceAnalysisSettings(
+  settings: FaceAnalysisSettings
+): FaceAnalysisSettings {
+  const clean = sanitizeFaceAnalysisSettings(settings);
+  try {
+    window.localStorage.setItem(
+      FACE_ANALYSIS_SETTINGS_KEY,
+      JSON.stringify(clean)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent<FaceAnalysisSettings>(FACE_ANALYSIS_SETTINGS_EVENT, {
+        detail: clean,
+      })
+    );
+  } catch {
+    // Ignore CustomEvent issues
+  }
+  return clean;
+}
+
+export function subscribeFaceAnalysisSettings(
+  listener: (settings: FaceAnalysisSettings) => void
+): () => void {
+  const handleCustom = (e: Event) => {
+    const custom = e as CustomEvent<FaceAnalysisSettings>;
+    listener(sanitizeFaceAnalysisSettings(custom.detail));
+  };
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === FACE_ANALYSIS_SETTINGS_KEY) {
+      listener(readFaceAnalysisSettings());
+    }
+  };
+  window.addEventListener(FACE_ANALYSIS_SETTINGS_EVENT, handleCustom);
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    window.removeEventListener(FACE_ANALYSIS_SETTINGS_EVENT, handleCustom);
+    window.removeEventListener('storage', handleStorage);
+  };
+}

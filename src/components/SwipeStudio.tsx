@@ -31,6 +31,7 @@ import {
   Pencil,
   Plus,
   Share2,
+  ScanFace,
   Star,
   RotateCcw,
   Info,
@@ -134,12 +135,18 @@ import {
 } from '../lib/visualSimilarity';
 import {
   CalibrationMode,
+  DEFAULT_FACE_ANALYSIS_SETTINGS,
+  FaceAnalysisSettings,
   GlobalCalibrationState,
   PhotoOverlaySettings,
   PreferredPhotoEditor,
+  normalizeBlinkThreshold,
+  readFaceAnalysisSettings,
   readPhotoOverlaySettings,
   readPreferredPhotoEditor,
+  subscribeFaceAnalysisSettings,
   subscribePhotoOverlaySettings,
+  writeFaceAnalysisSettings,
   writePhotoOverlaySettings,
   writePreferredPhotoEditor,
 } from '../lib/appSettings';
@@ -198,6 +205,19 @@ import { PhotoHistogram } from './PhotoHistogram';
 import { PhotoOverlaySettingsPanel } from './PhotoOverlaySettingsPanel';
 import { SeriesCalibrationModal } from './SeriesCalibrationModal';
 import { SeriesScrubStrip } from './SeriesScrubStrip';
+import {
+  FaceAnalysisOverlay,
+  type FaceOverlayImageRect,
+} from './FaceAnalysisOverlay';
+import {
+  type EvaluatedPhotoFaceAnalysis,
+  type PhotoRawFaceCacheRecord,
+  evaluateSeriesFaceAnalysis,
+} from '../lib/faceAnalyzer';
+import {
+  type FaceAnalysisProgress,
+  analyzeSeriesPhotos,
+} from '../lib/faceAnalyzerClient';
 
 export type FormatFilter = 'all' | 'raw' | 'standard';
 export type StatusFilter =
@@ -514,6 +534,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   type DrawerSectionId =
     | 'series'
     | 'overlay'
+    | 'faces'
     | 'pairing'
     | 'format'
     | 'queue'
@@ -822,6 +843,60 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     },
     []
   );
+
+  // On-demand group-photo face analysis state (never runs automatically!)
+  const [faceAnalysisSettings, setFaceAnalysisSettings] =
+    useState<FaceAnalysisSettings>(() => readFaceAnalysisSettings());
+  const [rawFaceCacheByPhotoId, setRawFaceCacheByPhotoId] = useState<
+    Record<string, PhotoRawFaceCacheRecord>
+  >({});
+  const [faceAnalysisProgress, setFaceAnalysisProgress] =
+    useState<FaceAnalysisProgress | null>(null);
+  const [faceAnalysisError, setFaceAnalysisError] = useState<string | null>(
+    null
+  );
+  const [faceSortByRank, setFaceSortByRank] = useState(false);
+  const faceAnalysisAbortRef = useRef<AbortController | null>(null);
+  const [faceOverlayImageRect, setFaceOverlayImageRect] =
+    useState<FaceOverlayImageRect | null>(null);
+
+  useEffect(() => {
+    return subscribeFaceAnalysisSettings((next) => {
+      setFaceAnalysisSettings(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    faceAnalysisAbortRef.current?.abort();
+    faceAnalysisAbortRef.current = null;
+    setRawFaceCacheByPhotoId({});
+    setFaceAnalysisProgress(null);
+    setFaceAnalysisError(null);
+    setFaceSortByRank(false);
+  }, [folder.id]);
+
+  useEffect(() => {
+    return () => {
+      faceAnalysisAbortRef.current?.abort();
+      faceAnalysisAbortRef.current = null;
+    };
+  }, []);
+
+  const handleUpdateFaceAnalysisSettings = useCallback(
+    (next: FaceAnalysisSettings) => {
+      const saved = writeFaceAnalysisSettings(next);
+      setFaceAnalysisSettings(saved);
+    },
+    []
+  );
+
+  const handleToggleFaceBoxes = useCallback(() => {
+    setFaceAnalysisSettings((prev) => {
+      const next = { ...prev, showFaceBoxes: !prev.showFaceBoxes };
+      writeFaceAnalysisSettings(next);
+      return next;
+    });
+  }, []);
 
   const exitPhotoFullscreen = useCallback(() => {
     setIsPhotoFullscreen(false);
@@ -2345,8 +2420,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     return -1;
   }, [burstGroups, activeBurstGroup, displayedShot, activeSeriesShotIds]);
 
-  // Build activeComparisonShots: in Výběr keep all frames in series; in Mazání hide already-trashed frames
-  const activeComparisonShots: PhotoShotItem[] = useMemo(() => {
+  // Build activeSeriesBaseShots: in Výběr keep all frames in series; in Mazání hide already-trashed frames
+  const activeSeriesBaseShots: PhotoShotItem[] = useMemo(() => {
     const rawList =
       activeSeriesShotIds.size > 0
         ? allOrderedShots.filter((s) => activeSeriesShotIds.has(s.id))
@@ -2363,6 +2438,61 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     activeBurstGroup,
     isDeleteMode,
     deleteStateByShotId,
+  ]);
+
+  const evaluatedSeriesFaces = useMemo(() => {
+    if (activeSeriesBaseShots.length === 0) return [];
+    const hasAnyRaw = activeSeriesBaseShots.some((s) =>
+      Boolean(rawFaceCacheByPhotoId[s.primary.id])
+    );
+    if (!hasAnyRaw) return [];
+    return evaluateSeriesFaceAnalysis({
+      shots: activeSeriesBaseShots.map((s) => ({
+        shotId: s.id,
+        photoId: s.primary.id,
+        raw: rawFaceCacheByPhotoId[s.primary.id] || null,
+      })),
+      blinkThreshold: faceAnalysisSettings.blinkThreshold,
+    });
+  }, [
+    activeSeriesBaseShots,
+    rawFaceCacheByPhotoId,
+    faceAnalysisSettings.blinkThreshold,
+  ]);
+
+  const evaluatedFaceByShotId = useMemo(() => {
+    const map: Record<string, EvaluatedPhotoFaceAnalysis> = {};
+    for (const item of evaluatedSeriesFaces) {
+      map[item.shotId] = item;
+    }
+    return map;
+  }, [evaluatedSeriesFaces]);
+
+  const displayedFaceAnalysis = displayedShot
+    ? evaluatedFaceByShotId[displayedShot.id] || null
+    : null;
+
+  const activeComparisonShots: PhotoShotItem[] = useMemo(() => {
+    if (
+      !isSeriesOpen ||
+      !faceSortByRank ||
+      isEditingSeries ||
+      evaluatedSeriesFaces.length === 0
+    ) {
+      return activeSeriesBaseShots;
+    }
+    return activeSeriesBaseShots.slice().sort((a, b) => {
+      const ra = evaluatedFaceByShotId[a.id]?.rank ?? Number.POSITIVE_INFINITY;
+      const rb = evaluatedFaceByShotId[b.id]?.rank ?? Number.POSITIVE_INFINITY;
+      return ra - rb;
+    });
+  }, [
+    activeSeriesBaseShots,
+    isSeriesOpen,
+    faceSortByRank,
+    isEditingSeries,
+    evaluatedSeriesFaces.length,
+    evaluatedFaceByShotId,
   ]);
 
   const activeComparisonIds = useMemo(
@@ -3234,6 +3364,59 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
     return { cw, ch, imgLeft0, imgTop0, imgW0, imgH0 };
   }, []);
+
+  useEffect(() => {
+    const updateRect = () => {
+      if (!displayedFaceAnalysis || !faceAnalysisSettings.showFaceBoxes) {
+        setFaceOverlayImageRect(null);
+        return;
+      }
+      const metrics = getBaseImageMetrics();
+      if (!metrics || metrics.imgW0 <= 0 || metrics.imgH0 <= 0) {
+        setFaceOverlayImageRect(null);
+        return;
+      }
+      setFaceOverlayImageRect((prev) => {
+        if (
+          prev &&
+          Math.abs(prev.left - metrics.imgLeft0) < 0.5 &&
+          Math.abs(prev.top - metrics.imgTop0) < 0.5 &&
+          Math.abs(prev.width - metrics.imgW0) < 0.5 &&
+          Math.abs(prev.height - metrics.imgH0) < 0.5
+        ) {
+          return prev;
+        }
+        return {
+          left: metrics.imgLeft0,
+          top: metrics.imgTop0,
+          width: metrics.imgW0,
+          height: metrics.imgH0,
+        };
+      });
+    };
+
+    updateRect();
+    const raf = window.requestAnimationFrame(updateRect);
+    const container = zoomContainerRef.current;
+    let observer: ResizeObserver | null = null;
+    if (container && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateRect);
+      observer.observe(container);
+    }
+    window.addEventListener('resize', updateRect);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener('resize', updateRect);
+    };
+  }, [
+    displayedFaceAnalysis,
+    faceAnalysisSettings.showFaceBoxes,
+    stageImgLoadSeq,
+    displayedPhoto?.id,
+    isPhotoFullscreen,
+    getBaseImageMetrics,
+  ]);
 
   const clampZoomTransform = useCallback(
     (
@@ -5916,9 +6099,106 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
     ]
   );
 
+  const handleCancelAnalyzeSeriesFaces = useCallback(() => {
+    faceAnalysisAbortRef.current?.abort();
+    faceAnalysisAbortRef.current = null;
+    setFaceAnalysisProgress(null);
+  }, []);
+
+  const handleAnalyzeSeriesFaces = useCallback(
+    async (explicitShots?: PhotoShotItem[]) => {
+      const targetShots = explicitShots ?? activeSeriesBaseShots;
+      if (targetShots.length === 0) return;
+
+      faceAnalysisAbortRef.current?.abort();
+      const controller = new AbortController();
+      faceAnalysisAbortRef.current = controller;
+      setFaceAnalysisError(null);
+      setFaceAnalysisProgress({
+        phase: 'checking-cache',
+        completed: 0,
+        total: targetShots.length,
+      });
+
+      try {
+        const analyzedMap = await analyzeSeriesPhotos({
+          shots: targetShots,
+          accessToken,
+          folderId: folder.id,
+          sharpMediaMap: sharpMediaMapRef.current,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (!controller.signal.aborted) {
+              setFaceAnalysisProgress(progress);
+            }
+          },
+        });
+
+        if (controller.signal.aborted) return;
+
+        if (Object.keys(analyzedMap).length === 0) {
+          setFaceAnalysisError(
+            t(
+              'Nepodařilo se zanalyzovat žádný snímek v sérii.',
+              'Could not analyze any photo in this series.'
+            )
+          );
+          return;
+        }
+
+        const merged = { ...rawFaceCacheByPhotoId, ...analyzedMap };
+        setRawFaceCacheByPhotoId(merged);
+        setFaceSortByRank(true);
+
+        const ranked = evaluateSeriesFaceAnalysis({
+          shots: targetShots.map((s) => ({
+            shotId: s.id,
+            photoId: s.primary.id,
+            raw: merged[s.primary.id] || null,
+          })),
+          blinkThreshold: faceAnalysisSettings.blinkThreshold,
+        });
+
+        if (ranked.length > 0) {
+          setActiveShotId(ranked[0].shotId);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : t(
+                'Analýza obličejů selhala. Pro první stažení modelu zkontrolujte připojení.',
+                'Face analysis failed. Check your connection for the first-time model download.'
+              );
+        setFaceAnalysisError(message);
+      } finally {
+        if (faceAnalysisAbortRef.current === controller) {
+          faceAnalysisAbortRef.current = null;
+          setFaceAnalysisProgress(null);
+        }
+      }
+    },
+    [
+      activeSeriesBaseShots,
+      accessToken,
+      folder.id,
+      rawFaceCacheByPhotoId,
+      faceAnalysisSettings.blinkThreshold,
+      t,
+    ]
+  );
+
   const handleCloseSeries = useCallback(() => {
     markInteractionActive(160);
     triggerHaptic('selection', hapticSettingsRef.current);
+    faceAnalysisAbortRef.current?.abort();
+    faceAnalysisAbortRef.current = null;
+    setFaceAnalysisProgress(null);
+    setFaceAnalysisError(null);
+    setFaceSortByRank(false);
     setActiveSeriesShotIds(new Set());
     setIsSeriesOpen(false);
     setIsEditingSeries(false);
@@ -7018,6 +7298,51 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       </span>
                     </span>
                   )}
+
+                  {displayedFaceAnalysis && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="pointer-events-auto inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-black/82 backdrop-blur-sm px-2 py-1 text-[11px] text-zinc-100 shadow-lg max-w-[calc(100vw-8rem)]"
+                    >
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums leading-none ${
+                          displayedFaceAnalysis.isBest
+                            ? 'bg-amber-400 text-zinc-950'
+                            : 'bg-zinc-800 text-zinc-200 border border-zinc-600/80'
+                        }`}
+                      >
+                        {displayedFaceAnalysis.isBest
+                          ? `★ #1 ${t('Nejlepší', 'Best')}`
+                          : `#${displayedFaceAnalysis.rank}/${evaluatedSeriesFaces.length}`}
+                      </span>
+                      <span className="truncate font-medium tabular-nums">
+                        {lang === 'en'
+                          ? displayedFaceAnalysis.summaryEn
+                          : displayedFaceAnalysis.summaryCs}
+                      </span>
+                      {displayedFaceAnalysis.faces.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleToggleFaceBoxes}
+                          aria-pressed={faceAnalysisSettings.showFaceBoxes}
+                          title={t(
+                            'Přepnout zobrazení barevných rámečků přes obličeje',
+                            'Toggle color-coded face boxes'
+                          )}
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                            faceAnalysisSettings.showFaceBoxes
+                              ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                              : 'border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          <ScanFace className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>{t('Rámečky', 'Boxes')}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
@@ -7230,6 +7555,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     </button>
                   </div>
                 ) : currentDisplayUrl ? (
+                  <>
                   <img
                     ref={zoomImgRefCallback}
                     data-zoom-img="true"
@@ -7273,6 +7599,18 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                         : ''
                     }`}
                   />
+                  {displayedFaceAnalysis && (
+                    <FaceAnalysisOverlay
+                      faces={displayedFaceAnalysis.faces}
+                      imageRect={faceOverlayImageRect}
+                      visible={
+                        faceAnalysisSettings.showFaceBoxes &&
+                        displayedFaceAnalysis.faces.length > 0
+                      }
+                      lang={lang}
+                    />
+                  )}
+                  </>
                 ) : (
                   <div className="flex flex-col items-center gap-3 text-zinc-400">
                     <div className="h-8 w-8 rounded-full border-2 border-zinc-700 border-t-amber-400 animate-spin" />
@@ -9726,6 +10064,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       onSkipEntireSeries={handleSkipEntireSeries}
                       onDeleteEntireSeries={handleRejectEntireSeries}
                       onCloseSeries={handleCloseSeries}
+                      faceAnalysisByShotId={evaluatedFaceByShotId}
+                      faceAnalysisProgress={faceAnalysisProgress}
+                      faceAnalysisError={faceAnalysisError}
+                      faceSortMode={faceSortByRank ? 'best' : 'chronological'}
+                      onAnalyzeSeriesFaces={() => void handleAnalyzeSeriesFaces()}
+                      onCancelAnalyzeSeriesFaces={handleCancelAnalyzeSeriesFaces}
+                      onDismissFaceAnalysisError={() => setFaceAnalysisError(null)}
+                      onToggleFaceSortMode={() => setFaceSortByRank((v) => !v)}
                     />
                   ) : (
                     <Filmstrip
@@ -10617,6 +10963,97 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                         settings={photoOverlaySettings}
                         onChange={handleUpdatePhotoOverlaySettings}
                       />
+                    </CollapsibleSettingsRow>
+
+                    {/* 2b. Series Face Analysis (on-demand blink threshold & boxes) */}
+                    <CollapsibleSettingsRow
+                      compact
+                      icon={<ScanFace className="w-4 h-4" aria-hidden="true" />}
+                      iconTone={
+                        evaluatedSeriesFaces.length > 0 || faceAnalysisSettings.showFaceBoxes
+                          ? 'amber'
+                          : 'zinc'
+                      }
+                      title={t('Analýza obličejů v sérii', 'Series face analysis')}
+                      summary={
+                        lang === 'en'
+                          ? `Blink: ${faceAnalysisSettings.blinkThreshold.toFixed(2)}`
+                          : `Práh: ${faceAnalysisSettings.blinkThreshold.toFixed(2).replace('.', ',')}`
+                      }
+                      isOpen={openDrawerSection === 'faces'}
+                      onToggle={() => toggleDrawerSection('faces')}
+                    >
+                      <div className="space-y-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <label
+                              htmlFor="drawer-blink-threshold"
+                              className="font-medium text-zinc-200"
+                            >
+                              {t('Práh zavřených očí', 'Blink sensitivity threshold')}
+                            </label>
+                            <span className="font-mono font-semibold text-amber-300 tabular-nums">
+                              {lang === 'en'
+                                ? faceAnalysisSettings.blinkThreshold.toFixed(2)
+                                : faceAnalysisSettings.blinkThreshold.toFixed(2).replace('.', ',')}
+                            </span>
+                          </div>
+                          <input
+                            id="drawer-blink-threshold"
+                            type="range"
+                            min={0.15}
+                            max={0.75}
+                            step={0.05}
+                            value={faceAnalysisSettings.blinkThreshold}
+                            onChange={(e) =>
+                              handleUpdateFaceAnalysisSettings({
+                                ...faceAnalysisSettings,
+                                blinkThreshold: normalizeBlinkThreshold(e.target.value),
+                              })
+                            }
+                            className="w-full accent-amber-500 cursor-pointer"
+                          />
+                          <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                            <span>{t('Přísnější (0,15)', 'Stricter (0.15)')}</span>
+                            {faceAnalysisSettings.blinkThreshold !== DEFAULT_FACE_ANALYSIS_SETTINGS.blinkThreshold && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateFaceAnalysisSettings({
+                                    ...faceAnalysisSettings,
+                                    blinkThreshold: DEFAULT_FACE_ANALYSIS_SETTINGS.blinkThreshold,
+                                  })
+                                }
+                                className="text-amber-300 hover:text-amber-200 font-medium cursor-pointer"
+                              >
+                                {t('Výchozí', 'Reset')}
+                              </button>
+                            )}
+                            <span>{t('Volnější (0,75)', 'Looser (0.75)')}</span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleToggleFaceBoxes}
+                          aria-pressed={faceAnalysisSettings.showFaceBoxes}
+                          className={`w-full min-h-[40px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                            faceAnalysisSettings.showFaceBoxes
+                              ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
+                              : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <ScanFace className="w-4 h-4 shrink-0" />
+                            <span>{t('Zobrazit rámečky obličejů', 'Show face boxes')}</span>
+                          </span>
+                          <span className="font-mono text-[11px] shrink-0">
+                            {faceAnalysisSettings.showFaceBoxes
+                              ? t('Zapnuto', 'On')
+                              : t('Vypnuto', 'Off')}
+                          </span>
+                        </button>
+                      </div>
                     </CollapsibleSettingsRow>
 
                     {/* 3. Pairing JPG+RAW & Haptic Feedback */}

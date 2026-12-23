@@ -56,6 +56,11 @@ export default defineConfig(() => {
                 test: /[\\/]node_modules[\\/]@capacitor[\\/]/,
                 priority: 20,
               },
+              {
+                name: 'vendor-mediapipe',
+                test: /[\\/]node_modules[\\/]@mediapipe[\\/]/,
+                priority: 20,
+              },
             ],
           },
         },
