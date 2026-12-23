@@ -800,6 +800,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const isPhotoFullscreenRef = useRef(isPhotoFullscreen);
   isPhotoFullscreenRef.current = isPhotoFullscreen;
   const [stageImgLoadSeq, setStageImgLoadSeq] = useState(0);
+  const [loadedDisplayUrl, setLoadedDisplayUrl] = useState<string | null>(null);
+  const [isSlowImgDecode, setIsSlowImgDecode] = useState(false);
   const [photoOverlaySettings, setPhotoOverlaySettings] =
     useState<PhotoOverlaySettings>(() => readPhotoOverlaySettings());
   const [onDemandTakenMap, setOnDemandTakenMap] = useState<
@@ -6462,6 +6464,53 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
   const currentError = displayedPhoto
     ? errorMap[displayedPhoto.id]
     : undefined;
+
+  useEffect(() => {
+    if (!currentDisplayUrl || currentError) {
+      setIsSlowImgDecode(false);
+      return;
+    }
+    const imgEl = zoomImgRef.current;
+    if (
+      loadedDisplayUrl === currentDisplayUrl ||
+      (imgEl &&
+        imgEl.complete &&
+        imgEl.naturalWidth > 0 &&
+        (imgEl.currentSrc === currentDisplayUrl ||
+          imgEl.getAttribute('src') === currentDisplayUrl))
+    ) {
+      setLoadedDisplayUrl(currentDisplayUrl);
+      setIsSlowImgDecode(false);
+      return;
+    }
+    setIsSlowImgDecode(false);
+    const timer = window.setTimeout(() => {
+      setIsSlowImgDecode(true);
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [currentDisplayUrl, currentError, loadedDisplayUrl]);
+
+  const isCurrentFrameWaitingForSeriesHq = Boolean(
+    isComparisonActive &&
+      seriesPreloadStatus &&
+      seriesPreloadStatus.ready < seriesPreloadStatus.total &&
+      displayedPhoto &&
+      (!currentSharp ||
+        (displayedPhoto.isRaw && currentSharp.source === 'drive-thumbnail') ||
+        (!displayedPhoto.isRaw &&
+          currentSharp.source === 'drive-thumbnail' &&
+          !currentSharp.url.includes('=s2400')))
+  );
+
+  const isPhotoSharpening = Boolean(
+    displayedPhoto &&
+      currentDisplayUrl &&
+      !currentError &&
+      (isShowingTempOnly ||
+        currentUpgrading ||
+        isCurrentFrameWaitingForSeriesHq ||
+        isSlowImgDecode)
+  );
   const displayedSelectState: SelectModeState = displayedShot
     ? selectStateByShotId[displayedShot.id] || 'unrated'
     : 'unrated';
@@ -6912,16 +6961,26 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   }`
             }`}
           >
+            {/* Subtle top-edge progress bar while the visible photo is still sharpening */}
+            {isPhotoSharpening && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] overflow-hidden bg-amber-500/20"
+              >
+                <div className="h-full w-full bg-amber-400/85 animate-pulse" />
+              </div>
+            )}
+
             {/* Top Status Indicators */}
             {!isZoomed && (
               <div
-                className={`pointer-events-none absolute z-20 flex items-center justify-between gap-2 ${
+                className={`pointer-events-none absolute z-20 flex items-start justify-between gap-2 ${
                   isPhotoFullscreen
                     ? 'top-[calc(var(--selectra-safe-top)+0.75rem)] left-3 right-3'
                     : 'top-3.5 left-3.5 right-3.5'
                 }`}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {isDeleteMode ? (
                     displayedDeleteState === 'trash' && (
                       <span className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-white shadow-lg">
@@ -6944,9 +7003,24 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       <span>{t('NEVYBRÁNO V SÉRII', 'NOT PICKED IN SERIES')}</span>
                     </span>
                   ) : null}
+
+                  {isPhotoSharpening && (
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-black/80 backdrop-blur-sm px-2.5 py-1 text-[11px] font-medium text-amber-200 shadow-lg"
+                    >
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full border-[1.5px] border-amber-400/35 border-t-amber-300 animate-spin" />
+                      <span>
+                        {currentUpgrading && displayedPhoto.isRaw
+                          ? t('Doostřuji RAW…', 'Sharpening RAW…')
+                          : t('Načítám a doostřuji…', 'Loading & sharpening…')}
+                      </span>
+                    </span>
+                  )}
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1.5">
+                <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
                   {(isSeriesOpen || isEditingSeries) &&
                     activeComparisonIds.size > 0 &&
                     displayedShot && (
@@ -6989,21 +7063,48 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     )}
 
                   {isPhotoFullscreen && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        exitPhotoFullscreen();
-                      }}
-                      title={t('Ukončit celou obrazovku', 'Exit fullscreen')}
-                      aria-label={t(
-                        'Ukončit celou obrazovku',
-                        'Exit fullscreen'
-                      )}
-                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-black/70 border border-zinc-700/80 text-zinc-100 hover:bg-black/90 hover:text-white backdrop-blur-sm transition-colors cursor-pointer shadow-lg"
-                    >
-                      <Minimize2 className="w-4 h-4" aria-hidden="true" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsHistogramExpanded(false);
+                          setShowExifPanel((s) => !s);
+                        }}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        title={t('Detaily snímku', 'Photo details')}
+                        aria-label={t(
+                          'Zobrazit EXIF detaily',
+                          'Show EXIF details'
+                        )}
+                        aria-pressed={showExifPanel || isHistogramExpanded}
+                        className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border backdrop-blur-sm transition-colors cursor-pointer shadow-lg ${
+                          showExifPanel || isHistogramExpanded
+                            ? 'bg-amber-500/25 border-amber-400/80 text-amber-200'
+                            : 'bg-black/70 border-zinc-700/80 text-zinc-100 hover:bg-black/90 hover:text-white'
+                        }`}
+                      >
+                        <Info className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          exitPhotoFullscreen();
+                        }}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        title={t('Ukončit celou obrazovku', 'Exit fullscreen')}
+                        aria-label={t(
+                          'Ukončit celou obrazovku',
+                          'Exit fullscreen'
+                        )}
+                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-black/70 border border-zinc-700/80 text-zinc-100 hover:bg-black/90 hover:text-white backdrop-blur-sm transition-colors cursor-pointer shadow-lg"
+                      >
+                        <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -7139,6 +7240,8 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                     decoding="async"
                     onLoad={() => {
                       detailErrorRetryRef.current[displayedPhoto.id] = 0;
+                      setLoadedDisplayUrl(currentDisplayUrl);
+                      setIsSlowImgDecode(false);
                       setStageImgLoadSeq((s) => s + 1);
                       const curr = zoomTransformRef.current;
                       if (curr.scale > 1.001) {
@@ -7184,21 +7287,91 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                   </div>
                 )}
               </div>
-
-              {isZoomed && (
-                <span
-                  ref={zoomReadoutRef}
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute z-20 font-mono text-xs font-semibold text-amber-300 tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
-                    isPhotoFullscreen
-                      ? 'top-[calc(var(--selectra-safe-top)+0.75rem)] right-3.5'
-                      : 'top-2.5 right-3'
-                  }`}
-                >
-                  {zoomTransformRef.current.scale.toFixed(1)}×
-                </span>
-              )}
             </div>
+
+            {/* Zoomed-in HUD (placed outside zoomContainerRefCallback so interactive buttons never pan/reset zoom) */}
+            {isZoomed && (
+              <div
+                className={`pointer-events-none absolute z-20 flex items-center justify-between gap-2 ${
+                  isPhotoFullscreen
+                    ? 'top-[calc(var(--selectra-safe-top)+0.75rem)] left-3 right-3'
+                    : 'top-2.5 left-3 right-3'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {isPhotoSharpening && (
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-black/80 backdrop-blur-sm px-2.5 py-1 text-[11px] font-medium text-amber-200 shadow-lg"
+                    >
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full border-[1.5px] border-amber-400/35 border-t-amber-300 animate-spin" />
+                      <span>
+                        {currentUpgrading && displayedPhoto.isRaw
+                          ? t('Doostřuji RAW…', 'Sharpening RAW…')
+                          : t('Načítám a doostřuji…', 'Loading & sharpening…')}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    ref={zoomReadoutRef}
+                    aria-hidden="true"
+                    className="pointer-events-none font-mono text-xs font-semibold text-amber-300 tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
+                  >
+                    {zoomTransformRef.current.scale.toFixed(1)}×
+                  </span>
+
+                  {isPhotoFullscreen && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="pointer-events-auto flex items-center gap-1.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsHistogramExpanded(false);
+                          setShowExifPanel((s) => !s);
+                        }}
+                        title={t('Detaily snímku', 'Photo details')}
+                        aria-label={t(
+                          'Zobrazit EXIF detaily',
+                          'Show EXIF details'
+                        )}
+                        aria-pressed={showExifPanel || isHistogramExpanded}
+                        className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border backdrop-blur-sm transition-colors cursor-pointer shadow-lg ${
+                          showExifPanel || isHistogramExpanded
+                            ? 'bg-amber-500/25 border-amber-400/80 text-amber-200'
+                            : 'bg-black/70 border-zinc-700/80 text-zinc-100 hover:bg-black/90 hover:text-white'
+                        }`}
+                      >
+                        <Info className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          exitPhotoFullscreen();
+                        }}
+                        title={t('Ukončit celou obrazovku', 'Exit fullscreen')}
+                        aria-label={t(
+                          'Ukončit celou obrazovku',
+                          'Exit fullscreen'
+                        )}
+                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-black/70 border border-zinc-700/80 text-zinc-100 hover:bg-black/90 hover:text-white backdrop-blur-sm transition-colors cursor-pointer shadow-lg"
+                      >
+                        <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Frame Stepping Overlay Arrows (browse series/comparison or folder chronologically) */}
             {!isZoomed && canStepPrev && (
@@ -7318,11 +7491,14 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                 </div>
               )}
 
-            {/* Enlarged Interactive Histogram Overlay */}
-            {isHistogramExpanded && !isZoomed && currentDisplayUrl && (
+            {/* Enlarged Interactive Histogram Overlay (available both unzoomed and zoomed) */}
+            {isHistogramExpanded && currentDisplayUrl && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
                 className={`absolute inset-x-2 sm:inset-x-4 z-30 mx-auto w-auto max-w-md rounded-2xl border border-zinc-700/80 bg-black/92 backdrop-blur-md p-3.5 sm:p-4 shadow-2xl ${
                   isPhotoFullscreen
                     ? 'bottom-[calc(var(--selectra-safe-bottom)+0.75rem)]'
@@ -7409,11 +7585,19 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
               </div>
             )}
 
-            {/* Floating EXIF & Histogram Overlay Inside Card */}
-            {showExifPanel && !isZoomed && !isHistogramExpanded && (
+            {/* Floating EXIF & Histogram Overlay Inside Card (available both unzoomed and zoomed) */}
+            {showExifPanel && !isHistogramExpanded && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute inset-x-2 sm:inset-x-4 bottom-2 sm:bottom-4 z-30 rounded-xl border border-zinc-700/80 bg-black/92 backdrop-blur-md p-3 sm:p-3.5 shadow-2xl max-h-[75%] overflow-y-auto"
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+                className={`absolute inset-x-2 sm:inset-x-4 z-30 rounded-xl border border-zinc-700/80 bg-black/92 backdrop-blur-md p-3 sm:p-3.5 shadow-2xl max-h-[75%] overflow-y-auto ${
+                  isPhotoFullscreen
+                    ? 'bottom-[calc(var(--selectra-safe-bottom)+0.75rem)]'
+                    : 'bottom-2 sm:bottom-4'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 mb-2.5">
                   <span className="text-xs font-semibold text-zinc-200 break-all sm:truncate">
@@ -7534,18 +7718,27 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
                       {t('Zdroj náhledu', 'Preview source')}
                     </p>
                     <p className="mt-0.5 font-medium text-zinc-200 break-words">
-                      {isShowingTempOnly
-                        ? t('Dočasný náhled', 'Temp preview')
-                        : currentSharp?.source === 'raw-embedded'
-                          ? t(
-                              `Extrahováno z ${displayedPhoto.fileExtension.toUpperCase()}`,
-                              `Extracted from ${displayedPhoto.fileExtension.toUpperCase()}`
-                            )
-                          : currentSharp?.source === 'local-media'
-                            ? t('Lokální soubor', 'Local file')
-                            : currentSharp?.source === 'drive-media'
-                              ? t('Plný soubor', 'Full file')
-                              : t('Ostrý náhled Drive', 'Sharp Drive preview')}
+                      {isPhotoSharpening ? (
+                        <span className="inline-flex items-center gap-1.5 text-amber-300">
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full border-[1.5px] border-amber-400/35 border-t-amber-300 animate-spin" />
+                          <span>
+                            {t('Načítá a doostřuje se…', 'Loading & sharpening…')}
+                          </span>
+                        </span>
+                      ) : isShowingTempOnly ? (
+                        t('Dočasný náhled', 'Temp preview')
+                      ) : currentSharp?.source === 'raw-embedded' ? (
+                        t(
+                          `Extrahováno z ${displayedPhoto.fileExtension.toUpperCase()}`,
+                          `Extracted from ${displayedPhoto.fileExtension.toUpperCase()}`
+                        )
+                      ) : currentSharp?.source === 'local-media' ? (
+                        t('Lokální soubor', 'Local file')
+                      ) : currentSharp?.source === 'drive-media' ? (
+                        t('Plný soubor', 'Full file')
+                      ) : (
+                        t('Ostrý náhled Drive', 'Sharp Drive preview')
+                      )}
                     </p>
                   </div>
                 </div>
@@ -8129,11 +8322,19 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowExifPanel((s) => !s)}
+            onClick={() => {
+              if (isHistogramExpanded) {
+                setIsHistogramExpanded(false);
+                setShowExifPanel(false);
+              } else {
+                setShowExifPanel((s) => !s);
+              }
+            }}
             title={t('Detaily snímku', 'Photo details')}
             aria-label={t('Zobrazit EXIF detaily', 'Show EXIF details')}
+            aria-pressed={showExifPanel || isHistogramExpanded}
             className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
-              showExifPanel
+              showExifPanel || isHistogramExpanded
                 ? 'border-amber-500 bg-amber-500/15 text-amber-300'
                 : 'border-zinc-800 bg-[#141417] text-zinc-300 hover:text-white hover:border-zinc-700'
             }`}
