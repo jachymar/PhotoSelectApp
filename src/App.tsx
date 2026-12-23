@@ -2769,11 +2769,11 @@ export default function App() {
         className={
           isStudioFullscreen
             ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
-            : 'flex-1 pt-safe md:pt-0'
+            : 'flex-1 pt-safe md:pt-0 px-safe'
         }
       >
         {folderLoadError && !isStudioFullscreen && (
-          <div className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4">
+          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-3 sm:pt-4">
             <div
               role="alert"
               className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 sm:px-4 py-3 text-sm text-rose-200"

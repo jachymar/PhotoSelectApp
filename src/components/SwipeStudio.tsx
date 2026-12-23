@@ -8473,7 +8473,7 @@ export const SwipeStudio: React.FC<SwipeStudioProps> = ({
       className={`h-full w-full flex flex-col min-h-0 overflow-hidden overscroll-none ${
         isPhotoFullscreen
           ? 'bg-black px-0 pt-0 pb-0 gap-0'
-          : 'max-w-7xl mx-auto pl-[calc(var(--selectra-safe-left)+0.5rem)] pr-[calc(var(--selectra-safe-right)+0.5rem)] sm:pl-[calc(var(--selectra-safe-left)+1.25rem)] sm:pr-[calc(var(--selectra-safe-right)+1.25rem)] pt-[calc(var(--selectra-safe-top)+0.5rem)] pb-[calc(var(--selectra-safe-bottom)+0.5rem)] gap-1.5 sm:gap-2'
+          : 'max-w-7xl mx-auto pl-[calc(var(--selectra-safe-left)+0.75rem)] pr-[calc(var(--selectra-safe-right)+0.75rem)] sm:pl-[calc(var(--selectra-safe-left)+1.25rem)] sm:pr-[calc(var(--selectra-safe-right)+1.25rem)] pt-[calc(var(--selectra-safe-top)+0.5rem)] pb-[calc(var(--selectra-safe-bottom)+0.5rem)] gap-1.5 sm:gap-2'
       }`}
     >
       {/* Compact Modular Studio Top Bar (hidden in fullscreen mode) */}

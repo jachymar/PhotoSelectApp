@@ -491,11 +491,11 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   const isInSubfolder = breadcrumbs.length > 1 || Boolean(activeSearch);
 
   return (
-    <section className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-2.5 sm:pt-5 pb-20 md:pb-12 px-safe">
+    <section className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-3 sm:pt-5 pb-20 md:pb-12">
       {/* Page Header (hidden when drilled into a subfolder/search so navigation stays focused) */}
       {!(accessToken && isInSubfolder) && (
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-2.5 sm:gap-4 pb-2.5 sm:pb-4 border-b border-zinc-800/80">
-          <div className="flex items-baseline justify-between gap-2 min-w-0">
+          <div className="flex items-baseline justify-between gap-3 min-w-0">
             <h1 className="font-display text-lg sm:text-3xl font-bold tracking-tight text-zinc-50 shrink-0">
               Google Drive
             </h1>

@@ -72,7 +72,7 @@ export class ErrorBoundary extends React.Component<
     return (
       <div
         role="alert"
-        className="min-h-[100dvh] w-full flex flex-col items-center justify-center bg-[#09090B] text-zinc-100 px-6 py-10 px-safe pt-safe pb-safe"
+        className="min-h-[100dvh] w-full flex flex-col items-center justify-center bg-[#09090B] text-zinc-100 pl-[calc(var(--selectra-safe-left)+1.5rem)] pr-[calc(var(--selectra-safe-right)+1.5rem)] pt-[calc(var(--selectra-safe-top)+2.5rem)] pb-[calc(var(--selectra-safe-bottom)+2.5rem)]"
       >
         <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#141417] p-6 space-y-4 text-center shadow-2xl">
           <h1 className="font-display text-lg font-bold text-zinc-50">

@@ -79,7 +79,7 @@ export const PhoneStorageHub: React.FC<PhoneStorageHubProps> = ({
   }, []);
 
   return (
-    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-2.5 sm:pt-5 pb-20 md:pb-12 space-y-3 sm:space-y-4 px-safe">
+    <main className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-3 sm:pt-5 pb-20 md:pb-12 space-y-3 sm:space-y-4">
       {/* Top Header (hidden on phones when drilled into an album or subfolder) */}
       <div
         className={`${

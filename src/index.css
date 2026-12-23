@@ -50,32 +50,32 @@
   );
 }
 
-.pt-safe {
+@utility pt-safe {
   padding-top: var(--selectra-safe-top);
 }
 
-.pb-safe {
+@utility pb-safe {
   padding-bottom: var(--selectra-safe-bottom);
 }
 
-.px-safe {
+@utility px-safe {
   padding-left: var(--selectra-safe-left);
   padding-right: var(--selectra-safe-right);
 }
 
-.drawer-header-safe {
+@utility drawer-header-safe {
   padding-top: calc(var(--selectra-safe-top) + 1.125rem);
 }
 
-.drawer-body-safe {
+@utility drawer-body-safe {
   padding-bottom: calc(var(--selectra-safe-bottom) + 1.5rem);
 }
 
-.modal-safe {
+@utility modal-safe {
   padding-top: max(0.75rem, calc(var(--selectra-safe-top) + 0.5rem));
   padding-bottom: max(0.75rem, calc(var(--selectra-safe-bottom) + 0.5rem));
-  padding-left: max(0.5rem, var(--selectra-safe-left));
-  padding-right: max(0.5rem, var(--selectra-safe-right));
+  padding-left: max(0.75rem, calc(var(--selectra-safe-left) + 0.75rem));
+  padding-right: max(0.75rem, calc(var(--selectra-safe-right) + 0.75rem));
 }
 
 /* Official Google Sign-In Material Button Styling */

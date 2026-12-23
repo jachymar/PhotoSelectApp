@@ -467,7 +467,7 @@ export const InProgressWorkflowHub: React.FC<InProgressWorkflowHubProps> = ({
   };
 
   return (
-    <main className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 pt-2.5 sm:pt-5 pb-20 md:pb-12 space-y-3 sm:space-y-5 px-safe">
+    <main className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 pt-3 sm:pt-5 pb-20 md:pb-12 space-y-3 sm:space-y-5">
       {/* Page Header */}
       <div className="pb-2.5 sm:pb-4 border-b border-zinc-800/80 flex items-center justify-between gap-3">
         <div className="min-w-0">
